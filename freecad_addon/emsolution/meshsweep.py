@@ -419,25 +419,29 @@ def _crossings(vol, centre, normal, tol):
 
 
 def _nearest(dim, tags, points, tol):
-    """For each point: the nearest of the dim-entities tags, the distance, the point on it and its parameters. Of two
-    entities about as near (coplanar faces, collinear curves), the one whose bounding box holds the point."""
+    """For each point: the nearest of the dim-entities tags, the distance, the point on it and, for the points that lie
+    on it within tol, its parameters (0 for the others). Of two entities about as near (coplanar faces, collinear
+    curves), the one whose bounding box holds the point."""
     pts = np.asarray(points, float).reshape(-1, 3)
     best, rank = np.full(len(pts), np.inf), np.full(len(pts), np.inf)
     tag, xyz, par = np.zeros(len(pts), int), pts.copy(), np.zeros((len(pts), 2))
     for t in tags:
         if dim == 0:
-            x, u = np.tile(gmsh.model.getValue(0, t, []), (len(pts), 1)), np.zeros((len(pts), 0))
+            x = np.tile(gmsh.model.getValue(0, t, []), (len(pts), 1))
         else:
             x = np.reshape(gmsh.model.getClosestPoint(dim, t, pts.ravel().tolist())[0], (-1, 3))
-            # getClosestPoint's parameters are garbage on OCC curves (gmsh 4.15): ask for them at the point found
-            u = np.reshape(gmsh.model.getParametrization(dim, t, x.ravel().tolist()), (-1, dim))
         d = np.linalg.norm(x - pts, axis=1)
         box = np.reshape(gmsh.model.getBoundingBox(dim, t), (2, 3))
         inside = np.all((pts >= box[0] - tol) & (pts <= box[1] + tol), axis=1)
         r = np.maximum(d, tol) + np.where(inside, 0.0, 1e30)
         better = r < rank
         rank[better], best[better], tag[better], xyz[better] = r[better], d[better], t, x[better]
-        par[better, :dim] = u[better]
+        par[better] = 0.0
+        on = better & inside & (d < tol)
+        if dim and on.any():
+            # getClosestPoint's parameters are garbage on OCC curves (gmsh 4.15): ask for them at the point found;
+            # only on the entity, as a point far outside a face makes gmsh's inverse mapping fail slowly
+            par[on, :dim] = np.reshape(gmsh.model.getParametrization(dim, t, x[on].ravel().tolist()), (-1, dim))
     return tag, best, xyz, par
 
 

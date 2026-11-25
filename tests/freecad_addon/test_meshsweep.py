@@ -253,6 +253,27 @@ def grid(nx, ny):
     return meshsweep.Section(xyz, np.zeros((0, 3), int), quad, {})
 
 
+def test_nearest_asks_parameters_only_on_the_face(monkeypatch):
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        near = gmsh.model.occ.addRectangle(0, 0, 0, 1, 1)
+        far = gmsh.model.occ.addRectangle(10, 0, 0, 1, 1)  # coplanar with near
+        gmsh.model.occ.synchronize()
+        asked = []
+        real = gmsh.model.getParametrization
+        monkeypatch.setattr(
+            gmsh.model, "getParametrization", lambda d, t, x: asked.append((t, len(x) // 3)) or real(d, t, x)
+        )
+        points = [[10.25, 0.5, 0], [10.75, 0.5, 0]]
+        tag, dist, xyz, par = meshsweep._nearest(2, [near, far], points, 1e-6)
+        assert tag.tolist() == [far, far] and (dist < 1e-9).all()
+        assert asked == [(far, 2)]
+        assert np.allclose(par, np.reshape(real(2, far, np.ravel(points).tolist()), (-1, 2)))
+    finally:
+        gmsh.finalize()
+
+
 def jacobians(V, cells, a, b, c):
     return np.einsum(
         "ij,ij->i",

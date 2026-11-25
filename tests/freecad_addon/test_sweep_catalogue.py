@@ -38,16 +38,16 @@ def test_bend_from_its_far_end():
     assert [round(p.advance, 6) for p in back.pieces] == [round(p.advance, 6) for p in forward.pieces][::-1]
 
 
-# bend, bend_nofrenet, moved_bend, racetrack-rect-x0.5 and helix-rect-x0.25 (Task 4: meshsweep._nearest) and the spline and
-# rounded profiles (Task 5) do not mesh yet; Task 4 puts the first five back
+# the spline and rounded profiles (Task 5) do not mesh yet. The scale is the profile's only, not the bend's:
+# bend-rect-x50 (a 300 x 150 profile on a radius 10 bend) is refused as inside out, and bend-rect-x0.02 sweeps in 5 s but
+# its air box takes more than 180 s (1.5 million surface nodes)
 MESHED = [
     c
     for c in CASES
     if c.expect not in REFUSALS
     and not c.later
-    and c.kind not in ("bend", "bend_nofrenet", "moved_bend")
     and c.profile not in ("spline", "rounded")
-    and case_id(c) not in ("racetrack-rect-x0.5", "helix-rect-x0.25")
+    and case_id(c) not in ("bend-rect-x50", "bend-rect-x0.02")
 ]
 
 
@@ -61,3 +61,17 @@ def test_meshed(case, tmp_path):
     assert r.off <= meshsweep.TOL
     assert abs(r.volume - shape.Volume) <= 0.06 * shape.Volume
     assert r.free == 0
+
+
+def test_bend_meshes_without_failed_lookups(tmp_path):
+    r = mesh_case(build(Case("bend", "rect", 1.0, "straight+turn+straight", False)), str(tmp_path), timeout=120)
+    assert r.returncode == 0, (r.output or "timeout")[-2000:]
+    assert "could not converge" not in r.output
+    assert r.seconds < 60
+
+
+def test_bend_with_a_skin_is_hexahedra(tmp_path):  # Review Focus 3
+    skin = {"depth": 0.4, "per_depth": 2.0, "layer": 3.0}
+    r = mesh_case(build(Case("bend", "rect", 1.0, "straight+turn+straight", False)), str(tmp_path), skin=skin)
+    assert r.returncode == 0, r.output[-2000:]
+    assert r.types == {"Hexahedron 8"} and r.min_sj > 0 and r.free == 0
