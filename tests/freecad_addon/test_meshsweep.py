@@ -274,6 +274,25 @@ def test_nearest_asks_parameters_only_on_the_face(monkeypatch):
         gmsh.finalize()
 
 
+def test_nearest_outside_every_box_is_the_nearest(monkeypatch):
+    # gmsh's boxes of OCC B-spline faces can be tighter than the face (bend-spline: by 0.003 at the profile's extremes)
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        other = gmsh.model.occ.addRectangle(0, 0, 5, 1, 1)  # listed first, 5 away
+        face = gmsh.model.occ.addRectangle(10, 0, 0, 1, 1)  # the point is on it
+        gmsh.model.occ.synchronize()
+        real = gmsh.model.getBoundingBox
+        monkeypatch.setattr(
+            gmsh.model, "getBoundingBox", lambda d, t: [x + 0.01 * s for x, s in zip(real(d, t), (1,) * 3 + (-1,) * 3)]
+        )
+        tag, dist, xyz, par = meshsweep._nearest(2, [other, face], [[10.999, 0.5, 0]], 1e-6)
+        assert tag.tolist() == [face] and dist[0] < 1e-9
+        assert np.allclose(par, np.reshape(gmsh.model.getParametrization(2, face, [10.999, 0.5, 0]), (-1, 2)))
+    finally:
+        gmsh.finalize()
+
+
 def jacobians(V, cells, a, b, c):
     return np.einsum(
         "ij,ij->i",

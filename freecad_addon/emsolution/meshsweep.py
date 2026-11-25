@@ -420,10 +420,11 @@ def _crossings(vol, centre, normal, tol):
 
 def _nearest(dim, tags, points, tol):
     """For each point: the nearest of the dim-entities tags, the distance, the point on it and, for the points that lie
-    on it within tol, its parameters (0 for the others). Of two entities about as near (coplanar faces, collinear
-    curves), the one whose bounding box holds the point."""
+    on it within tol, its parameters (0 for the others). An entity whose bounding box holds the point comes first (of
+    coplanar faces or collinear curves, about as near, the one the point is on), then the nearest; gmsh's box of an
+    OCC B-spline face can be tighter than the face, so a point outside every box gets the nearest entity."""
     pts = np.asarray(points, float).reshape(-1, 3)
-    best, rank = np.full(len(pts), np.inf), np.full(len(pts), np.inf)
+    best, rank, out = np.full(len(pts), np.inf), np.full(len(pts), np.inf), np.ones(len(pts), bool)
     tag, xyz, par = np.zeros(len(pts), int), pts.copy(), np.zeros((len(pts), 2))
     for t in tags:
         if dim == 0:
@@ -433,15 +434,15 @@ def _nearest(dim, tags, points, tol):
         d = np.linalg.norm(x - pts, axis=1)
         box = np.reshape(gmsh.model.getBoundingBox(dim, t), (2, 3))
         inside = np.all((pts >= box[0] - tol) & (pts <= box[1] + tol), axis=1)
-        r = np.maximum(d, tol) + np.where(inside, 0.0, 1e30)
-        better = r < rank
+        r = np.maximum(d, tol)
+        better = (inside & out) | ((inside != out) & (r < rank))  # inside before outside, then the nearer
         rank[better], best[better], tag[better], xyz[better] = r[better], d[better], t, x[better]
-        par[better] = 0.0
-        on = better & inside & (d < tol)
-        if dim and on.any():
-            # getClosestPoint's parameters are garbage on OCC curves (gmsh 4.15): ask for them at the point found;
-            # only on the entity, as a point far outside a face makes gmsh's inverse mapping fail slowly
-            par[on, :dim] = np.reshape(gmsh.model.getParametrization(dim, t, x[on].ravel().tolist()), (-1, dim))
+        out[better] = ~inside[better]
+    for t in np.unique(tag[best < tol]) if dim else ():
+        # getClosestPoint's parameters are garbage on OCC curves (gmsh 4.15): ask for them at the point found;
+        # only on the entity, as a point far off a face makes gmsh's inverse mapping fail slowly
+        on = (tag == t) & (best < tol)
+        par[on, :dim] = np.reshape(gmsh.model.getParametrization(dim, int(t), xyz[on].ravel().tolist()), (-1, dim))
     return tag, best, xyz, par
 
 
