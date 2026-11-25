@@ -3,13 +3,21 @@
 PROFILES makes the wires of a profile (first the outline, then the holes) in the XY plane about the origin, KINDS makes
 a body from such wires, CASES lists the (kind, profile) pairs with what the recogniser must say about each."""
 
+import json
 import math
+import os
+import subprocess
+import sys
+import time
 from collections import namedtuple
 
 import FreeCAD as App
+import gmsh
 import Part
 
 from emsolution import sweeps
+
+from .test_mesher import MESHER, inner_free_faces
 
 REFUSALS = (sweeps.NO_END, sweeps.PATH, sweeps.TWISTS, sweeps.SIDE_FACE, sweeps.VOLUME, sweeps.NO_AXIS)
 
@@ -299,3 +307,106 @@ def pieces_text(sweep):
     """The piece kinds joined by +: straight (angle 0), turn (advance 0) or helix; then closed and rebuild if so."""
     names = ["straight" if p.angle == 0 else "turn" if p.advance == 0 else "helix" for p in sweep.pieces]
     return "+".join(names) + (" closed" if sweep.closed else "") + (" rebuild" if sweep.rebuild else "")
+
+
+MeshResult = namedtuple("MeshResult", "returncode output seconds types min_sj volume off free")
+
+
+def _write_job(shape, folder, skin):
+    """The job of one swept body in an air box, as jobwriter writes it; returns the job's path and the air box."""
+    result = sweeps.recognise_body(shape)
+    assert not isinstance(result, str), result
+    geometry = os.path.join(folder, "geometry")
+    os.makedirs(geometry, exist_ok=True)
+    sweeps.rebuilt_shape(shape, result).exportBrep(os.path.join(geometry, "vol_1.brep"))
+    box = result[0].face.BoundBox
+    d = sorted([box.XLength, box.YLength, box.ZLength])[1]  # a flat face: its thinnest extent is about 0
+    solids = []
+    for k, sweep in enumerate(result, 1):
+        sweep.face.exportBrep(os.path.join(geometry, f"sweep_1_{k}.brep"))
+        pieces = [
+            {"origin": list(p.origin), "axis": list(p.axis), "angle": p.angle, "advance": p.advance}
+            for p in sweep.pieces
+        ]
+        solids.append({"profile": f"geometry/sweep_1_{k}.brep", "closed": sweep.closed, "pieces": pieces})
+    bb = shape.BoundBox
+    pad = bb.DiagonalLength / 2
+    air_box = (
+        bb.XMin - pad,
+        bb.YMin - pad,
+        bb.ZMin - pad,
+        bb.XLength + 2 * pad,
+        bb.YLength + 2 * pad,
+        bb.ZLength + 2 * pad,
+    )
+    air = Part.makeBox(*air_box[3:], App.Vector(*air_box[:3]))
+    air.exportBrep(os.path.join(geometry, "air.brep"))
+    job = {
+        "model_name": "Model",
+        "mesh_file": os.path.join(folder, "pre_geom.msh"),
+        "volumes": [{"mat_id": 1, "name": "Body", "file": "geometry/vol_1.brep", "size": 0.35 * d}],
+        "surfaces": [],
+        "sizes": [],
+        "air": {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 0.25 * bb.DiagonalLength},
+        "swept": [
+            {
+                "name": "Body",
+                "mat_id": 1,
+                "path_size": 4 * 0.25 * d,
+                "section_size": 0.25 * d,
+                "recombine": False,
+                "skin": skin,
+                "solids": solids,
+            }
+        ],
+    }
+    path = os.path.join(folder, "job.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(job, fh)
+    return path, air_box
+
+
+def _read_mesh(path, shape, air_box):
+    """(types, min_sj, volume, off, free) of the mesh file."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.open(path)
+        entities = gmsh.model.getEntitiesForPhysicalGroup(3, 1)
+        types, quality, volume = set(), [], 0.0
+        for e in entities:
+            kinds, tags = gmsh.model.mesh.getElements(3, e)[:2]
+            for kind, ts in zip(kinds, tags):
+                types.add(gmsh.model.mesh.getElementProperties(int(kind))[0])
+                quality += list(gmsh.model.mesh.getElementQualities(ts, "minSJ"))
+                volume += float(sum(gmsh.model.mesh.getElementQualities(ts, "volume")))
+        nodes = []
+        for _, f in gmsh.model.getBoundary([(3, e) for e in entities], combined=True, oriented=False):
+            nodes += list(gmsh.model.mesh.getNodes(2, f, True)[1].reshape(-1, 3))
+        far = 0.0
+        for xyz in nodes[:: max(1, len(nodes) // 200)][:200]:
+            vertex = Part.Vertex(App.Vector(*[float(x) for x in xyz]))
+            far = max(far, min(vertex.distToShape(shell)[0] for shell in shape.Shells))
+        return types, min(quality), volume, far / shape.BoundBox.DiagonalLength, len(inner_free_faces(air_box))
+    finally:
+        gmsh.finalize()
+
+
+def mesh_case(shape, folder, skin=None, timeout=180):
+    """Mesh shape (one swept body) in an air box with the mesher process, in folder; a MeshResult.
+    A timeout gives returncode None and None for the mesh fields."""
+    path, air_box = _write_job(shape, folder, skin)
+    start = time.time()
+    try:
+        run = subprocess.run(
+            [sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace", timeout=timeout
+        )
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or b""
+        out = out if isinstance(out, str) else out.decode(errors="replace")
+        return MeshResult(None, out, time.time() - start, None, None, None, None, None)
+    output = run.stdout + run.stderr
+    if run.returncode != 0:
+        return MeshResult(run.returncode, output, time.time() - start, None, None, None, None, None)
+    seconds = time.time() - start
+    return MeshResult(0, output, seconds, *_read_mesh(os.path.join(folder, "pre_geom.msh"), shape, air_box))

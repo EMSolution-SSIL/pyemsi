@@ -1,11 +1,18 @@
 """Recognition of the swept bodies of the catalogue.
 Run from the repo root: pixi run -e addon pytest tests/freecad_addon/test_sweep_catalogue.py"""
 
+import os
+import sys
+
 import pytest
 
 from emsolution import sweeps
 
-from .sweep_catalogue import CASES, REFUSALS, Case, build, case_id, pieces_text
+from .sweep_catalogue import CASES, REFUSALS, Case, build, case_id, mesh_case, pieces_text
+from .test_mesher import MESHER
+
+sys.path.insert(0, os.path.dirname(MESHER))  # meshsweep imports its neighbours by bare name, as in the mesher process
+import meshsweep  # noqa: E402 - needs the path above
 
 
 @pytest.mark.parametrize("case", CASES, ids=case_id)
@@ -29,3 +36,26 @@ def test_bend_from_its_far_end():
     assert back.profile == forward.end and back.end == forward.profile
     assert pieces_text(back) == "straight+turn+straight"
     assert [round(p.advance, 6) for p in back.pieces] == [round(p.advance, 6) for p in forward.pieces][::-1]
+
+
+# bend, bend_nofrenet, moved_bend (Task 4), spline and rounded profiles (Task 5) do not mesh yet
+MESHED = [
+    c
+    for c in CASES
+    if c.expect not in REFUSALS
+    and not c.later
+    and c.kind not in ("bend", "bend_nofrenet", "moved_bend")
+    and c.profile not in ("spline", "rounded")
+]
+
+
+@pytest.mark.parametrize("case", MESHED, ids=case_id)
+def test_meshed(case, tmp_path):
+    shape = build(case)
+    r = mesh_case(shape, str(tmp_path))
+    assert r.returncode == 0, (r.output or "")[-2000:]
+    assert r.types <= {"Hexahedron 8", "Prism 6"} and r.types
+    assert r.min_sj > 0
+    assert r.off <= meshsweep.TOL
+    assert abs(r.volume - shape.Volume) <= 0.06 * shape.Volume
+    assert r.free == 0
