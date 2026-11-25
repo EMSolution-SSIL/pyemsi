@@ -111,6 +111,11 @@ class StraightSweepTest(unittest.TestCase):
             sweeps.recognise_body(wire, start_faces=[side]), f"the start face {side} is not a flat end face of it"
         )
 
+    def test_volume_tolerance_stays_tight_without_free_form_faces(self):
+        box = Part.makeBox(10, 4, 40)
+        notched = box.cut(Part.makeBox(1, 1, 1, App.Vector(0, 0, 20)))  # 1 mm3 of 1600: 6e-4, far above 1e-6
+        self.assertFalse(sweeps._volume_ok(notched, box.Volume, [sweeps.Piece((5, 2, 0), (0, 0, 1), 0, 40.0)], 1e-6))
+
 
 V = App.Vector
 

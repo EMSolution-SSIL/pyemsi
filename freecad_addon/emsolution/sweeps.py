@@ -53,6 +53,10 @@ FOLLOW_TOL = 2.5e-5
 # The volume check's relative tolerance for a sweep with a helical piece: the mesher's, as a helix fit is only as good
 # as the B-spline side surfaces (a plain makePipeShell helix is a few 1e-6 off). Straight and revolved sweeps: tol.
 HELIX_VOLUME = 2.5e-5
+# The volume check's relative tolerance for a solid with a free-form (B-spline) face: OCC's Shape.Volume of one is
+# 0.3 to 0.9 % off (a spline profile extruded 20 mm: 387.44 against area x length 388.66; revolved 360 degrees:
+# 1213.1 against 1222.9), the same every time the solid is made.
+FREE_FORM_VOLUME = 2e-2
 MAX_TURN = 2 * math.pi * 1000  # radians: a fitted helix turning further is a turn (a rise per radian of about 0)
 SMOOTH = 1e-4  # 1 - the cosine of the largest angle between two faces' normals across an edge that is a joint
 CLOSES = -1  # _edge_step's end when its piece ends back on a closed walk's start section
@@ -475,7 +479,7 @@ def _ring(solid, tol, length_tol):
     if _touches(face, point, axis, length, length_tol):
         return None
     piece = Piece(tuple(origin), tuple(axis), 360.0, 0.0)
-    if abs(solid.Volume - _swept_volume(face, piece)) > tol * solid.Volume:
+    if not _volume_ok(solid, _swept_volume(face, piece), [piece], tol):
         return VOLUME
     if axis.cross(c - origin).dot(_normal(face)) > 0:  # turn against the cut's normal, as from a start face
         axis = -axis
@@ -535,10 +539,16 @@ def _merged(pieces, tol, length_tol):
     return out
 
 
+_ANALYTIC = (Part.Plane, Part.Cylinder, Part.Cone, Part.Sphere, Part.Toroid)
+
+
 def _volume_ok(solid, volume, pieces, tol):
-    """True if volume, swept by pieces, is solid's within the relative tolerance (HELIX_VOLUME with a helical piece)."""
+    """True if volume, swept by pieces, is solid's within the relative tolerance (HELIX_VOLUME with a helical piece,
+    FREE_FORM_VOLUME when a face of solid is free-form)."""
     if any(p.angle and p.advance for p in pieces):
         tol = max(tol, HELIX_VOLUME)
+    elif any(not isinstance(f.Surface, _ANALYTIC) for f in solid.Faces):  # a helical piece's own faces are B-splines
+        tol = max(tol, FREE_FORM_VOLUME)
     return abs(solid.Volume - volume) <= tol * solid.Volume
 
 

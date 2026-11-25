@@ -55,6 +55,18 @@ def _dee(s):
     return [Part.Wire([arc, Part.makeLine(_vec((0, 2 * s)), _vec((0, -2 * s)))])]
 
 
+def _spline(s):
+    """A periodic B-spline through 12 points of a lobed ellipse (semi-axes 3 and 2, three lobes of 25 %)."""
+    points = []
+    for k in range(12):
+        t = 2 * math.pi * k / 12
+        f = 1 + 0.25 * math.cos(3 * t)
+        points.append(App.Vector(3 * math.cos(t) * f * s, 2 * math.sin(t) * f * s, 0))
+    curve = Part.BSplineCurve()
+    curve.interpolate(points, PeriodicFlag=True)
+    return [Part.Wire(curve.toShape())]
+
+
 PROFILES = {
     "rect": _rect,
     "disc": lambda s: [_circle(1.5 * s)],
@@ -63,6 +75,7 @@ PROFILES = {
     "L": lambda s: [_polygon([(x * s, y * s) for x, y in [(-3, -3), (3, -3), (3, -1), (-1, -1), (-1, 3), (-3, 3)]])],
     "tube": lambda s: [_circle(2 * s), _circle(1.2 * s)],
     "dee": _dee,
+    "spline": _spline,
 }
 
 
@@ -238,12 +251,14 @@ _RACETRACK = "straight+turn+straight+turn closed"
 
 CASES = (
     _cases("extrude", ["rect", "disc", "ellipse", "L", "tube", "dee", "rounded"], "straight")
+    + _cases("extrude", ["spline"], "straight")
     + _cases("oblique", ["rect"], "straight")
     + _cases("revolve90", ["rect"], "turn")
     + _cases("revolve180", ["L"], "turn")
-    + _cases("ring", ["rect", "disc", "tube"], "turn closed")
+    + _cases("revolve270", ["spline"], "turn")
+    + _cases("ring", ["rect", "disc", "tube", "spline"], "turn closed")
     + _cases("twisted", ["rect", "L"], "helix")
-    + _cases("bend", ["rect", "disc", "L", "tube", "rounded"], _BEND)
+    + _cases("bend", ["rect", "disc", "L", "tube", "rounded", "spline"], _BEND)
     + _cases("bend_nofrenet", ["rect", "disc"], _BEND)
     + _cases("moved_bend", ["rect"], _BEND)
     + _cases("bend", ["rect"], _BEND, 50.0)
