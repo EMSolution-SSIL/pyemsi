@@ -358,7 +358,7 @@ def _write_job(shape, folder, skin):
     job = {
         "model_name": "Model",
         "mesh_file": os.path.join(folder, "pre_geom.msh"),
-        "volumes": [{"mat_id": 1, "name": "Body", "file": "geometry/vol_1.brep", "size": 0.35 * d}],
+        "volumes": [{"mat_id": 1, "name": "Body", "file": "geometry/vol_1.brep", "size": 0.2 * d}],
         "surfaces": [],
         "sizes": [],
         "air": {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 0.25 * bb.DiagonalLength},
@@ -366,8 +366,8 @@ def _write_job(shape, folder, skin):
             {
                 "name": "Body",
                 "mat_id": 1,
-                "path_size": 4 * 0.25 * d,
-                "section_size": 0.25 * d,
+                "path_size": 4 * 0.15 * d,
+                "section_size": 0.15 * d,
                 "recombine": False,
                 "skin": skin,
                 "solids": solids,

@@ -38,18 +38,7 @@ def test_bend_from_its_far_end():
     assert [round(p.advance, 6) for p in back.pieces] == [round(p.advance, 6) for p in forward.pieces][::-1]
 
 
-_COARSE = (
-    "the mesh is about 7 % under Shape.Volume, its nodes on the surface: the spline profile is 4.9 across, not 3,"
-    " so the job's section and turn steps are coarser, and the chords of the profile (3.4 %) and of the turn (4 %)"
-    " add up"
-)
-MESHED = [
-    pytest.param(c, marks=pytest.mark.xfail(strict=True, reason=_COARSE))
-    if case_id(c) in ("revolve270-spline", "ring-spline")
-    else c
-    for c in CASES
-    if c.expect not in REFUSALS and not c.later
-]
+MESHED = [c for c in CASES if c.expect not in REFUSALS and not c.later]
 
 
 @pytest.mark.parametrize("case", MESHED, ids=case_id)
