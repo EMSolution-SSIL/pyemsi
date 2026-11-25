@@ -38,17 +38,8 @@ def test_bend_from_its_far_end():
     assert [round(p.advance, 6) for p in back.pieces] == [round(p.advance, 6) for p in forward.pieces][::-1]
 
 
-# the spline and rounded profiles (Task 5) do not mesh yet. The scale is the profile's only, not the bend's:
-# bend-rect-x50 (a 300 x 150 profile on a radius 10 bend) is refused as inside out, and bend-rect-x0.02 sweeps in 5 s but
-# its air box takes more than 180 s (1.5 million surface nodes)
-MESHED = [
-    c
-    for c in CASES
-    if c.expect not in REFUSALS
-    and not c.later
-    and c.profile not in ("spline", "rounded")
-    and case_id(c) not in ("bend-rect-x50", "bend-rect-x0.02")
-]
+# the spline and rounded profiles (Task 5) do not mesh yet
+MESHED = [c for c in CASES if c.expect not in REFUSALS and not c.later and c.profile not in ("spline", "rounded")]
 
 
 @pytest.mark.parametrize("case", MESHED, ids=case_id)

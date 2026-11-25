@@ -208,6 +208,18 @@ def _moved_bend(wires):
     return body
 
 
+def _scaled_bend(factor):
+    """The bend body scaled as a whole by factor about the origin."""
+
+    def make(wires):
+        body = pipe(wires, _bend_path())
+        body.scale(factor, App.Vector(0, 0, 0))
+        assert body.isValid()
+        return body
+
+    return make
+
+
 def _two_bars(wires):
     bar = _extrude(0)(wires)
     other = bar.copy()
@@ -246,6 +258,8 @@ KINDS = {
     "taper": _taper,
     "loft": _loft,
     "moved_bend": _moved_bend,
+    "bend_big": _scaled_bend(50.0),
+    "bend_small": _scaled_bend(0.02),
     "two_bars": _two_bars,
 }
 
@@ -269,8 +283,8 @@ CASES = (
     + _cases("bend", ["rect", "disc", "L", "tube", "rounded", "spline"], _BEND)
     + _cases("bend_nofrenet", ["rect", "disc"], _BEND)
     + _cases("moved_bend", ["rect"], _BEND)
-    + _cases("bend", ["rect"], _BEND, 50.0)
-    + _cases("bend", ["rect"], _BEND, 0.02)
+    + _cases("bend_big", ["rect"], _BEND)
+    + _cases("bend_small", ["rect"], _BEND)
     + _cases("racetrack", ["rect"], _RACETRACK, 0.5)
     + _cases("racetrack", ["disc"], _RACETRACK, 0.6)
     + _cases("helix", ["rect"], "helix", 0.25)
