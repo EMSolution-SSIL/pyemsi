@@ -544,7 +544,9 @@ _ANALYTIC = (Part.Plane, Part.Cylinder, Part.Cone, Part.Sphere, Part.Toroid)
 
 def _volume_ok(solid, volume, pieces, tol):
     """True if volume, swept by pieces, is solid's within the relative tolerance (HELIX_VOLUME with a helical piece,
-    FREE_FORM_VOLUME when a face of solid is free-form)."""
+    FREE_FORM_VOLUME when a face of solid is free-form). A sweep with a helical piece is judged at HELIX_VOLUME only,
+    deliberately: a helix's side faces are B-splines, so FREE_FORM_VOLUME would loosen every helix 800-fold
+    (test_plain_pipe_helix_is_a_helix pins this)."""
     if any(p.angle and p.advance for p in pieces):
         tol = max(tol, HELIX_VOLUME)
     elif any(not isinstance(f.Surface, _ANALYTIC) for f in solid.Faces):  # a helical piece's own faces are B-splines

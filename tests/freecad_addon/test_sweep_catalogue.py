@@ -39,8 +39,9 @@ def test_bend_from_its_far_end():
 
 
 _BORE = (
-    "gmsh's boundary recovery of the air in the tube's bore with the pyramids' apex pushed out runs for minutes"
-    " (extrude-tube 245 s, bend-tube over 900 s) before it fails and the mesher meshes again without, in 0.1 s"
+    "extrude-tube spends about 245 s in gmsh's boundary recovery with Mesh.OptimizePyramids -0.6, which fails"
+    " (could not recover boundary mesh: error 2), then the mesher's retry without it meshes 3D in 0.1 s;"
+    " bend-tube was still in that first attempt after 900 s"
 )
 MESHED = [
     pytest.param(c, marks=pytest.mark.xfail(run=False, reason=_BORE))

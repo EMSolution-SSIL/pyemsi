@@ -220,6 +220,19 @@ def _scaled_bend(factor):
     return make
 
 
+def _corner_path():
+    return Part.Wire([_line((0, 0, 0), (0, 0, 20)), _line((0, 0, 20), (20, 0, 20))])
+
+
+def _facets(wires):
+    """The extruded body of wires as a faceted solid: one planar face per triangle of its tessellation."""
+    points, triangles = _extrude(0)(wires).tessellate(0.2)
+    faces = [Part.Face(Part.makePolygon([points[i] for i in (a, b, c, a)])) for a, b, c in triangles]
+    solid = Part.Solid(Part.Shell(faces))
+    assert solid.isValid()
+    return solid
+
+
 def _two_bars(wires):
     bar = _extrude(0)(wires)
     other = bar.copy()
@@ -260,6 +273,10 @@ KINDS = {
     "moved_bend": _moved_bend,
     "bend_big": _scaled_bend(50.0),
     "bend_small": _scaled_bend(0.02),
+    "corner_transformed": lambda wires: pipe(wires, _corner_path(), frenet=False, transition=0),
+    "corner_right": lambda wires: pipe(wires, _corner_path(), frenet=False, transition=1),
+    "corner_round": lambda wires: pipe(wires, _corner_path(), frenet=False, transition=2),
+    "facets": _facets,
     "two_bars": _two_bars,
 }
 
@@ -304,6 +321,13 @@ CASES = (
     + _cases("ellipse_arc", ["rect"], "straight", later=True)
     + _cases("taper", ["rect", "disc"], sweeps.NO_END)
     + _cases("loft", ["rect"], sweeps.NO_END)
+    + _cases("corner_transformed", ["rect"], sweeps.SIDE_FACE)
+    + _cases("corner_transformed", ["disc"], sweeps.PATH)
+    + _cases("corner_right", ["rect"], sweeps.SIDE_FACE)
+    + _cases("corner_right", ["disc"], sweeps.PATH)
+    + _cases("corner_round", ["rect"], sweeps.SIDE_FACE)
+    + _cases("corner_round", ["disc"], sweeps.PATH)
+    + _cases("facets", ["rect"], sweeps.SIDE_FACE)
 )
 
 
@@ -386,6 +410,7 @@ def _read_mesh(path, shape, air_box):
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.open(path)
+        # the body is MAT_ID 1 in the job _write_job writes, and the mesher names physical groups by MAT_ID
         entities = gmsh.model.getEntitiesForPhysicalGroup(3, 1)
         types, quality, volume = set(), [], 0.0
         for e in entities:
