@@ -163,6 +163,10 @@ def test_bend_with_a_structured_skinned_section(doc, tmp_path):
     skin_on(study, body, start, 100000)
     r, m = mesh(study, str(tmp_path / "a.FCStd"))
     assert set(m.types) == {"Hexahedron 8"} and r.inverted == 0 and not m.free
+    leg = m.nodes[m.nodes[:, 2] < 19]  # the first leg of the path runs along z: its nodes show the section
+    for axis in (0, 1):
+        d = steps(leg[:, axis])
+        assert min(d) < 0.8 * max(d), axis  # the skin grades the section across
 
 
 def test_wire_recombined_on_the_face(doc, tmp_path):

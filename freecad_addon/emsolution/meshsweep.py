@@ -188,6 +188,13 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, lis
     curves, ends, at, corners = face_corners(face, chosen, label)
     arcs = {c: _arc(c, face) for c in curves}
     sides = _sides(face, curves, ends, at, corners, fixed, label)
+    for s in sides:  # a side is counted whole or not at all: _set_face would only say that its counts differ
+        counted = [fixed[c][1] for c, _ in s if c in fixed]
+        if counted and len(counted) < len(s):
+            raise JobError(
+                f"Swept Body {entry['name']}: Transfinite Edges {counted[0]} counts only part of a side of the"
+                " structured section; count every curve of that side, or none of them"
+            )
     n = len(sides)
     length = [sum(arcs[c][0] for c, _ in s) for s in sides]
     tol = 1e-6 * max(1.0, *length)
@@ -324,16 +331,18 @@ def scaled(entry, options):
     }
 
 
-def _grid(block, name, four):
+def _grid(block, name, four, sized):
     """For a section with a "section" block: True for a structured section (_section_grid), False for a free mesh
     (_free). The one place that chooses grid or free: a Transfinite Body on the section makes it structured; a section
-    of four straight sides (four) stays the automatic grid (which its skin grades and its Transfinite Edges count)
-    unless a Mesh Size or Refine Near is inside it, which makes it free, as on a 2D face, with a NOTE."""
+    of four straight sides (four) stays the automatic grid (which its skin grades, its Transfinite Edges count and a
+    Mesh Size on the section face sizes) unless a Refine Near, or a Mesh Size on an edge or vertex, is inside it, which
+    makes it free, as on a 2D face, with a NOTE. sized: the dimensions of the Mesh Size picks on the section, as
+    _fragment leaves them."""
     if block["transfinite"]["structured"]:
         return True
     if not four:
         return False
-    if block["sizes"] or block["refine"]:
+    if block["refine"] or set(sized) - {2}:
         _note(
             f"Swept Body {name}: the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid. Add a"
             " Transfinite Body on the section for a grid."
@@ -399,12 +408,13 @@ def _fragment(entry, block, face, real, folder):
     return faces, real, picks, found
 
 
-def _section_grid(entry, block, face, real, folder):
-    """The structured section of a block (_grid): the profile face fragmented with the pick files (_fragment); a Mesh
-    Size on the face replaces the section size, one on a curve is its size there; the Transfinite Edges rows' counts
-    and the picked corners; _structured. Meshes it and returns its Section, without edges."""
+def _section_grid(entry, block, fragmented):
+    """The structured section of a block (_grid): the profile face fragmented with the pick files (fragmented:
+    _fragment's result); a Mesh Size on the face replaces the section size, one on a curve is its size there; the
+    Transfinite Edges rows' counts and the picked corners; _structured. Meshes it and returns its Section, without
+    edges."""
     name, m = entry["name"], entry["mat_id"]
-    faces, real, picks, found = _fragment(entry, block, face, real, folder)
+    faces, real, picks, found = fragmented
     if len(faces) != 1:
         raise JobError(f"Swept Body {name}: its section picks split the structured section into {len(faces)} faces")
     face = faces[0]
@@ -440,15 +450,15 @@ def _section_grid(entry, block, face, real, folder):
     return _read([face], ())
 
 
-def _free(entry, block, face, real, folder, options, four):
+def _free(entry, block, fragmented, options, four):
     """The section with the items of its block on a free mesh, in the order of mesher2d.build: the profile face
-    (current model) fragmented with the pick files (_fragment); the section size on its faces, where a Mesh Size on a
-    face replaces it, and the picks' sizes; Refine Near and the skin on the real curves (quad rows where they are
-    smooth); Transfinite Edges; Recombine. entry: with the section's skin and Recombine; real: the real curves; four:
-    the profile has four straight sides. Meshes it and returns the Section of every face the fragment leaves, without
-    edges."""
+    (current model) fragmented with the pick files (fragmented: _fragment's result, with the real curves found
+    again); the section size on its faces, where a Mesh Size on a face replaces it, and the picks' sizes; Refine Near
+    and the skin on the real curves (quad rows where they are smooth); Transfinite Edges; Recombine. entry: with the
+    section's skin and Recombine; four: the profile has four straight sides. Meshes it and returns the Section of every
+    face the fragment leaves, without edges."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
-    faces, real, picks, found = _fragment(entry, block, face, real, folder)
+    faces, real, picks, found = fragmented
     tf_job = {"transfinite": {"edges": block["transfinite"]["edges"], "bodies": []}}
     picked = {}  # Mesh Size -> {dim: [final tags]}
     refine = [(e, {}) for e in block["refine"]]
@@ -519,9 +529,12 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
             if block is not None:  # the section's own skin and Recombine, else the body's
                 skin, recombine = block.get("skin") or entry["skin"], block["recombine"] or entry["recombine"]
                 entry = {**entry, "skin": skin, "recombine": recombine}
-                if _grid(block, name, four):
-                    return _section_grid(entry, block, face, real, folder)
-                return _free(entry, block, face, real, folder, options, four)
+                fragmented = _fragment(entry, block, face, real, folder)
+                _, _, picks, found = fragmented
+                sized = {d for (kind, _, _, _), here in zip(picks, found) if kind == "mesh size" for d, _ in here}
+                if _grid(block, name, four, sized):
+                    return _section_grid(entry, block, fragmented)
+                return _free(entry, block, fragmented, options, four)
             apply_size_fields({size: {2: [face]}})
             if four:  # a busbar or plate: a grid, with or without a skin
                 label = f"Swept Body {name}: structured section"

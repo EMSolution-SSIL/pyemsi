@@ -1077,13 +1077,16 @@ def test_the_seam_between_grid_and_free(capsys):
     note = "the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid"
     rows = {"edges": [count_edges("Nine", 9, ["edge.brep"])], "structured": False, "corner_files": []}
     block = {"sizes": [], "refine": [], "recombine": False, "transfinite": rows}
-    assert meshsweep._grid(block, "Bar", True)
+    assert meshsweep._grid(block, "Bar", True, set())
+    assert note not in capsys.readouterr().err
+    on_face = {**block, "sizes": [{"name": "Face", "size": 0.5, "files": ["face.brep"]}]}
+    assert meshsweep._grid(on_face, "Bar", True, {2})  # a Mesh Size on the section face sizes the grid
     assert note not in capsys.readouterr().err
     sized = {**block, "sizes": [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]}
-    assert not meshsweep._grid(sized, "Bar", True)
+    assert not meshsweep._grid(sized, "Bar", True, {1})
     assert note in capsys.readouterr().err
     meshcommon._noted.clear()
-    assert meshsweep._grid({**sized, "transfinite": {**rows, "structured": True}}, "Bar", True)
+    assert meshsweep._grid({**sized, "transfinite": {**rows, "structured": True}}, "Bar", True, {1})
     assert note not in capsys.readouterr().err
 
 
@@ -1278,3 +1281,82 @@ def test_four_sided_block_with_a_mesh_size_is_free(tmp_path):
     e = with_section(entry("bar.brep", skin=None), sizes=sizes, transfinite={"structured": True})
     grid = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     assert len(grid.tri) == 0
+
+
+def test_mesh_size_on_the_face_of_a_four_sided_section_keeps_the_grid(tmp_path, capsys):
+    meshcommon._noted.clear()
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_rect(str(tmp_path / "face.brep"), -5, -2, 3, 10, 4)
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["face.brep"]}]
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
+    assert len(s.tri) == 0
+    assert (len(on(s, 1, -2)) - 1, len(on(s, 0, -5)) - 1) == (20, 8) and len(s.quad) == 20 * 8
+    assert "a free mesh, not a grid" not in capsys.readouterr().err
+    write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
+    assert len(s.tri) > 0
+    assert (
+        "NOTE: Swept Body Bar: the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid. Add a"
+        " Transfinite Body on the section for a grid." in capsys.readouterr().err
+    )
+
+
+def write_arc(path, centre, r, a0, a1):
+    """An arc of radius r about centre in its plane z, from angle a0 to a1 (radians)."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.occ.addCircle(*centre, r, angle1=a0, angle2=a1)
+        gmsh.model.occ.synchronize()
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+
+
+def test_a_count_on_part_of_a_chain_side(tmp_path):
+    write_arc(tmp_path / "arc.brep", (4, -1, 0), 1, -math.pi / 2, 0)  # the arc from (4, -2) to (5, -1)
+    write_rounded(tmp_path / "round.brep", -5, -2, 10, 4, 1)
+    files = []
+    for k, (x, y) in enumerate(ROUNDED_CORNERS):
+        write_point(str(tmp_path / f"corner{k}.brep"), (x, y, 0))
+        files.append(f"corner{k}.brep")
+    tf = {"structured": True, "corner_files": files, "edges": [count_edges("Arc", 5, ["arc.brep"])]}
+    e = with_section(entry("round.brep", skin=None), transfinite=tf)
+    with pytest.raises(meshcommon.JobError) as err:
+        section("round.brep", list(range(8)), tmp_path, e=e)
+    assert str(err.value) == (
+        "Swept Body Bar: Transfinite Edges Arc counts only part of a side of the structured section; count every curve"
+        " of that side, or none of them"
+    )
+
+
+def write_quarter_disc(path, r):
+    """The quarter disc of radius r in z = 0, x >= 0, y >= 0: two radii and an arc."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        o, a, b = occ.addPoint(0, 0, 0), occ.addPoint(r, 0, 0), occ.addPoint(0, r, 0)
+        loop = occ.addCurveLoop([occ.addLine(o, a), occ.addCircleArc(a, o, b), occ.addLine(b, o)])
+        occ.addPlaneSurface([loop])
+        occ.synchronize()
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+
+
+def test_three_corner_structured_section(tmp_path):
+    write_quarter_disc(tmp_path / "quarter.brep", 4)
+    files = []
+    for k, p in enumerate([(0, 0, 0), (4, 0, 0), (0, 4, 0)]):
+        write_point(str(tmp_path / f"corner{k}.brep"), p)
+        files.append(f"corner{k}.brep")
+    write_line(str(tmp_path / "radius.brep"), (0, 0, 0), (4, 0, 0))
+    tf = {"structured": True, "corner_files": files, "edges": [count_edges("Radius", 7, ["radius.brep"])]}
+    s = section("quarter.brep", [1], tmp_path, e=with_section(entry("quarter.brep", skin=None), transfinite=tf))
+    tidy(s)
+    along_x = s.xyz[on(s, 1, 0)]
+    along_y = s.xyz[on(s, 0, 0)]
+    assert len(along_x[along_x[:, 0] >= -1e-9]) == 7
+    assert len(along_y[along_y[:, 1] >= -1e-9]) == len(along_x)
