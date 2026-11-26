@@ -137,7 +137,7 @@ conductors (whole bodies), or the section face of a swept body, in the 3D view o
 | Mesh Size | section face, its edges, its vertices | the size there, as in a 2D Study. On the section face it replaces the Section size |
 | Refine Near | edges or vertices of the section | refines around them inside the section, as in a 2D Study. LimitTo is honoured: the item acts when it is empty or holds the body |
 | Transfinite Edges | edges of the section | that count and distribution on the section curve |
-| Transfinite Body | the section face, with Corners on its vertices | a structured section (4.3) |
+| Transfinite Body | the section face, with Corners on its vertices | a structured section (4.3): a grid of triangles, of quads with a Recombine |
 | Recombine | the whole body (today) or the section face | quads in the section, so hexahedra |
 | Skin Layer | the whole body (today) | as today: the skin on the section curves whose side faces are real surface, combined as in 4.3, and the steps along the path graded toward each real end face |
 | Skin Layer | the section face (amended 2026-11-26) | the same skin on the section curves, with this item's depth, elements per depth and layer depth. The section only: the steps along the path are not graded by it |
@@ -165,8 +165,9 @@ Unchanged refusals and warnings:
 The section is meshed in a gmsh model of its own, as today, in this order of precedence:
 
 1. **Structured** (a Transfinite Body picks the section face). The face is a transfinite surface with the picked
-   corners (four, or three; none needed when the face has four vertices), recombined into quads unless the 2D rules
-   say otherwise. Each side between two corners is a chain of one or more curves.
+   corners (four, or three; none needed when the face has four vertices): a grid of triangles, and of quads only
+   when a Recombine picks the section face or the whole body, as a structured face of a 2D Study. Each side between
+   two corners is a chain of one or more curves.
    - A curve with a Transfinite Edges item gets that count and distribution.
    - A curve without one gets its count from the size there (Section size or a Mesh Size), and with a Skin Layer its
      nodes are graded toward each end that meets a real side, exactly as today's four-sided grid does
@@ -461,6 +462,9 @@ Design calls (the user has not ruled on these; say so if any is wrong)
   (4.3). The automatic grid on four straight sides belongs to a section without items only. (The first build kept
   that grid under a Skin Layer, Recombine, Transfinite Edges or a Mesh Size on the face; the user called it geometry
   detection that overrides their items, and it was removed.)
+- (Stage 2, 2026-11-26, the user's ruling) A structured section follows Recombine as a structured 2D face does:
+  triangles (so prisms) with a Transfinite Body alone, quads (so hexahedra) with a Recombine on the section face or
+  on the whole body. (The first build always recombined it.)
 - (Stage 2, 2026-11-26) The automatic grid of a section without items pairs its sides as the code before this work
   did (each curve with the one two after it in the face's boundary order), so its mesh is unchanged. On a face whose
   curves are listed out of loop order (a PartDesign Pad's start face) that is not the true opposite side; a

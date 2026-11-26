@@ -2007,10 +2007,10 @@ class MesherTest(unittest.TestCase):
             "sizes": [],
             "refine": [],
             "transfinite": {"structured": True, "corner_files": [], "edges": []},
-            "recombine": False,
+            "recombine": True,
             "skin": {"depth": 0.2, "per_depth": 2.0, "layer": 2.0},
         }
-        # the structured section's skin, the body has none; asserts conformal, hexahedra
+        # the structured, recombined section's skin, the body has none; asserts conformal, hexahedra
         p = self.side_seam_bar(section=section)
         y = sorted({round(float(v), 6) for v in p[:, 1]})
         self.assertAlmostEqual(y[1] - y[0], 0.1, delta=0.025)  # the free sides y = 0 and y = 1: the skin

@@ -2631,9 +2631,17 @@ def ss07():
 def ss08():
     def then(study, body, start):
         whole_pick(objects.make_transfinite_body(study, [body]), body, start)
+        whole_pick(objects.make_recombine(study, [body]), body, start)
         section_skin(study, body, start, 1000)
 
     return ss_bar("SS-08", then)
+
+
+def ss11():
+    def then(study, body, start):
+        whole_pick(objects.make_transfinite_body(study, [body]), body, start)
+
+    return ss_bar("SS-11", then)
 
 
 def ss09():
@@ -2656,6 +2664,7 @@ def ss10_after(folder):
 def ss02():
     def then(study, body, start):
         whole_pick(objects.make_transfinite_body(study, [body]), body, start)
+        whole_pick(objects.make_recombine(study, [body]), body, start)
         shape = geometry.global_shape(body)
         long_edge = next(n for n in section_subs(body, start, "Edge") if abs(shape.getElement(n).Length - 10) < 1e-6)
         objects.make_transfinite_edges(study, 9, [(body, long_edge)])
@@ -2666,6 +2675,7 @@ def ss02():
 def ss03():
     def then(study, body, start):
         whole_pick(objects.make_transfinite_body(study, [body]), body, start)
+        whole_pick(objects.make_recombine(study, [body]), body, start)
         section_skin(study, body, start, 100000)
 
     return catalogue_study("SS-03", "bend", "rect", size=0.75, items=section_study(then))
@@ -2712,16 +2722,17 @@ CASES += [
     ),
     (
         "SS-02",
-        "SS-01's busbar: Transfinite Body on the start face and Transfinite Edges 9 elements on one long edge of it: a"
-        " grid of 9 across; cut at y = 0 and across at z = 50",
+        "SS-01's busbar: Transfinite Body and Recombine on the start face and Transfinite Edges 9 elements on one long"
+        " edge of it: a grid of 9 across, hexahedra; cut at y = 0 and across at z = 50",
         ss02,
         "meshes",
         SS_BAR_CUT,
     ),
     (
         "SS-03",
-        f"An open Part Sweep of a 6 x 3 rectangle along {BEND} (size 0.75): Transfinite Body and a copper Skin Layer at"
-        " 100 kHz (δ 0.21) on the start face: a structured, skinned section round the bend; cut at y = 0",
+        f"An open Part Sweep of a 6 x 3 rectangle along {BEND} (size 0.75): Transfinite Body, Recombine and a copper"
+        " Skin Layer at 100 kHz (δ 0.21) on the start face: a structured, skinned section round the bend, hexahedra;"
+        " cut at y = 0",
         ss03,
         "meshes",
         SS_BEND_CUT,
@@ -2758,8 +2769,8 @@ CASES += [
     ),
     (
         "SS-08",
-        "SS-01's busbar: Transfinite Body and the Skin Layer 1 kHz on the start face: the graded grid, hexahedra; cut"
-        " at y = 0 and across at z = 50",
+        "SS-01's busbar: Transfinite Body, Recombine and the Skin Layer 1 kHz on the start face: the graded grid,"
+        " hexahedra; cut at y = 0 and across at z = 50",
         ss08,
         "meshes",
         SS_BAR_CUT,
@@ -2780,6 +2791,14 @@ CASES += [
         "meshes",
         SS_WIRE_CUT,
     ),
+    (
+        "SS-11",
+        "SS-01's busbar: a Transfinite Body on the start face and nothing else: a grid of triangles, as a structured"
+        " 2D face without Recombine, so prisms; cut at y = 0 and across at z = 50",
+        ss11,
+        "meshes",
+        SS_BAR_CUT,
+    ),
 ]
 AFTER.update(
     {
@@ -2788,6 +2807,7 @@ AFTER.update(
         "SS-08": catalogue_after(HEXAHEDRA),
         "SS-09": catalogue_after({"Prism 6"}),
         "SS-10": ss10_after,
+        "SS-11": catalogue_after({"Prism 6"}),
         "SS-02": catalogue_after(HEXAHEDRA),
         "SS-03": catalogue_after(HEXAHEDRA),
         "SS-04": catalogue_after(HEXAHEDRA),

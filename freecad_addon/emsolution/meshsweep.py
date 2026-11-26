@@ -170,11 +170,11 @@ def _snapped(p, joints, tol):
     return np.array(p)
 
 
-def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, listed=None):
+def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, listed=None, recombine=True):
     """A structured section: a transfinite face with corners (chosen: the picked corner points; none needed with four
-    vertices), recombined. Each side between two corners is a chain of curves. A curve of fixed ({curve: (nodes, item
-    name)}: the Transfinite Edges rows, already set) keeps its count; the others get nodes by length along their side,
-    one at each joint of the chain. A side opposite a fixed side (every curve of it in fixed) takes the same fractions
+    vertices), of quads when recombine and else of triangles, as a structured 2D face. Each side between two corners is
+    a chain of curves. A curve of fixed ({curve: (nodes, item name)}: the Transfinite Edges rows, already set) keeps its
+    count; the others get nodes by length along their side, one at each joint of the chain. A side opposite a fixed side (every curve of it in fixed) takes the same fractions
     of its length as that side's nodes, the nearest moved to each joint (a JobError when it has fewer elements than
     curves). Two opposite automatic sides share one count, from their mean length, in steps of
     about the size there (sizes: {curve: size}, else the section size), graded toward the real neighbouring sides
@@ -270,7 +270,8 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, lis
         gmsh.model.mesh.setTransfiniteSurface(face)
     else:
         _set_face(face, chosen, {c: (k,) for c, k in counts.items()}, label)
-    gmsh.model.mesh.setRecombine(2, face)
+    if recombine:
+        gmsh.model.mesh.setRecombine(2, face)
     gmsh.model.mesh.generate(1)
     for c, q in own.items():
         tags, _, params = gmsh.model.mesh.getNodes(1, c)
@@ -391,8 +392,8 @@ def _fragment(entry, block, face, real, folder):
 def _section_grid(entry, block, fragmented):
     """The structured section of a block: the profile face fragmented with the pick files (fragmented:
     _fragment's result); a Mesh Size on the face replaces the section size, one on a curve is its size there; the
-    Transfinite Edges rows' counts and the picked corners; _structured. Meshes it and returns its Section, without
-    edges."""
+    Transfinite Edges rows' counts and the picked corners; _structured, of triangles unless the section or the body has
+    a Recombine. Meshes it and returns its Section, without edges."""
     name, m = entry["name"], entry["mat_id"]
     faces, real, picks, found = fragmented
     if len(faces) != 1:
@@ -423,9 +424,9 @@ def _section_grid(entry, block, fragmented):
         t for (kind, _, _, _), here in zip(picks, found) if kind == "structured section" for d, t in here if d == 0
     }
     label = f"Swept Body {name}: structured section"
-    _structured(
-        face, set(real) if entry["skin"] else set(), {**entry, "section_size": size}, label, fixed, chosen, sizes
-    )
+    skinned = set(real) if entry["skin"] else set()
+    grid = {**entry, "section_size": size}
+    _structured(face, skinned, grid, label, fixed, chosen, sizes, recombine=entry["recombine"])
     mesh_with_fallback(2)
     return _read([face], ())
 

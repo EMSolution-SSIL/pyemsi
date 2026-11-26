@@ -133,12 +133,13 @@ def test_bar_with_a_section_skin(doc, tmp_path):
     assert max(z) - min(z) < 1e-6  # the section pick does not grade the path
     first = [p for p in m.nodes if abs(p[2] - min(m.nodes[:, 2])) < 1e-6]
     assert len(first) >= 30  # the skin grades the section (size 4 alone leaves about ten nodes)
-    # with a Transfinite Body on the section too: the graded grid
+    # with a Transfinite Body and a Recombine on the section too: the graded grid
     doc3 = App.newDocument("SweptSectionGrid")
     try:
         study, body, item, start = bar(doc3)
         skin_on(study, body, start, 1000)
         pick_whole(objects.make_transfinite_body(study, [body]), body, start)
+        pick_whole(objects.make_recombine(study, [body]), body, start)
         r, m = mesh(study, str(tmp_path / "c.FCStd"))
         assert set(m.types) == {"Hexahedron 8"} and not m.free and r.inverted == 0
         x = steps(m.nodes[:, 0])
@@ -163,16 +164,24 @@ def test_bar_with_counts(doc, tmp_path):
     pick_whole(objects.make_transfinite_body(study, [body]), body, start)
     long_edge = next(name for name, length in edges_of(body, start) if abs(length - 10) < 1e-6)
     objects.make_transfinite_edges(study, 9, [(body, long_edge)])
+    # a Transfinite Body alone: structured triangles, as on a 2D face, so prisms
     r, m = mesh(study, str(tmp_path / "a.FCStd"))
-    assert set(m.types) == {"Hexahedron 8"} and not m.free
+    assert set(m.types) == {"Prism 6"} and not m.free
     rows, stations = len(steps(m.nodes[:, 1])), len(steps(m.nodes[:, 2]))
     assert len(steps(m.nodes[:, 0])) == 9
+    assert m.types["Prism 6"] == 2 * 9 * rows * stations
+    # with a Recombine on the section too: the same grid of hexahedra
+    pick_whole(objects.make_recombine(study, [body]), body, start)
+    r, m = mesh(study, str(tmp_path / "b.FCStd"))
+    assert set(m.types) == {"Hexahedron 8"} and not m.free
+    assert (len(steps(m.nodes[:, 0])), len(steps(m.nodes[:, 1])), len(steps(m.nodes[:, 2]))) == (9, rows, stations)
     assert m.types["Hexahedron 8"] == 9 * rows * stations
 
 
 def test_bend_with_a_structured_skinned_section(doc, tmp_path):
     study, body, item, start = bend(doc)
     pick_whole(objects.make_transfinite_body(study, [body]), body, start)
+    pick_whole(objects.make_recombine(study, [body]), body, start)
     skin_on(study, body, start, 100000)
     r, m = mesh(study, str(tmp_path / "a.FCStd"))
     assert set(m.types) == {"Hexahedron 8"} and r.inverted == 0 and not m.free

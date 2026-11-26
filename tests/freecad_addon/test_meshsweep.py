@@ -896,8 +896,8 @@ def test_block_with_only_a_skin_is_free(tmp_path):
     assert len(s.tri) > 0 and len(s.quad) == 0
     plain = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None)))
     assert len(plain.quad) == 0 and len(s.tri) > 3 * len(plain.tri) > 0  # graded toward the surface
-    # a Transfinite Body on the section gives the grid, as without a block
-    e = with_section(entry("bar.brep", skin=None), skin=SKIN, transfinite={"structured": True})
+    # a Transfinite Body and a Recombine on the section give the grid, as without a block
+    e = with_section(entry("bar.brep", skin=None), skin=SKIN, transfinite={"structured": True}, recombine=True)
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     grid = section("bar.brep", [0, 1, 2, 3], tmp_path)
     assert s.xyz.shape == grid.xyz.shape and np.allclose(s.xyz, grid.xyz, rtol=0, atol=1e-9)
@@ -1123,19 +1123,35 @@ def test_a_free_skinned_bar_has_sharp_corners(tmp_path, capsys):
 
 def test_structured_bar_is_todays_grid(tmp_path):
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
-    e = with_section(entry("bar.brep", skin=SKIN), transfinite={"structured": True})
+    e = with_section(entry("bar.brep", skin=SKIN), transfinite={"structured": True}, recombine=True)
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     grid = section("bar.brep", [0, 1, 2, 3], tmp_path)
     assert s.xyz.shape == grid.xyz.shape and np.allclose(s.xyz, grid.xyz, rtol=0, atol=1e-9)
     assert np.array_equal(s.quad, grid.quad) and len(s.tri) == 0
 
 
+def test_structured_section_follows_recombine(tmp_path):
+    """A Transfinite Body alone on the section gives structured triangles, as on a 2D face; quads with a Recombine on
+    the section or on the whole body."""
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    grid = section("bar.brep", [0, 1, 2, 3], tmp_path, skin=None)
+    tf = {"structured": True}
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), transfinite=tf))
+    assert len(s.quad) == 0 and len(s.tri) == 2 * len(grid.quad) > 0
+    assert s.xyz.shape == grid.xyz.shape  # the nodes of the grid
+    on_section = with_section(entry("bar.brep", skin=None), transfinite=tf, recombine=True)
+    on_body = with_section(entry("bar.brep", skin=None, recombine=True), transfinite=tf)
+    for e in (on_section, on_body):
+        s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+        assert len(s.tri) == 0 and np.array_equal(s.quad, grid.quad)
+
+
 def nine_on_the_bottom(tmp_path, skin=None, **row):
-    """The bar's structured section with a Transfinite Edges row of 9 nodes on its side y = -2."""
+    """The bar's structured, recombined section with a Transfinite Edges row of 9 nodes on its side y = -2."""
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
     edges = [count_edges("Nine", 9, ["edge.brep"], **row)]
-    e = with_section(entry("bar.brep", skin=skin), transfinite={"edges": edges, "structured": True})
+    e = with_section(entry("bar.brep", skin=skin), transfinite={"edges": edges, "structured": True}, recombine=True)
     return section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
 
 
@@ -1183,7 +1199,7 @@ ROUNDED_JOINTS = ROUNDED_CORNERS + [(5, -1), (5, 1), (-5, 1), (-5, -1)]
 
 
 def rounded(tmp_path, skin=None, corners=ROUNDED_CORNERS, bottom=None):
-    """The section of a rounded rectangle 10 x 4 (r 1) structured with the corners; bottom: the nodes of a Transfinite
+    """The section of a rounded rectangle 10 x 4 (r 1) structured with the corners, recombined; bottom: the nodes of a Transfinite
     Edges row on its bottom line (y = -2), or none."""
     write_rounded(tmp_path / "round.brep", -5, -2, 10, 4, 1)
     files = []
@@ -1195,9 +1211,8 @@ def rounded(tmp_path, skin=None, corners=ROUNDED_CORNERS, bottom=None):
         write_line(str(tmp_path / "bottom.brep"), (-4, -2, 0), (4, -2, 0))
         edges = [count_edges("Bottom", bottom, ["bottom.brep"])]
     tf = {"structured": True, "corner_files": files, "edges": edges}
-    return section(
-        "round.brep", list(range(8)), tmp_path, e=with_section(entry("round.brep", skin=skin), transfinite=tf)
-    )
+    e = with_section(entry("round.brep", skin=skin), transfinite=tf, recombine=True)
+    return section("round.brep", list(range(8)), tmp_path, e=e)
 
 
 def first_along_arc(s, corner, centre):
@@ -1273,7 +1288,8 @@ def test_items_that_do_nothing_in_a_structured_section(tmp_path, capsys):
             "limit_to": [],
         }
     ]
-    e = with_section(entry("bar.brep", skin=None), sizes=sizes, refine=refine, transfinite={"structured": True})
+    tf = {"structured": True}
+    e = with_section(entry("bar.brep", skin=None), sizes=sizes, refine=refine, transfinite=tf, recombine=True)
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     assert len(s.tri) == 0
     err = capsys.readouterr().err
@@ -1296,13 +1312,14 @@ def test_four_sided_block_with_a_mesh_size_is_free(tmp_path):
     sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
     free = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
     assert len(free.tri) > 0
-    e = with_section(entry("bar.brep", skin=None), sizes=sizes, transfinite={"structured": True})
+    e = with_section(entry("bar.brep", skin=None), sizes=sizes, transfinite={"structured": True}, recombine=True)
     grid = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     assert len(grid.tri) == 0
 
 
 def test_mesh_size_on_the_face_of_a_four_sided_section(tmp_path):
-    """Free triangles at that size, as on a 2D face; with a Transfinite Body the grid at that size."""
+    """Free triangles at that size, as on a 2D face; with a Transfinite Body the grid at that size, of triangles, and
+    of quads with a Recombine too."""
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     write_rect(str(tmp_path / "face.brep"), -5, -2, 3, 10, 4)
     sizes = [{"name": "Fine", "size": 0.5, "files": ["face.brep"]}]
@@ -1311,8 +1328,12 @@ def test_mesh_size_on_the_face_of_a_four_sided_section(tmp_path):
     assert (len(on(s, 1, -2)) - 1, len(on(s, 0, -5)) - 1) == (20, 8)
     e = with_section(entry("bar.brep", skin=None), sizes=sizes, transfinite={"structured": True})
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
-    assert len(s.tri) == 0
-    assert (len(on(s, 1, -2)) - 1, len(on(s, 0, -5)) - 1) == (20, 8) and len(s.quad) == 20 * 8
+    assert (len(s.quad), len(s.tri)) == (0, 2 * 20 * 8)
+    assert (len(on(s, 1, -2)) - 1, len(on(s, 0, -5)) - 1) == (20, 8)
+    e = with_section(entry("bar.brep", skin=None), sizes=sizes, transfinite={"structured": True}, recombine=True)
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+    assert (len(s.quad), len(s.tri)) == (20 * 8, 0)
+    assert (len(on(s, 1, -2)) - 1, len(on(s, 0, -5)) - 1) == (20, 8)
 
 
 def write_arc(path, centre, r, a0, a1):
