@@ -237,6 +237,89 @@ def recognised_sweeps(study, names):
     return found
 
 
+def _section_blocks(study, folder, mat_id, body, solids, sections, prefix):
+    """{solid index: the "section" block} of the swept body's solids that a section pick (validation.section_items)
+    reaches. Mesh Size and Refine Near rows list the picked sub-elements; a Transfinite Body or Recombine counts only
+    with a pick of the section face itself, a Skin Layer likewise (its first one is the section's skin), Transfinite
+    Edges with the edges. Their References to an edge or vertex of the section do nothing here. A Refine Near whose
+    Limit to leaves the body out is left out, as in job["refine"]. Files: geometry/<prefix>s<kind>_<MAT_ID>_<n>.brep."""
+    kinds = {o.Name: kind for o, kind in validation._section_refs(study)}
+    blocks, counts = {}, {}
+
+    def files_of(kind, subs):
+        n = counts[kind] = counts.get(kind, 0) + 1
+        return export_subs(folder, body, subs, f"{prefix}s{kind}_{mat_id}_{n}")
+
+    for item, b, k, subs in validation.section_items(study, sections):
+        if b.Name != body.Name or k >= len(solids):
+            continue
+        kind, start = kinds[item.Name], sections[body.Name][k].start
+        if kind == "Refine Near" and item.LimitTo and body.Name not in {x.Name for x in item.LimitTo}:
+            continue
+        block = blocks.setdefault(
+            k,
+            {
+                "sizes": [],
+                "refine": [],
+                "transfinite": {"structured": False, "corner_files": [], "edges": []},
+                "recombine": False,
+            },
+        )
+        if kind == "Mesh Size":
+            block["sizes"].append({"name": item.Label, "size": item.Size.Value, "files": files_of("size", subs)})
+        elif kind == "Refine Near":
+            block["refine"].append(
+                {
+                    "name": item.Label,
+                    "files": files_of("refine", subs),
+                    "whole": [],
+                    "fine": item.FineSize.Value,
+                    "fine_distance": item.FineDistance.Value,
+                    "coarse": item.CoarseSize.Value,
+                    "growth": item.GrowthDistance.Value,
+                    "limit_to": [],
+                }
+            )
+        elif kind == "Transfinite Edges":
+            edges = [s for s in subs if s.startswith("Edge")]
+            if edges:
+                block["transfinite"]["edges"].append(
+                    {
+                        "name": item.Label,
+                        "nodes": item.Elements + 1,
+                        "distribution": item.Distribution,
+                        "coef": item.BumpCoefficient if item.Distribution == "Bump" else 1.0,  # Uniform ignores it
+                        "files": files_of("edge", edges),
+                    }
+                )
+        elif start in subs and kind == "Transfinite Body":
+            block["transfinite"]["structured"] = True
+            corners = [c for b2, cs in item.Corners if b2.Name == body.Name for c in cs]
+            corners = [c for c in corners if validation.section_pick(sections, body, c) == ("section", k)]
+            if corners:
+                block["transfinite"]["corner_files"] += files_of("corner", corners)
+        elif start in subs and kind == "Recombine":
+            block["recombine"] = True
+        elif start in subs and kind == "Skin Layer" and "skin" not in block:
+            block["skin"] = {
+                "depth": item.SkinDepth.Value,
+                "per_depth": item.ElementsPerDepth,
+                "layer": item.LayerDepth,
+            }
+    return blocks
+
+
+def section_picks_in_job(study, sections, bodies):
+    """{(item Name, body Name): {sub}} of the Transfinite Body, Transfinite Edges and Recombine picks on a swept body's
+    section among bodies (Names): the 3D job leaves them out, the section block holds them."""
+    kinds = {o.Name: kind for o, kind in validation._section_refs(study)}
+    out = {}
+    for item, body, _k, subs in validation.section_items(study, sections):
+        if body.Name in bodies and kinds[item.Name] in ("Transfinite Edges", "Transfinite Body", "Recombine"):
+            out.setdefault((item.Name, body.Name), set()).update(subs)
+    return out
+
+
 def swept_entries(study, folder, ids, found, prefix="", group=None):
     """The job's "swept" list: one entry per whole body of a Swept Body item that is in ids ({body Name: MAT_ID}), in
     tree order. found: recognised_sweeps for ids. The profile face of each solid (its start face, or a closed ring's
@@ -245,10 +328,12 @@ def swept_entries(study, folder, ids, found, prefix="", group=None):
     the cell's faces toward the free side (validation.free_faces), written to
     geometry/<prefix>swept_free_<MAT_ID>_<n>.brep: the cell model has nothing beyond them, so it cannot see them. Of
     those, the ones against a body with a skin of its own (validation.skinned_faces) are also in "skinned_faces",
-    written to geometry/<prefix>swept_skinned_<MAT_ID>_<n>.brep: an end there is not graded."""
+    written to geometry/<prefix>swept_skinned_<MAT_ID>_<n>.brep: an end there is not graded. A solid that a section pick reaches
+    gets a "section" block (_section_blocks)."""
     entries, seen = [], set()
     picks = [pick for item in objects.recombine_items(study) for pick in objects.face_picks(item)]
     recombined = {body.Name for body, faces in picks if not faces}
+    sections = validation.swept_sections(study, found)
     for item in objects.swept_bodies(study):
         for body, sub in objects.item_refs(item):
             if sub != "" or body.Name not in ids or body.Name in seen:
@@ -276,6 +361,8 @@ def swept_entries(study, folder, ids, found, prefix="", group=None):
                     for p in sweep.pieces
                 ]
                 solids.append({"profile": rel, "closed": sweep.closed, "pieces": pieces})
+            for k, block in _section_blocks(study, folder, mat_id, body, solids, sections, prefix).items():
+                solids[k]["section"] = block
             entries.append(
                 {
                     "name": objects.region_name(study, body),
@@ -430,6 +517,14 @@ def _body_job(study, folder, volumes, surfaces, elements, ids, prefix="", group=
         files = export_subs(folder, body, subs, f"{prefix}size_{k}")
         job["sizes"].append({"name": item.Label, "size": item.Size.Value, "files": files})
     structured, tf_edges = transfinite_items(study, [b for b, _ in volumes])
+    # the picks on a swept body's section are in its section block (swept_entries), not here
+    on_section = section_picks_in_job(study, validation.swept_sections(study, found), {b.Name for b, _ in volumes})
+
+    def outside(item, body, subs):
+        return [s for s in subs if s not in on_section.get((item.Name, body.Name), ())]
+
+    tf_edges = [(i, b, kept) for i, b, subs in tf_edges if (kept := outside(i, b, subs)) or not subs]
+    structured = [(i, b, kept, c) for i, b, faces, c in structured if (kept := outside(i, b, faces)) or not faces]
     if structured or tf_edges:
         tf_bodies = []
         for k, (_, body, faces, corners) in enumerate(structured, 1):
@@ -459,9 +554,10 @@ def _body_job(study, folder, volumes, surfaces, elements, ids, prefix="", group=
         job["recombine"] = recombine
     included = {b.Name for b, _ in volumes}
     picked = {}  # (body name, face) -> body; the same face in two items is written once
-    for body, faces in picks:
-        if body.Name in included and body.Name not in recombine_names:
-            picked.update({(body.Name, f): body for f in faces})
+    for item in objects.recombine_items(study):
+        for body, faces in objects.face_picks(item):
+            if body.Name in included and body.Name not in recombine_names:
+                picked.update({(body.Name, f): body for f in outside(item, body, faces)})
     if picked:
         job["recombine_faces"] = []
         for k, ((_, face), body) in enumerate(picked.items(), 1):

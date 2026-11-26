@@ -1494,6 +1494,81 @@ class StudyTest(unittest.TestCase):
         self.assertAlmostEqual(piece["advance"], 20)
         self.assertEqual(piece["angle"], 0)
 
+    def test_swept_job_without_section_items_has_no_section(self):
+        self.swept_job(path_size=4)
+        ((solid,),) = [e["solids"] for e in self.read_job()["swept"]]
+        self.assertNotIn("section", solid)
+
+    def test_section_block_of_each_item(self):
+        bar, item, start, end, side = self.section_job()
+        edge, vertex = self.on_face(bar, start, "Edge"), self.on_face(bar, start, "Vertex")
+        objects.make_mesh_size(self.study, 0.5, [(bar, edge)])
+        objects.make_refine_near(self.study, [(bar, vertex)], fine=0.2, coarse=2.0, growth=3.0)
+        objects.make_transfinite_edges(self.study, 9, [(bar, edge)])
+        tb = objects.make_transfinite_body(self.study, [])
+        tb.References = [(bar, start)]
+        rc = objects.make_recombine(self.study, [])
+        rc.References = [(bar, start)]
+        objects.make_skin_layer(self.study, [(bar, start)], depth=0.5)
+        job = self.read_job()
+        section = job["swept"][0]["solids"][0]["section"]
+        self.assertEqual([z["size"] for z in section["sizes"]], [0.5])
+        self.assertEqual(
+            [(r["fine"], r["coarse"], r["whole"], r["limit_to"]) for r in section["refine"]], [(0.2, 2.0, [], [])]
+        )
+        self.assertEqual([(e["nodes"], e["distribution"]) for e in section["transfinite"]["edges"]], [(10, "Uniform")])
+        self.assertTrue(section["transfinite"]["structured"])
+        self.assertTrue(section["recombine"])
+        self.assertEqual(section["skin"]["depth"], 0.5)
+        for row in section["sizes"] + section["refine"] + section["transfinite"]["edges"]:
+            self.assertTrue(row["files"])
+            for f in row["files"]:
+                Part.read(os.path.join(jobwriter.scratch_folder(self.study), f))
+        # the rest of the job
+        self.assertEqual(len(job["sizes"]), 1)
+        self.assertEqual(len(job["refine"]), 1)
+        self.assertFalse((job.get("transfinite") or {}).get("edges"))
+        self.assertFalse((job.get("transfinite") or {}).get("bodies"))
+        self.assertFalse(job.get("recombine_faces"))
+        self.assertFalse(job.get("skin"))
+        self.assertIsNone(job["swept"][0]["skin"])
+        self.assertFalse(job["swept"][0]["recombine"])
+
+    def test_whole_body_skin_and_section_skin_together(self):
+        bar, item, start, end, side = self.section_job()
+        objects.make_skin_layer(self.study, [(bar, "")], depth=1.0)
+        objects.make_skin_layer(self.study, [(bar, start)], depth=0.5)
+        (entry,) = self.read_job()["swept"]
+        self.assertEqual(entry["skin"]["depth"], 1.0)
+        self.assertEqual(entry["solids"][0]["section"]["skin"]["depth"], 0.5)
+
+    def test_section_block_goes_to_the_picked_solid(self):
+        shape = Part.makeCompound([Part.makeBox(10, 4, 40), Part.makeBox(10, 4, 40, App.Vector(30, 0, 0))])
+        bar, item = self.swept_job(shape)
+        s = validation.swept_sections(self.study)[bar.Name][1]
+        objects.make_mesh_size(self.study, 0.5, [(bar, self.on_face(bar, s.start, "Edge"))])
+        (entry,) = self.read_job()["swept"]
+        self.assertEqual([("section" in solid) for solid in entry["solids"]], [False, True])
+
+    def test_section_picks_of_a_rebuilt_sweep(self):
+        bar, item = self.swept_job(helix_pipe(10, 12, 1.2, ("circle", 0.45), frenet=False))
+        (s,) = validation.swept_sections(self.study)[bar.Name]
+        objects.make_mesh_size(self.study, 0.5, [(bar, self.on_face(bar, s.start, "Edge"))])
+        (solid,) = self.read_job()["swept"][0]["solids"]
+        folder = jobwriter.scratch_folder(self.study)
+        profile = Part.read(os.path.join(folder, solid["profile"]))
+        (rel,) = solid["section"]["sizes"][0]["files"]
+        edge = Part.read(os.path.join(folder, rel)).Edges[0]
+        mid = edge.valueAt((edge.FirstParameter + edge.LastParameter) / 2)
+        self.assertLess(profile.Faces[0].OuterWire.distToShape(Part.Vertex(mid))[0], 1e-6)
+
+    def test_refine_outside_limit_to_is_not_in_the_section(self):
+        bar, item, start, end, side = self.section_job()
+        other = self.shape_body("Other", Part.makeBox(5, 5, 5, App.Vector(100, 0, 0)))
+        objects.make_refine_near(self.study, [(bar, self.on_face(bar, start, "Edge"))], limit_to=[other])
+        (solid,) = self.read_job()["swept"][0]["solids"]
+        self.assertEqual(solid.get("section", {}).get("refine", []), [])
+
     def test_swept_two_solids(self):
         shape = Part.makeCompound([Part.makeBox(10, 4, 40), Part.makeBox(10, 4, 40, App.Vector(30, 0, 0))])
         self.swept_job(shape)
