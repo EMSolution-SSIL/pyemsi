@@ -1661,6 +1661,19 @@ class MesherTest(unittest.TestCase):
         self.assertEqual(inner_free_faces(self.TURN_BOX), [])
         self.assertIn((23.0, 0.0, 0.0), {tuple(round(float(x), 6) + 0.0 for x in p) for p in self.bar_nodes()})
 
+    def test_swept_bend_is_conformal(self):
+        write_revolved_rect(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 20, 30, -2, 2, 90)
+        self.swept_turn_job(swept_turn("sweep_1_1.brep", 90, skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0}))
+        self.assertEqual(set(self.element_counts(1)), {"Prism 6"})  # no section items: triangles
+        self.assertEqual(inner_free_faces(self.TURN_BOX), [])
+        angles = self.angles()
+        self.assertAlmostEqual(angles[0], 0, places=6)
+        self.assertAlmostEqual(angles[-1], 90, places=6)
+        steps = [math.radians(b - a) * 25 for a, b in zip(angles, angles[1:])]  # at rc 25
+        self.assertEqual(len(steps), 10)  # 25 * pi / 2 = 39.27 along the path at size 4: 10 equal steps
+        for step in steps:
+            self.assertAlmostEqual(step, 25 * math.pi / 2 / 10, delta=1e-4)
+
     # ---- helical and chained Swept Bodies
 
     STRAND_BOX = (-3, -3, -5, 6, 6, 25)
