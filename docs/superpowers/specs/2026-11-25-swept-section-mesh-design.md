@@ -185,7 +185,7 @@ The section is meshed in a gmsh model of its own, as today, in this order of pre
 Recombine (whole body or section face) recombines whatever 2 and 3 produce.
 
 **No section items at all:** today's automatic choice, unchanged, including the automatic grid on a section with four
-straight sides. This is the anti-goal's guarantee, and the mesher takes this path whenever the swept entry has no
+straight sides. That grid is never kept once an item picks the section: 1 to 3 above hold for every shape. This is the anti-goal's guarantee, and the mesher takes this path whenever the swept entry has no
 section block (4.4).
 
 The Study's Surface algorithm, Smoothing and Recombination algorithm hold for the section, as today
@@ -453,10 +453,11 @@ Design calls (the user has not ruled on these; say so if any is wrong)
 - Keep exact pieces and add followed pieces (3.2), in four stages (10).
 - On a structured section, curves without Transfinite Edges get automatic counts and skin grading (4.3).
 - An automatic side opposite a side the user fixed copies that side's nodes (4.3).
-- (Stage 2, 2026-11-26) A section with four straight sides keeps its automatic grid when its only section items are
-  a Skin Layer, a Recombine, Transfinite Edges or a Mesh Size on the section face itself (that size replaces the
-  Section size, 4.2). A Mesh Size on an edge or vertex of it, or a Refine Near, makes it a free mesh, as on a 2D
-  face, with a mesher note that a Transfinite Body on the section gives the grid back.
+- (Stage 2, 2026-11-26, the user's ruling) A section with any section item is meshed as a 2D face with those items
+  is, whatever its shape: free triangles, quads with a Recombine, a grid only with a Transfinite Body on the section
+  (4.3). The automatic grid on four straight sides belongs to a section without items only. (The first build kept
+  that grid under a Skin Layer, Recombine, Transfinite Edges or a Mesh Size on the face; the user called it geometry
+  detection that overrides their items, and it was removed.)
 - (Stage 2, 2026-11-26) The automatic grid of a section without items pairs its sides as the code before this work
   did (each curve with the one two after it in the face's boundary order), so its mesh is unchanged. On a face whose
   curves are listed out of loop order (a PartDesign Pad's start face) that is not the true opposite side; a

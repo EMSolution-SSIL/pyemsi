@@ -331,26 +331,6 @@ def scaled(entry, options):
     }
 
 
-def _grid(block, name, four, sized):
-    """For a section with a "section" block: True for a structured section (_section_grid), False for a free mesh
-    (_free). The one place that chooses grid or free: a Transfinite Body on the section makes it structured; a section
-    of four straight sides (four) stays the automatic grid (which its skin grades, its Transfinite Edges count and a
-    Mesh Size on the section face sizes) unless a Refine Near, or a Mesh Size on an edge or vertex, is inside it, which
-    makes it free, as on a 2D face, with a NOTE. sized: the dimensions of the Mesh Size picks on the section, as
-    _fragment leaves them."""
-    if block["transfinite"]["structured"]:
-        return True
-    if not four:
-        return False
-    if block["refine"] or set(sized) - {2}:
-        _note(
-            f"Swept Body {name}: the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid. Add a"
-            " Transfinite Body on the section for a grid."
-        )
-        return False
-    return True
-
-
 def _real_again(faces, copies):
     """The real curves after the fragment: the boundary curves of faces whose midpoints lie on one of copies (curves
     copied from the real curves before it)."""
@@ -409,7 +389,7 @@ def _fragment(entry, block, face, real, folder):
 
 
 def _section_grid(entry, block, fragmented):
-    """The structured section of a block (_grid): the profile face fragmented with the pick files (fragmented:
+    """The structured section of a block: the profile face fragmented with the pick files (fragmented:
     _fragment's result); a Mesh Size on the face replaces the section size, one on a curve is its size there; the
     Transfinite Edges rows' counts and the picked corners; _structured. Meshes it and returns its Section, without
     edges."""
@@ -506,8 +486,9 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
     of the profile curves whose side faces are real surface; the others are cuts and get no skin. options: the user's
     mesh settings (job["options"]), of which the 2D ones (SECTION_OPTIONS) hold while the section is meshed. points:
     where the profile's curves are split (from _profile), so the section has a node there. A solid with a "section"
-    block (the section items) is meshed with them: structured (_section_grid) or free (_free), as _grid chooses; a solid
-    without one exactly as before the blocks."""
+    block (the section items) is meshed with them as a 2D face is: structured (_section_grid) when a Transfinite Body
+    picks the section, else free (_free), also on four straight sides; a solid without one exactly as before the
+    blocks (its automatic section)."""
     main = gmsh.model.getCurrent()
     name, m = entry["name"], entry["mat_id"]
     block = entry["solids"][solid_index].get("section")
@@ -530,9 +511,7 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
                 skin, recombine = block.get("skin") or entry["skin"], block["recombine"] or entry["recombine"]
                 entry = {**entry, "skin": skin, "recombine": recombine}
                 fragmented = _fragment(entry, block, face, real, folder)
-                _, _, picks, found = fragmented
-                sized = {d for (kind, _, _, _), here in zip(picks, found) if kind == "mesh size" for d, _ in here}
-                if _grid(block, name, four, sized):
+                if block["transfinite"]["structured"]:  # only a Transfinite Body makes a section with items a grid
                     return _section_grid(entry, block, fragmented)
                 return _free(entry, block, fragmented, options, four)
             apply_size_fields({size: {2: [face]}})

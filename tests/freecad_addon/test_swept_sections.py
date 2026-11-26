@@ -127,11 +127,24 @@ def test_bar_with_a_section_skin(doc, tmp_path):
     study, body, item, start = bar(doc)
     skin_on(study, body, start, 1000)
     r, m = mesh(study, str(tmp_path / "a.FCStd"))
-    assert set(m.types) == {"Hexahedron 8"} and not m.free and r.inverted == 0
+    # the section as a 2D face with that Skin Layer: graded triangles (its corners are sharp), no automatic grid
+    assert set(m.types) == {"Prism 6"} and not m.free and r.inverted == 0
     z = steps(m.nodes[:, 2])
     assert max(z) - min(z) < 1e-6  # the section pick does not grade the path
-    x = steps(m.nodes[:, 0])
-    assert min(x) < 0.8 * max(x)  # the skin grades the section
+    first = [p for p in m.nodes if abs(p[2] - min(m.nodes[:, 2])) < 1e-6]
+    assert len(first) >= 30  # the skin grades the section (size 4 alone leaves about ten nodes)
+    # with a Transfinite Body on the section too: the graded grid
+    doc3 = App.newDocument("SweptSectionGrid")
+    try:
+        study, body, item, start = bar(doc3)
+        skin_on(study, body, start, 1000)
+        pick_whole(objects.make_transfinite_body(study, [body]), body, start)
+        r, m = mesh(study, str(tmp_path / "c.FCStd"))
+        assert set(m.types) == {"Hexahedron 8"} and not m.free and r.inverted == 0
+        x = steps(m.nodes[:, 0])
+        assert min(x) < 0.8 * max(x)
+    finally:
+        App.closeDocument(doc3.Name)
     # a whole-body Skin Layer instead grades the steps along z
     doc2 = App.newDocument("SweptSectionWhole")
     try:

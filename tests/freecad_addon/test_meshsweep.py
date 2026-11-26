@@ -889,9 +889,16 @@ def element_edges(s):
 L_LOOP = [(0, 0), (10, 0), (10, 3), (3, 3), (3, 10), (0, 10)]
 
 
-def test_block_with_only_a_skin_is_the_same_grid(tmp_path):
+def test_block_with_only_a_skin_is_free(tmp_path):
+    """A section with items is meshed as a 2D face is: no automatic grid on its four straight sides."""
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), skin=SKIN))
+    assert len(s.tri) > 0 and len(s.quad) == 0
+    plain = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None)))
+    assert len(plain.quad) == 0 and len(s.tri) > 3 * len(plain.tri) > 0  # graded toward the surface
+    # a Transfinite Body on the section gives the grid, as without a block
+    e = with_section(entry("bar.brep", skin=None), skin=SKIN, transfinite={"structured": True})
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     grid = section("bar.brep", [0, 1, 2, 3], tmp_path)
     assert s.xyz.shape == grid.xyz.shape and np.allclose(s.xyz, grid.xyz, rtol=0, atol=1e-9)
     assert np.array_equal(s.quad, grid.quad) and len(s.tri) == 0
@@ -899,7 +906,7 @@ def test_block_with_only_a_skin_is_the_same_grid(tmp_path):
 
 def test_block_skin_wins_in_the_section(tmp_path):
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
-    e = with_section(entry("bar.brep"), skin={**SKIN, "depth": 0.5})
+    e = with_section(entry("bar.brep"), skin={**SKIN, "depth": 0.5}, transfinite={"structured": True})
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     x = np.sort(s.xyz[on(s, 1, -2), 0])
     assert x[0] == pytest.approx(-5) and x[1] - x[0] == pytest.approx(0.25)
@@ -914,18 +921,13 @@ def test_mesh_size_on_the_section_face(tmp_path):
     assert len(s.tri) >= 10 * len(plain.tri) > 0
 
 
-def test_mesh_size_on_a_section_edge(tmp_path, capsys):
-    meshcommon._noted.clear()
+def test_mesh_size_on_a_section_edge(tmp_path):
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
     sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
     assert len(s.tri) > 0
     assert len(on(s, 1, -2)) >= 20 and len(on(s, 1, 2)) <= 8
-    assert (
-        "NOTE: Swept Body Bar: the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid. Add a"
-        " Transfinite Body on the section for a grid." in capsys.readouterr().err
-    )
 
 
 def test_refine_near_a_section_vertex(tmp_path):
@@ -1072,22 +1074,18 @@ def test_a_pick_that_splits_the_face(tmp_path):
     assert len(on(s, 0, 0)) >= 8 and np.abs(s.xyz[:, 1]).max() == pytest.approx(2)
 
 
-def test_the_seam_between_grid_and_free(capsys):
-    meshcommon._noted.clear()
-    note = "the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid"
-    rows = {"edges": [count_edges("Nine", 9, ["edge.brep"])], "structured": False, "corner_files": []}
-    block = {"sizes": [], "refine": [], "recombine": False, "transfinite": rows}
-    assert meshsweep._grid(block, "Bar", True, set())
-    assert note not in capsys.readouterr().err
-    on_face = {**block, "sizes": [{"name": "Face", "size": 0.5, "files": ["face.brep"]}]}
-    assert meshsweep._grid(on_face, "Bar", True, {2})  # a Mesh Size on the section face sizes the grid
-    assert note not in capsys.readouterr().err
-    sized = {**block, "sizes": [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]}
-    assert not meshsweep._grid(sized, "Bar", True, {1})
-    assert note in capsys.readouterr().err
-    meshcommon._noted.clear()
-    assert meshsweep._grid({**sized, "transfinite": {**rows, "structured": True}}, "Bar", True, {1})
-    assert note not in capsys.readouterr().err
+def test_a_four_sided_section_with_items_is_free(tmp_path):
+    """Nothing but a Transfinite Body makes a section with items a grid: counts, Recombine and a skin are as in 2D."""
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
+    rows = {"edges": [count_edges("Nine", 9, ["edge.brep"])]}
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), transfinite=rows))
+    assert len(s.tri) > 0 and len(s.quad) == 0 and len(on(s, 1, -2)) == 9
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), recombine=True))
+    assert len(s.tri) == 0 and len(s.quad) > 0
+    grid = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep"), recombine=True))
+    automatic = section("bar.brep", [0, 1, 2, 3], tmp_path)
+    assert len(grid.tri) == 0 and len(grid.xyz) != len(automatic.xyz)  # the 2D skin under Recombine, not the grid
 
 
 def test_a_free_skinned_bar_has_sharp_corners(tmp_path, capsys):
@@ -1113,11 +1111,11 @@ def test_structured_bar_is_todays_grid(tmp_path):
 
 
 def nine_on_the_bottom(tmp_path, skin=None, **row):
-    """The bar's section with a Transfinite Edges row of 9 nodes on its side y = -2."""
+    """The bar's structured section with a Transfinite Edges row of 9 nodes on its side y = -2."""
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
     edges = [count_edges("Nine", 9, ["edge.brep"], **row)]
-    e = with_section(entry("bar.brep", skin=skin), transfinite={"edges": edges})
+    e = with_section(entry("bar.brep", skin=skin), transfinite={"edges": edges, "structured": True})
     return section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
 
 
@@ -1154,7 +1152,7 @@ def test_two_fixed_sides_that_differ(tmp_path):
     write_line(str(tmp_path / "bottom.brep"), (-5, -2, 3), (5, -2, 3))
     write_line(str(tmp_path / "top.brep"), (-5, 2, 3), (5, 2, 3))
     edges = [count_edges("Nine", 9, ["bottom.brep"]), count_edges("Seven", 7, ["top.brep"])]
-    e = with_section(entry("bar.brep", skin=None), transfinite={"edges": edges})
+    e = with_section(entry("bar.brep", skin=None), transfinite={"edges": edges, "structured": True})
     with pytest.raises(meshcommon.JobError) as err:
         section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     assert "they must match" in str(err.value)
@@ -1283,23 +1281,18 @@ def test_four_sided_block_with_a_mesh_size_is_free(tmp_path):
     assert len(grid.tri) == 0
 
 
-def test_mesh_size_on_the_face_of_a_four_sided_section_keeps_the_grid(tmp_path, capsys):
-    meshcommon._noted.clear()
+def test_mesh_size_on_the_face_of_a_four_sided_section(tmp_path):
+    """Free triangles at that size, as on a 2D face; with a Transfinite Body the grid at that size."""
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     write_rect(str(tmp_path / "face.brep"), -5, -2, 3, 10, 4)
     sizes = [{"name": "Fine", "size": 0.5, "files": ["face.brep"]}]
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
+    assert len(s.quad) == 0 and len(s.tri) > 200
+    assert (len(on(s, 1, -2)) - 1, len(on(s, 0, -5)) - 1) == (20, 8)
+    e = with_section(entry("bar.brep", skin=None), sizes=sizes, transfinite={"structured": True})
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     assert len(s.tri) == 0
     assert (len(on(s, 1, -2)) - 1, len(on(s, 0, -5)) - 1) == (20, 8) and len(s.quad) == 20 * 8
-    assert "a free mesh, not a grid" not in capsys.readouterr().err
-    write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
-    sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
-    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
-    assert len(s.tri) > 0
-    assert (
-        "NOTE: Swept Body Bar: the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid. Add a"
-        " Transfinite Body on the section for a grid." in capsys.readouterr().err
-    )
 
 
 def write_arc(path, centre, r, a0, a1):

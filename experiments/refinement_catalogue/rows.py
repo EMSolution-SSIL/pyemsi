@@ -2624,6 +2624,18 @@ def ss01():
     return ss_bar("SS-01", lambda study, body, start: section_skin(study, body, start, 1000))
 
 
+def ss07():
+    return ss_bar("SS-07", lambda study, body, start: objects.make_mesh_size(study, 1.0, [(body, start)]))
+
+
+def ss08():
+    def then(study, body, start):
+        whole_pick(objects.make_transfinite_body(study, [body]), body, start)
+        section_skin(study, body, start, 1000)
+
+    return ss_bar("SS-08", then)
+
+
 def ss02():
     def then(study, body, start):
         whole_pick(objects.make_transfinite_body(study, [body]), body, start)
@@ -2674,8 +2686,9 @@ CASES += [
     (
         "SS-01",
         "3D copper busbar 10 x 4 x 100 (size 2, path 4) in a Padding Box Air Region: Swept Body and a Skin Layer 1 kHz"
-        " (δ 2.09) picking its start face: the skin grades the section only, the steps along z stay equal; cut at"
-        " y = 0 and across at z = 50",
+        " (δ 2.09) picking its start face: the section is meshed as a 2D face with that Skin Layer is (graded"
+        " triangles, its corners are sharp), so prisms; the steps along z stay equal; cut at y = 0 and across at"
+        " z = 50",
         ss01,
         "meshes",
         SS_BAR_CUT,
@@ -2718,10 +2731,28 @@ CASES += [
         "meshes",
         SS_BEND_CUT,
     ),
+    (
+        "SS-07",
+        "SS-01's busbar: a Mesh Size 1 on the start face and nothing else: free triangles of 1 in the section, as on"
+        " a 2D face, so prisms (no automatic grid once an item is on the section); cut at y = 0 and across at z = 50",
+        ss07,
+        "meshes",
+        SS_BAR_CUT,
+    ),
+    (
+        "SS-08",
+        "SS-01's busbar: Transfinite Body and the Skin Layer 1 kHz on the start face: the graded grid, hexahedra; cut"
+        " at y = 0 and across at z = 50",
+        ss08,
+        "meshes",
+        SS_BAR_CUT,
+    ),
 ]
 AFTER.update(
     {
-        "SS-01": catalogue_after(HEXAHEDRA),
+        "SS-01": catalogue_after({"Prism 6"}),
+        "SS-07": catalogue_after({"Prism 6"}),
+        "SS-08": catalogue_after(HEXAHEDRA),
         "SS-02": catalogue_after(HEXAHEDRA),
         "SS-03": catalogue_after(HEXAHEDRA),
         "SS-04": catalogue_after(HEXAHEDRA),

@@ -34,6 +34,12 @@ Changed during execution (2026-11-26; the spec's sections 4.1 and 11 hold the fi
 apply to a Mesh Size on the section face itself, which keeps the grid at that size; end-face picks of Mesh Size,
 Refine Near and Transfinite Edges are warnings, not errors; section picks an item cannot use are Validate errors.
 
+Changed by the user after trying it (2026-11-26): ruling 1 is withdrawn. A section with any section item is meshed as
+a 2D face is (free unless a Transfinite Body picks it), also on four straight sides; `meshsweep._grid` and its note
+are gone, and the tests named `..._is_the_same_grid`, `test_the_seam_between_grid_and_free` and
+`..._keeps_the_grid` in the tables below are now `test_block_with_only_a_skin_is_free`,
+`test_a_four_sided_section_with_items_is_free` and `test_mesh_size_on_the_face_of_a_four_sided_section`.
+
 ## Review Focus
 
 Each line is pinned by a test in the task named.
