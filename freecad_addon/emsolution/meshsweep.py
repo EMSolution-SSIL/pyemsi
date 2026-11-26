@@ -138,7 +138,7 @@ def _sides(face, curves, ends, at, corners, fixed, label):
     """The sides of a structured face between its corners (from meshcommon.face_corners), once around it from a
     corner: per side [(curve, forward: the side runs along the curve's own direction)]. With 3 corners the first is
     the corner gmsh collapses, as _set_face takes it: the first (in sorted order) whose two sides are not both fixed
-    (every curve in fixed: {curve: nodes}) with different counts."""
+    (every curve in fixed: {curve: (nodes, item name)}) with different counts."""
     for start in sorted(corners):
         sides = []
         for c, p in _loop(face, curves, ends, at, start, label):
@@ -149,7 +149,7 @@ def _sides(face, curves, ends, at, corners, fixed, label):
             sides[-1].append((c, np.linalg.norm(here - a) <= np.linalg.norm(here - b)))
         if len(sides) == 4:
             return sides
-        counts = [sum(fixed[c] - 1 for c, _ in s) if all(c in fixed for c, _ in s) else None for s in sides]
+        counts = [sum(fixed[c][0] - 1 for c, _ in s) if all(c in fixed for c, _ in s) else None for s in sides]
         if None in (counts[0], counts[2]) or counts[0] == counts[2]:
             return sides
     return sides  # _set_face says why
@@ -172,10 +172,11 @@ def _snapped(p, joints, tol):
 
 def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None):
     """A structured section: a transfinite face with corners (chosen: the picked corner points; none needed with four
-    vertices), recombined. Each side between two corners is a chain of curves. A curve of fixed ({curve: nodes}: the
-    Transfinite Edges rows, already set) keeps its count; the others get nodes by length along their side, one at each
-    joint of the chain. A side opposite a fixed side (every curve of it in fixed) takes the same fractions of its
-    length as that side's nodes. Two opposite automatic sides share one count, from their mean length, in steps of
+    vertices), recombined. Each side between two corners is a chain of curves. A curve of fixed ({curve: (nodes, item
+    name)}: the Transfinite Edges rows, already set) keeps its count; the others get nodes by length along their side,
+    one at each joint of the chain. A side opposite a fixed side (every curve of it in fixed) takes the same fractions
+    of its length as that side's nodes, the nearest moved to each joint (a JobError when it has fewer elements than
+    curves). Two opposite automatic sides share one count, from their mean length, in steps of
     about the size there (sizes: {curve: size}, else the section size), graded toward the real neighbouring sides
     (real: the real curves, none without a skin). Meshes the curves (generate(1)) and puts the automatic nodes at their
     positions; meshcommon._set_face checks the counts (opposite sides must match) and sets the corners."""
@@ -218,6 +219,13 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None):
         if full[i] or full[j]:  # the automatic side copies the fixed one (the sides run opposite ways)
             f, a = (i, j) if full[i] else (j, i)
             positions[a] = (1 - positions[f][::-1] / length[f]) * length[a]
+            if len(positions[a]) - 1 < len(sides[a]):  # a node for each joint: one inner node per joint at least
+                items = ", ".join(dict.fromkeys(fixed[c][1] for c, _ in sides[f]))
+                raise JobError(
+                    f"Swept Body {entry['name']}: the section's side opposite Transfinite Edges {items} is made of"
+                    f" {len(sides[a])} curves and needs at least {len(sides[a])} elements; it has"
+                    f" {len(positions[a]) - 1}"
+                )
             continue
         mean = (length[i] + length[j]) / 2
         p = {k: graded(k, mean, size_of(i, j)) for k in (i, j)}
@@ -228,7 +236,8 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None):
             positions[k] = p[k] * (length[k] / mean)
     if n == 3:
         positions[1] = graded(1, length[1], size_of(1))
-    counts, own = dict(fixed), {}  # own: the automatic curves' positions, in their own direction
+    counts = {c: k for c, (k, _) in fixed.items()}
+    own = {}  # the automatic curves' positions, in their own direction
     for k, s in enumerate(sides):
         if full[k]:
             continue
@@ -393,6 +402,13 @@ def _section_grid(entry, block, face, real, folder):
     for (kind, item, _, _), here in zip(picks, found):
         for d, t in here if kind == "mesh size" else ():
             by_dim.setdefault(d, {})[t] = min(float(item["size"]), by_dim.get(d, {}).get(t, math.inf))
+    dims = {}  # per Mesh Size row: the dimensions of its picks on the section
+    for (kind, item, _, _), here in zip(picks, found):
+        if kind == "mesh size":
+            dims.setdefault(id(item), (item, set()))[1].update(d for d, _ in here)
+    idle = [("Refine Near", e) for e in block["refine"]] + [("Mesh Size", z) for z, d in dims.values() if d == {0}]
+    for kind, item in idle:
+        _note(f"Swept Body {name}: the section is structured; {kind} {item['name']} does nothing in it.")
     size = min(by_dim[2].values()) if 2 in by_dim else float(entry["section_size"])
     sizes = {c: min(z, size) for c, z in by_dim.get(1, {}).items()}
     apply_size_fields({size: {2: [face]}})
@@ -402,7 +418,7 @@ def _section_grid(entry, block, face, real, folder):
         for (kind, item, path, _), here in zip(picks, found)
         if kind == "Transfinite Edges"
     ]
-    fixed = {c: nodes for c, (nodes, _) in apply_transfinite(tf_job, mapped, {m: [face]}, 2)[0].items()}
+    fixed = apply_transfinite(tf_job, mapped, {m: [face]}, 2)[0]
     chosen = {
         t for (kind, _, _, _), here in zip(picks, found) if kind == "structured section" for d, t in here if d == 0
     }

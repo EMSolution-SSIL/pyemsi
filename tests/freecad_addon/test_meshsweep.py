@@ -1119,15 +1119,31 @@ ROUNDED_CORNERS = [(-4, -2), (4, -2), (4, 2), (-4, 2)]  # the ends of the bottom
 ROUNDED_JOINTS = ROUNDED_CORNERS + [(5, -1), (5, 1), (-5, 1), (-5, -1)]
 
 
-def rounded(tmp_path, skin=None):
-    """The section of a rounded rectangle 10 x 4 (r 1) structured with the ROUNDED_CORNERS."""
+def rounded(tmp_path, skin=None, corners=ROUNDED_CORNERS, bottom=None):
+    """The section of a rounded rectangle 10 x 4 (r 1) structured with the corners; bottom: the nodes of a Transfinite
+    Edges row on its bottom line (y = -2), or none."""
     write_rounded(tmp_path / "round.brep", -5, -2, 10, 4, 1)
     files = []
-    for k, (x, y) in enumerate(ROUNDED_CORNERS):
+    for k, (x, y) in enumerate(corners):
         write_point(str(tmp_path / f"corner{k}.brep"), (x, y, 0))
         files.append(f"corner{k}.brep")
-    e = with_section(entry("round.brep", skin=skin), transfinite={"structured": True, "corner_files": files})
-    return section("round.brep", list(range(8)), tmp_path, e=e)
+    edges = []
+    if bottom:
+        write_line(str(tmp_path / "bottom.brep"), (-4, -2, 0), (4, -2, 0))
+        edges = [count_edges("Bottom", bottom, ["bottom.brep"])]
+    tf = {"structured": True, "corner_files": files, "edges": edges}
+    return section(
+        "round.brep", list(range(8)), tmp_path, e=with_section(entry("round.brep", skin=skin), transfinite=tf)
+    )
+
+
+def first_along_arc(s, corner, centre):
+    """The arc length (radius 1) from corner to the nearest node on the quarter arc about centre that starts there."""
+    u = np.array([*corner, 0.0]) - [*centre, 0.0]
+    v = s.xyz - [*centre, 0.0]
+    on = np.isclose(np.linalg.norm(v, axis=1), 1)
+    angle = np.arccos(np.clip(v[on] @ u, -1, 1))
+    return angle[(angle > 1e-9) & (angle <= np.pi / 2 + 1e-9)].min()
 
 
 def test_rounded_rectangle_with_corners(tmp_path):
@@ -1137,17 +1153,70 @@ def test_rounded_rectangle_with_corners(tmp_path):
         assert np.linalg.norm(s.xyz - [x, y, 0], axis=1).min() < 1e-9
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="measured 0.1125 at the middle of y = -2 and y = 2, 0.625 at x = -5 and x = 5: the side chains' first step"
-    " of 0.5 runs along the arcs, so the transfinite rows inside are not 0.5 from the lines; awaiting a ruling",
-)
 def test_rounded_rectangle_with_corners_and_a_skin(tmp_path):
+    """The first step along each side from each corner is depth / per_depth, by arc length along the chains (spec 4.3).
+    The first row of cells at the middle of y = +-2 is then 0.1125 thick (measured), not 0.5: the arcs carry it."""
     s = rounded(tmp_path, skin=SKIN)
+    assert len(s.tri) == 0 and len(s.quad) > 0
+    for y in (-2, 2):  # the bottom and top sides
+        d = np.diff(np.sort(s.xyz[on(s, 1, y), 0]))
+        assert d[0] == pytest.approx(0.5, abs=1e-6) and d[-1] == pytest.approx(0.5, abs=1e-6)
+    for x, y in ROUNDED_CORNERS:  # the side chains (5.14) start with arcs; layers meet as on the bar's short sides
+        assert first_along_arc(s, (x, y), (x, y / 2)) == pytest.approx(0.5, rel=0.25)
+
+
+ROUNDED_CHAIN_CORNERS = [(-4, -2), (4, -2), (5, 1), (-5, 1)]  # the top side: arc, top line, arc
+
+
+def test_a_chain_copies_a_fixed_side(tmp_path):
+    s = rounded(tmp_path, corners=ROUNDED_CHAIN_CORNERS, bottom=9)
     assert len(s.tri) == 0
-    for axis, value in ((1, -2), (1, 2), (0, -5), (0, 5)):  # the first row of cells at the middle of each line
-        h, _ = min(beside(s, axis, value), key=lambda row: abs(row[1][1 - axis]))
-        assert h == pytest.approx(0.5, rel=0.25)
+    for x, y in ROUNDED_JOINTS:
+        assert np.linalg.norm(s.xyz - [x, y, 0], axis=1).min() < 1e-9
+    assert len(on(s, 1, -2)) == 9
+    p = s.xyz
+    arcs = [np.isclose(np.linalg.norm(p[:, :2] - [cx, 1], axis=1), 1) & (p[:, 0] * cx >= 16) for cx in (-4, 4)]
+    top = np.isclose(p[:, 1], 2) | ((arcs[0] | arcs[1]) & (p[:, 1] >= 1 - 1e-9))
+    assert top.sum() == 9
+
+
+def test_a_chain_opposite_too_few_elements(tmp_path):
+    with pytest.raises(meshcommon.JobError) as err:
+        rounded(tmp_path, corners=ROUNDED_CHAIN_CORNERS, bottom=2)
+    assert str(err.value) == (
+        "Swept Body Bar: the section's side opposite Transfinite Edges Bottom is made of 3 curves and needs at least 3"
+        " elements; it has 1"
+    )
+
+
+def test_items_that_do_nothing_in_a_structured_section(tmp_path, capsys):
+    meshcommon._noted.clear()
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_point(str(tmp_path / "corner.brep"), (-5, -2, 3))
+    write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
+    sizes = [
+        {"name": "AtCorner", "size": 0.5, "files": ["corner.brep"]},
+        {"name": "OnEdge", "size": 0.5, "files": ["edge.brep"]},
+    ]
+    refine = [
+        {
+            "name": "Near",
+            "files": ["corner.brep"],
+            "whole": [],
+            "fine": 0.25,
+            "fine_distance": 0.0,
+            "coarse": 2.0,
+            "growth": 3.0,
+            "limit_to": [],
+        }
+    ]
+    e = with_section(entry("bar.brep", skin=None), sizes=sizes, refine=refine, transfinite={"structured": True})
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+    assert len(s.tri) == 0
+    err = capsys.readouterr().err
+    for kind, item in (("Mesh Size", "AtCorner"), ("Refine Near", "Near")):
+        assert f"NOTE: Swept Body Bar: the section is structured; {kind} {item} does nothing in it." in err
+    assert "OnEdge does nothing" not in err
 
 
 def test_structured_l_without_corners(tmp_path):
