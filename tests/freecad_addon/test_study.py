@@ -17,6 +17,7 @@ from BOPTools import SplitAPI
 
 from emsolution import geometry, jobwriter, objects, sweeps, validation
 
+from . import cases
 from .materialdata import STEEL, record
 from .test_sweeps import helix_pipe, racetrack
 from .test_mesher import inner_free_faces
@@ -1175,7 +1176,7 @@ class StudyTest(unittest.TestCase):
     def swept_job(self, shape=None, path_size=0):
         bar = self.shape_body("Bar", shape or Part.makeBox(10, 4, 40))
         self.study.MeshSizesGroup.DefaultMeshSize = 2
-        item = objects.make_swept_body(self.study, [(bar, "")])
+        item = cases.swept(self.study, [(bar, "")])
         item.PathSize = path_size
         return bar, item
 
@@ -1472,7 +1473,7 @@ class StudyTest(unittest.TestCase):
     def test_validate_recognises_each_swept_body_once(self):
         self.swept_job()
         other = self.shape_body("Other", Part.makeBox(10, 4, 40, App.Vector(50, 0, 0)))
-        objects.make_swept_body(self.study, [(other, "")])
+        cases.swept(self.study, [(other, "")])
         calls = []
         original = sweeps._recognise_body
 
@@ -2782,7 +2783,7 @@ class StudyTest(unittest.TestCase):
                 " prism layers."
             ],
         )
-        objects.make_swept_body(self.study, [(body, "")])
+        cases.swept(self.study, [(body, "")])
         self.assertFalse(self.skin_texts(item))
 
     def test_prism_layers_cut_by_a_periodic_boundary(self):
@@ -2893,12 +2894,12 @@ class StudyTest(unittest.TestCase):
 
     def test_swept_body_not_a_sweep(self):
         sphere = self.shape_body("Ball", Part.makeSphere(5))
-        item = objects.make_swept_body(self.study, [(sphere, "")])
+        item = cases.swept(self.study, [(sphere, "")])
         self.assertIn(f"Swept Body {item.Label}: Ball is not a sweep: {sweeps.NO_END}.", self.problems("error"))
 
     def test_swept_body_rebuilt_unlike_the_original_is_refused(self):
         strand = self.shape_body("Strand", helix_pipe(10, 15, 1.2, ("circle", 0.45), frenet=False))
-        item = objects.make_swept_body(self.study, [(strand, "")])
+        item = cases.swept(self.study, [(strand, "")])
         self.assertFalse(self.swept_texts(item, "error"))  # the rebuild matches the strand
         with mock.patch.object(sweeps, "rebuilt", return_value=None):
             self.assertIn(f"Swept Body {item.Label}: Strand is not a sweep: {sweeps.TWISTS}.", self.problems("error"))
@@ -2906,8 +2907,8 @@ class StudyTest(unittest.TestCase):
     def test_swept_body_twice_is_refused(self):
         a = self.box("A")
         objects.make_air_region(self.study)
-        first = objects.make_swept_body(self.study, [(a, "")])
-        second = objects.make_swept_body(self.study, [(a, "")])
+        first = cases.swept(self.study, [(a, "")])
+        second = cases.swept(self.study, [(a, "")])
         self.assertIn(f"Swept Body {second.Label}: A is already in Swept Body {first.Label}.", self.problems("error"))
         self.assertFalse(self.swept_texts(first, "error"))
 
@@ -2915,7 +2916,7 @@ class StudyTest(unittest.TestCase):
         a = self.box("A")
         objects.make_air_region(self.study)
         t = objects.make_transfinite_body(self.study, [a])
-        item = objects.make_swept_body(self.study, [(a, "")])
+        item = cases.swept(self.study, [(a, "")])
         self.assertIn(
             f"Swept Body {item.Label}: A also has Transfinite Body {t.Label}; a body is swept or structured, not both.",
             self.problems("error"),
@@ -2924,8 +2925,8 @@ class StudyTest(unittest.TestCase):
     def test_swept_bodies_touching_are_refused(self):
         a, b = self.box("A"), self.box("B", x=10)
         objects.make_air_region(self.study)
-        first = objects.make_swept_body(self.study, [(a, "")])
-        second = objects.make_swept_body(self.study, [(b, "")])
+        first = cases.swept(self.study, [(a, "")])
+        second = cases.swept(self.study, [(b, "")])
         texts = self.problems("error")
         self.assertEqual(
             [t for t in texts if "touches" in t],
@@ -2939,7 +2940,7 @@ class StudyTest(unittest.TestCase):
     def test_swept_body_touching_a_structured_or_recombined_body_is_refused(self):
         a, b = self.box("A"), self.box("B", x=10)
         objects.make_air_region(self.study)
-        item = objects.make_swept_body(self.study, [(a, "")])
+        item = cases.swept(self.study, [(a, "")])
         t = objects.make_transfinite_body(self.study, [b])
         text = (
             f"Swept Body {item.Label}: A touches B, which is structured; a swept body may touch only the air and"
@@ -2958,7 +2959,7 @@ class StudyTest(unittest.TestCase):
         tube = self.shape_body("Tube", outer.cut(Part.makeCylinder(3, 100, App.Vector(0, 0, -50))))
         objects.make_air_region(self.study, Center=App.Vector(0, 0, 0), Length=60, Width=60, Height=100)
         self.doc.recompute()
-        item = objects.make_swept_body(self.study, [(rod, "")])
+        item = cases.swept(self.study, [(rod, "")])
         skin = self.prism_skin(tube)
         text = (
             f"Swept Body {item.Label}: Rod touches Tube, which has prism layers; a swept body may touch only the air"
@@ -2972,7 +2973,7 @@ class StudyTest(unittest.TestCase):
         shape = Part.makeCompound([Part.makeBox(10, 10, 10), Part.makeBox(10, 10, 10, App.Vector(10, 0, 0))])
         both = self.shape_body("Pair", shape)
         objects.make_air_region(self.study)
-        item = objects.make_swept_body(self.study, [(both, "")])
+        item = cases.swept(self.study, [(both, "")])
         self.assertIn(
             f"Swept Body {item.Label}: Pair touches Pair, which is swept; a swept body may touch only the air and"
             " unstructured bodies.",
@@ -2983,14 +2984,14 @@ class StudyTest(unittest.TestCase):
         self.block("Block", (30, 30, 10), (-10, -10, 0))
         bar = self.block("Bar", (10, 4, 40), (0, 0, 10))
         objects.make_air_region(self.study)
-        item = objects.make_swept_body(self.study, [(bar, "")])
+        item = cases.swept(self.study, [(bar, "")])
         self.assertFalse(self.swept_texts(item))
 
     def test_swept_body_partial_contact_is_refused(self):
         bar = self.block("Bar", (10, 4, 40))
         self.block("Block", (10, 4, 20), (10, 0, 0))  # touches half of the bar's face x = 10
         objects.make_air_region(self.study)
-        item = objects.make_swept_body(self.study, [(bar, "")])
+        item = cases.swept(self.study, [(bar, "")])
         self.assertEqual(
             [t for t in self.swept_texts(item, "error") if "touches only part" in t],
             [
@@ -3002,7 +3003,7 @@ class StudyTest(unittest.TestCase):
     def test_swept_body_alone_in_the_air_is_fine(self):
         bar = self.block("Bar", (10, 4, 40))
         objects.make_air_region(self.study)
-        item = objects.make_swept_body(self.study, [(bar, "")])
+        item = cases.swept(self.study, [(bar, "")])
         self.assertFalse(self.swept_texts(item))
 
     def test_swept_body_on_a_sliding_interface_is_refused(self):
@@ -3010,7 +3011,7 @@ class StudyTest(unittest.TestCase):
         objects.make_air_region(self.study, Center=App.Vector(0, 0, 5), Length=100, Width=100, Height=60)
         iface = objects.make_sliding_interface(self.study)
         self.study.Movement = "Sliding motion"
-        item = objects.make_swept_body(self.study, [(a, "")])
+        item = cases.swept(self.study, [(a, "")])
         text = (
             f"Swept Body {item.Label}: A touches the sliding interface {iface.Label}; swept bodies must keep clear of"
             " it."
@@ -3026,7 +3027,7 @@ class StudyTest(unittest.TestCase):
     def test_swept_body_wins_over_mesh_size(self):
         a = self.box("A")
         objects.make_air_region(self.study)
-        objects.make_swept_body(self.study, [(a, "")])
+        cases.swept(self.study, [(a, "")])
         start, side, _ = self.side_of(a)  # the cube's Face1 may be its start face, which is a section pick
         size = objects.make_mesh_size(self.study, 2.0, [(a, side)])
         near = objects.make_refine_near(self.study, [(a, side)])
@@ -3042,7 +3043,7 @@ class StudyTest(unittest.TestCase):
     def test_swept_body_wins_over_transfinite_edges(self):
         a = self.box("A")
         objects.make_air_region(self.study)
-        objects.make_swept_body(self.study, [(a, "")])
+        cases.swept(self.study, [(a, "")])
         start, _, edge = self.side_of(a)
         edges = objects.make_transfinite_edges(self.study, 4, [(a, edge)])
         self.assertIn(
@@ -3090,23 +3091,32 @@ class StudyTest(unittest.TestCase):
         self.assertFalse([t for t in texts if "closed ring" in t])
         self.assertTrue([t for t in texts if t.startswith(f"Swept Body {item.Label}: Ring is not a sweep: solid 2:")])
 
+    def test_cases_swept_selects_the_section_faces(self):
+        bar = self.box("A")
+        ring = self.shape_body("Ring", self.tube().translated(App.Vector(40, 0, 0)))
+        ball = self.shape_body("Ball", Part.makeSphere(5, App.Vector(100, 0, 0)))
+        objects.make_air_region(self.study)
+        item = cases.swept(self.study, [(bar, ""), (ring, ""), (ball, "")])
+        (section,) = validation.swept_sections(self.study)[bar.Name]
+        self.assertEqual(item.StartFace, [(bar, (section.start,))])  # the ring and the ball get none
+
     def test_swept_ring_is_valid(self):
         ring = self.shape_body("Ring", self.tube())
         objects.make_air_region(self.study)
-        item = objects.make_swept_body(self.study, [(ring, "")])
+        item = cases.swept(self.study, [(ring, "")])
         self.assertFalse(self.swept_texts(item))
 
     def test_swept_body_whole_mesh_size_is_fine(self):
         a = self.box("A")
         objects.make_air_region(self.study)
-        objects.make_swept_body(self.study, [(a, "")])
+        cases.swept(self.study, [(a, "")])
         objects.make_mesh_size(self.study, 2.0, [(a, "")])
         self.assertFalse([t for t in self.problems("warning") if "is swept" in t])
 
     def test_swept_body_with_skin_quads_has_no_3d_warning(self):
         a, b = self.box("A"), self.box("B", x=30)
         objects.make_air_region(self.study)
-        objects.make_swept_body(self.study, [(a, "")])
+        cases.swept(self.study, [(a, "")])
         on_swept = objects.make_skin_layer(self.study, [(a, "")])
         on_plain = objects.make_skin_layer(self.study, [(b, "")])
         on_swept.QuadLayers = on_plain.QuadLayers = True
@@ -3116,7 +3126,7 @@ class StudyTest(unittest.TestCase):
     def test_swept_body_recombine_is_fine(self):
         a = self.box("A")
         objects.make_air_region(self.study)
-        item = objects.make_swept_body(self.study, [(a, "")])
+        item = cases.swept(self.study, [(a, "")])
         objects.make_recombine(self.study, [a])
         self.assertFalse(self.swept_texts(item))
         self.assertFalse([t for t in self.problems() if t.startswith("Recombine")])
@@ -3136,7 +3146,7 @@ class StudyTest(unittest.TestCase):
         rotate = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 45, "count": 8}
         objects.make_symmetric_group(self.study, [cell, iron], rules=[rotate], name="Ring")
         objects.make_air_region(self.study, "Box", SizeMode="Padding")
-        item = objects.make_swept_body(self.study, [(cell, "")])
+        item = cases.swept(self.study, [(cell, "")])
         self.doc.recompute()
         return cell, iron, item
 
@@ -3169,7 +3179,7 @@ class StudyTest(unittest.TestCase):
         rotate = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 90, "count": 4}
         objects.make_symmetric_group(self.study, [cell, iron], rules=[rotate], name="Ring")
         objects.make_air_region(self.study, "Box", SizeMode="Padding")
-        item = objects.make_swept_body(self.study, [(cell, "")])
+        item = cases.swept(self.study, [(cell, "")])
         self.doc.recompute()
         self.assertFalse(self.swept_texts(item))
 
@@ -3200,7 +3210,7 @@ class StudyTest(unittest.TestCase):
         rotate = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 45, "count": 8}
         objects.make_symmetric_group(self.study, [cell], rules=[rotate], name="Ring")
         objects.make_air_region(self.study, "Box", SizeMode="Padding")
-        item = objects.make_swept_body(self.study, [(cell, "")])
+        item = cases.swept(self.study, [(cell, "")])
         self.doc.recompute()
         return cell, item
 
@@ -3312,7 +3322,7 @@ class StudyTest(unittest.TestCase):
         air = objects.make_air_region(self.study, "Box", SizeMode="Padding")
         for side in objects.SIDES:
             setattr(air, f"Pad{side}", 6)
-        objects.make_swept_body(self.study, [(cell, "")])
+        cases.swept(self.study, [(cell, "")])
         objects.set_row_material(self.study, ring, 0, self.steel())
         objects.sync_parts(self.study)
         self.doc.recompute()
@@ -3342,7 +3352,7 @@ class StudyTest(unittest.TestCase):
         for side in objects.SIDES:  # 3 mm of air all round: the strand's ends are no cuts of the domain
             setattr(air, f"Pad{side}", 3)
         self.study.MeshSizesGroup.DefaultMeshSize = 0.6
-        item = objects.make_swept_body(self.study, [(strand, "")])
+        item = cases.swept(self.study, [(strand, "")])
         item.PathSize, item.SectionSize = 0.4, 0.2
         layer = objects.make_skin_layer(self.study, [(strand, "")], 0.2)
         layer.LayerDepth = 2.0
@@ -3388,7 +3398,7 @@ class StudyTest(unittest.TestCase):
         for side in objects.SIDES:
             setattr(air, f"Pad{side}", 3)
         self.study.MeshSizesGroup.DefaultMeshSize = 0.6
-        item = objects.make_swept_body(self.study, [(strand, "")])
+        item = cases.swept(self.study, [(strand, "")])
         item.PathSize, item.SectionSize = 0.4, 0.2
         layer = objects.make_skin_layer(self.study, [(strand, "")], 0.2)
         layer.LayerDepth = 2.0
@@ -3438,7 +3448,7 @@ class StudyTest(unittest.TestCase):
         """A body of a Swept Body item that is no sweep gets no swept entry, so it keeps its Skin Layer entry."""
         ball = self.shape_body("Ball", Part.makeSphere(5))
         bar = self.shape_body("Bar", Part.makeBox(10, 4, 40))
-        objects.make_swept_body(self.study, [(ball, ""), (bar, "")])
+        cases.swept(self.study, [(ball, ""), (bar, "")])
         objects.make_skin_layer(self.study, [(ball, ""), (bar, "")], 1)
         (skin,) = jobwriter.skin_entries(self.study, {"Ball": [1], "Bar": [2]})
         self.assertEqual(skin["mat_ids"], [1])

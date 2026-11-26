@@ -1213,7 +1213,7 @@ def bar_study(name, items, size=SIZE, pad=30, shape=None, air_size=None, label="
 
 def sw01_items(study, body):
     skin(study, body, f=1000, sigma=5.8e7)
-    objects.make_swept_body(study, [(body, "")], path_size=4.0)
+    cases.swept(study, [(body, "")], path_size=4.0)
 
 
 def sw01():
@@ -1223,7 +1223,7 @@ def sw01():
 def sw02():
     def items(study, body):
         skin(study, body, f=10000, sigma=5.8e7)
-        objects.make_swept_body(study, [(body, "")])
+        cases.swept(study, [(body, "")])
 
     return bar_study("SW-02", items, size=2, pad=20, shape=Part.makeCylinder(3, 100), air_size=8, label="Wire")
 
@@ -1231,13 +1231,13 @@ def sw02():
 def sw03():
     def items(study, body):
         skin(study, body, f=1000, sigma=3.5e7)
-        objects.make_swept_body(study, [(body, "")])
+        cases.swept(study, [(body, "")])
 
     return bar_study("SW-03", items, size=10, pad=20, shape=block(-50, -50, 0, 50, 50, 2), label="Plate")
 
 
 def sw04():
-    return bar_study("SW-04", lambda study, body: objects.make_swept_body(study, [(body, "")], path_size=4.0))
+    return bar_study("SW-04", lambda study, body: cases.swept(study, [(body, "")], path_size=4.0))
 
 
 def sw12():
@@ -1265,9 +1265,7 @@ def bar_shape():
 
 
 def sw05a():
-    return refusal(
-        "SW-05a", [("Ball", Part.makeSphere(5))], lambda s, bodies, air: objects.make_swept_body(s, [(bodies[0], "")])
-    )
+    return refusal("SW-05a", [("Ball", Part.makeSphere(5))], lambda s, bodies, air: cases.swept(s, [(bodies[0], "")]))
 
 
 def sw05b():
@@ -1276,7 +1274,7 @@ def sw05b():
 
 def sw05c():
     def items(study, bodies, air):
-        objects.make_swept_body(study, [(bodies[0], "")])
+        cases.swept(study, [(bodies[0], "")])
         objects.make_transfinite_body(study, bodies)
 
     return refusal("SW-05c", [bar_shape()], items)
@@ -1285,14 +1283,14 @@ def sw05c():
 def sw05d():
     def items(study, bodies, air):
         for body in bodies:
-            objects.make_swept_body(study, [(body, "")])
+            cases.swept(study, [(body, "")])
 
     return refusal("SW-05d", [bar_shape(), ("Next", block(5, -2, 0, 15, 2, 100))], items)
 
 
 def sw05e():
     def items(study, bodies, air):
-        objects.make_swept_body(study, [(bodies[0], "")])
+        cases.swept(study, [(bodies[0], "")])
 
     return refusal("SW-05e", [bar_shape(), ("Block", block(5, -2, 0, 15, 0, 50))], items)
 
@@ -1522,7 +1520,7 @@ def sw06():
 
     def items(study, body):
         skin(study, body, f=1000, sigma=5.8e7)
-        objects.make_swept_body(study, [(body, "")])
+        cases.swept(study, [(body, "")])
 
     return bar_study("SW-06", items, pad=10, shape=revolved(20, 30, 0, 4, 360), label="Turn")
 
@@ -1532,7 +1530,7 @@ def sw07():
 
     def items(study, body):
         skin(study, body, f=10000, sigma=5.8e7)
-        objects.make_swept_body(study, [(body, "")])
+        cases.swept(study, [(body, "")])
 
     return bar_study("SW-07", items, size=2, pad=8, shape=Part.makeTorus(20, 3), air_size=6, label="Torus")
 
@@ -1542,7 +1540,7 @@ def sw08():
 
     def items(study, body):
         skin(study, body, f=1000, sigma=5.8e7)
-        objects.make_swept_body(study, [(body, "")])
+        cases.swept(study, [(body, "")])
 
     return bar_study("SW-08", items, pad=10, shape=revolved(0, 10, 0, 4, 90, about_x=-30), label="Bend")
 
@@ -1653,7 +1651,7 @@ def swept_items(f, path_size=0.0, section_size=0.0, then=None, layer=None):
         item = skin(study, body, f=f, sigma=COPPER)
         if layer:
             item.LayerDepth = layer
-        item = objects.make_swept_body(study, [(body, "")], path_size=path_size)
+        item = cases.swept(study, [(body, "")], path_size=path_size)
         item.SectionSize = section_size
         if then:
             then(study, body)
@@ -2011,7 +2009,7 @@ def sector_study(name, free_bar=False):
     objects.assign(study, [air], lib["Air"], 0, name="Air")
     objects.make_mesh_size(study, 4.0, [(air, "")])
     skin(study, sector, f=10000, sigma=COPPER)
-    item = objects.make_swept_body(study, [(b, "") for b in bodies])
+    item = cases.swept(study, [(b, "") for b in bodies])
     doc.recompute()
     return study, item
 
@@ -2174,7 +2172,7 @@ def swept_shape(kind, profile, scale=1.0):
 
 
 def swept_only(study, body):
-    objects.make_swept_body(study, [(body, "")])
+    cases.swept(study, [(body, "")])
 
 
 def catalogue_study(name, kind, profile, scale=1.0, size=1.0, items=swept_only):
@@ -2185,7 +2183,7 @@ def catalogue_study(name, kind, profile, scale=1.0, size=1.0, items=swept_only):
 
 def catalogue_refusal(name, kind, profile, scale=1.0):
     shapes = [("Body", swept_shape(kind, profile, scale))]
-    return refusal(name, shapes, lambda s, bodies, air: objects.make_swept_body(s, [(bodies[0], "")]))
+    return refusal(name, shapes, lambda s, bodies, air: cases.swept(s, [(bodies[0], "")]))
 
 
 def catalogue_after(kinds):
@@ -2198,7 +2196,7 @@ def catalogue_after(kinds):
 
 
 def helix_path_half(study, body):
-    objects.make_swept_body(study, [(body, "")], path_size=0.5)
+    cases.swept(study, [(body, "")], path_size=0.5)
 
 
 BEND_CUT = {"clip": "y", "at": 0.0, "zoom": (-8, -4, 34, 38)}
@@ -2579,7 +2577,7 @@ def section_study(then, path_size=0.0):
     """items(study, body) of bar_study: a Swept Body, then then(study, body, start) with the name of its section face."""
 
     def items(study, body):
-        objects.make_swept_body(study, [(body, "")], path_size=path_size)
+        cases.swept(study, [(body, "")], path_size=path_size)
         study.Document.recompute()
         (section,) = validation.swept_sections(study)[body.Name]
         then(study, body, section.start)

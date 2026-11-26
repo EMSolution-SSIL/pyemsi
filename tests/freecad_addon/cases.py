@@ -13,6 +13,7 @@ import FreeCAD as App
 import Part
 
 from emsolution import airshapes, jobwriter, objects, validation
+from emsolution import geometry, sweeps
 
 from . import meshreport
 from .materialdata import STEEL, record
@@ -507,3 +508,23 @@ def _validate_and_mesh(case, study, case_dir):
     text = meshreport.report(case_dir, job, case.checklist)
     warnings = [p.text for p in problems if p.severity == validation.WARNING]
     return text + "".join(f"Warning: {w}\n" for w in warnings)
+
+
+def swept(study, refs, path_size=0.0):
+    """A Swept Body of refs with the section faces selected: for each whole body that is not the air, the start face
+    the recogniser chooses on each solid with end faces (a body that is no sweep, and a closed ring, get none)."""
+    item = objects.make_swept_body(study, refs, path_size)
+    picks = []
+    for body, sub in refs:
+        if sub != "" or objects.is_air(body):
+            continue
+        shape = geometry.global_shape(body)
+        found = sweeps.recognise_body(shape)
+        if isinstance(found, str):
+            continue
+        faces = tuple(start for start, _ in sweeps.section_names(shape, found) if start is not None)
+        if faces:
+            picks.append((body, faces))
+    item.StartFace = picks
+    study.Document.recompute()
+    return item

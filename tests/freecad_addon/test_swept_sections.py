@@ -36,7 +36,7 @@ def swept_study(doc, shape, size, pad, air_size, path_size=0.0):
         setattr(air, f"Pad{key}", pad)
     cases.finish(study, [body], air)
     objects.make_mesh_size(study, air_size, [(air, "")])
-    item = objects.make_swept_body(study, [(body, "")], path_size=path_size)
+    item = cases.swept(study, [(body, "")], path_size=path_size)
     doc.recompute()
     (section,) = validation.swept_sections(study)[body.Name]
     return study, body, item, section.start
