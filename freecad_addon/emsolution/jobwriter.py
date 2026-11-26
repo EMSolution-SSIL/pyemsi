@@ -324,8 +324,9 @@ def section_picks_in_job(study, sections, bodies):
 def swept_entries(study, folder, ids, found, prefix="", group=None):
     """The job's "swept" list: one entry per whole body of a Swept Body item that is in ids ({body Name: MAT_ID}), in
     tree order. found: recognised_sweeps for ids. The profile face of each solid (its start face, or a closed ring's
-    cut) is written to geometry/<prefix>sweep_<MAT_ID>_<k>.brep in global coordinates. The skin comes from the first
-    Skin Layer on the body. group: the Symmetric Group whose cell job this is; each entry then lists in "free_faces"
+    cut) is written to geometry/<prefix>sweep_<MAT_ID>_<k>.brep in global coordinates. The skin is the first whole-body
+    Skin Layer's, only when every solid of the body is closed; an open solid takes its skin on its section face.
+    group: the Symmetric Group whose cell job this is; each entry then lists in "free_faces"
     the cell's faces toward the free side (validation.free_faces), written to
     geometry/<prefix>swept_free_<MAT_ID>_<n>.brep: the cell model has nothing beyond them, so it cannot see them. Of
     those, the ones against a body with a skin of its own (validation.skinned_faces) are also in "skinned_faces",
@@ -345,14 +346,21 @@ def swept_entries(study, folder, ids, found, prefix="", group=None):
                 continue
             mat_id = ids[body.Name]
             size = objects.whole_body_size(study, body)
-            skin = next(
-                (
-                    {"depth": layer.SkinDepth.Value, "per_depth": layer.ElementsPerDepth, "layer": layer.LayerDepth}
-                    for layer in objects.skin_layers(study)
-                    if any(b.Name == body.Name and s == "" for b, s in objects.item_refs(layer))
-                ),
-                None,
-            )
+            skin = None
+            if all(sweep.closed for sweep in result):  # an open solid has its section face to take the skin
+                skin = next(
+                    (
+                        {
+                            "depth": layer.SkinDepth.Value,
+                            "per_depth": layer.ElementsPerDepth,
+                            "layer": layer.LayerDepth,
+                            "quads": bool(layer.QuadLayers),
+                        }
+                        for layer in objects.skin_layers(study)
+                        if any(b.Name == body.Name and s == "" for b, s in objects.item_refs(layer))
+                    ),
+                    None,
+                )
             solids = []
             for k, sweep in enumerate(result, 1):
                 rel = f"geometry/{prefix}sweep_{mat_id}_{k}.brep"

@@ -1529,11 +1529,76 @@ class StudyTest(unittest.TestCase):
         self.assertFalse([t for t in texts if t.startswith(f"Mesh Size {on_edge.Label}:")])
 
     def test_swept_takes_the_skin(self):
-        bar, _ = self.swept_job()
-        objects.make_skin_layer(self.study, [(bar, "")], 1)
+        # a closed ring has no section face to pick: its whole-body Skin Layer is the entry's skin
+        ring, _ = self.swept_job(self.tube())
+        objects.make_skin_layer(self.study, [(ring, "")], 1)
         job = self.read_job()
-        self.assertEqual(job["swept"][0]["skin"], {"depth": 1.0, "per_depth": 2.0, "layer": 3.0})
+        self.assertEqual(job["swept"][0]["skin"], {"depth": 1.0, "per_depth": 2.0, "layer": 3.0, "quads": False})
         self.assertNotIn("skin", job)
+
+    def swept_entry(self, body):
+        """The entry of body in the job's "swept" list, as the job writer makes it: without Validate, which refuses
+        some of the Studies these tests make."""
+        folder = os.path.join(jobwriter.scratch_folder(self.study), "geometry")
+        os.makedirs(folder, exist_ok=True)
+        found = jobwriter.recognised_sweeps(self.study, {body.Name})
+        (entry,) = jobwriter.swept_entries(self.study, os.path.dirname(folder), {body.Name: 1}, found)
+        return entry
+
+    def test_whole_body_skin_on_a_swept_body_is_refused(self):
+        bar, _, start, _, _ = self.section_job()
+        skin = objects.make_skin_layer(self.study, [(bar, "")])
+        text = (
+            f"Skin Layer {skin.Label}: Bar is swept; pick its section face {bar.Label}.{start} instead of the whole"
+            " body."
+        )
+        self.assertIn(text, self.problems("error"))
+        skin.References = [(bar, ""), (bar, start)]
+        self.assertIn(text, self.problems("error"))
+        skin.References = [(bar, start)]
+        self.assertNotIn(text, self.problems("error"))
+
+    def test_whole_body_skin_waits_for_the_section_face(self):
+        # no section face selected: the Swept Body's own error stands, and no face of the user's choosing to name
+        bar = self.shape_body("Bar", Part.makeBox(10, 4, 40))
+        objects.make_swept_body(self.study, [(bar, "")])
+        skin = objects.make_skin_layer(self.study, [(bar, "")])
+        errors = self.problems("error")
+        self.assertTrue(any(t.startswith("Swept Body") and "select the section face of Bar" in t for t in errors))
+        self.assertFalse([t for t in errors if t.startswith(f"Skin Layer {skin.Label}: Bar is swept;")])
+
+    def test_whole_body_skin_on_a_swept_ring_follows_its_checkbox(self):
+        ring = self.shape_body("Ring", self.tube())
+        objects.make_air_region(self.study)
+        cases.swept(self.study, [(ring, "")])
+        skin = objects.make_skin_layer(self.study, [(ring, "")])
+        self.assertFalse([t for t in self.problems("error") if t.startswith("Skin Layer")])
+        self.assertIs(self.swept_entry(ring)["skin"]["quads"], False)
+        skin.QuadLayers = True
+        self.assertIs(self.swept_entry(ring)["skin"]["quads"], True)
+
+    def test_swept_bar_entry_has_no_whole_body_skin(self):
+        # a Study made before this, its job written without Validate: no section face, a whole-body Skin Layer
+        a = self.box("A")
+        objects.make_air_region(self.study)
+        objects.make_swept_body(self.study, [(a, "")])
+        objects.make_skin_layer(self.study, [(a, "")])
+        self.assertIsNone(self.swept_entry(a)["skin"])  # swept from the recogniser's end, no skin, no crash
+
+    def test_whole_body_skin_on_a_ring_and_a_rod_in_one_body(self):
+        # one closed and one open solid: the body has a section face, so the whole-body Skin Layer is refused
+        shape = Part.makeCompound([Part.makeTorus(20, 3), Part.makeCylinder(3, 20, App.Vector(50, 0, 0))])
+        body = self.shape_body("Both", shape)
+        objects.make_air_region(self.study)
+        item = cases.swept(self.study, [(body, "")])
+        (face,) = [s for _, subs in item.StartFace for s in subs]
+        skin = objects.make_skin_layer(self.study, [(body, "")])
+        text = (
+            f"Skin Layer {skin.Label}: Both is swept; pick its section face {body.Label}.{face} instead of the whole"
+            " body."
+        )
+        self.assertIn(text, self.problems("error"))
+        self.assertIsNone(self.swept_entry(body)["skin"])
 
     def tube(self, outer=15, inner=10, height=8):
         return Part.makeCylinder(outer, height).cut(Part.makeCylinder(inner, height))
@@ -1632,11 +1697,13 @@ class StudyTest(unittest.TestCase):
         self.assertFalse(job["swept"][0]["recombine"])
 
     def test_whole_body_skin_and_section_skin_together(self):
+        # the whole-body one is refused; the section's skin is the one that acts
         bar, item, start, end, side = self.section_job()
-        objects.make_skin_layer(self.study, [(bar, "")], depth=1.0)
+        whole = objects.make_skin_layer(self.study, [(bar, "")], depth=1.0)
         objects.make_skin_layer(self.study, [(bar, start)], depth=0.5)
-        (entry,) = self.read_job()["swept"]
-        self.assertEqual(entry["skin"]["depth"], 1.0)
+        self.assertTrue(any(t.startswith(f"Skin Layer {whole.Label}: Bar is swept;") for t in self.problems("error")))
+        entry = self.swept_entry(bar)
+        self.assertIsNone(entry["skin"])
         self.assertEqual(entry["solids"][0]["section"]["skin"]["depth"], 0.5)
 
     def test_section_skin_carries_its_layers_checkbox(self):
@@ -2784,7 +2851,8 @@ class StudyTest(unittest.TestCase):
             ],
         )
         cases.swept(self.study, [(body, "")])
-        self.assertFalse(self.skin_texts(item))
+        self.assertFalse(self.skin_texts(item, "warning"))  # the hint goes; the whole-body pick is an error now
+        self.assertTrue(self.skin_texts(item, "error"))
 
     def test_prism_layers_cut_by_a_periodic_boundary(self):
         """A wire along X from one end of a Box Air Region with a Linear interface to the other: its ends lie on the
@@ -3147,7 +3215,8 @@ class StudyTest(unittest.TestCase):
         a, b = self.box("A"), self.box("B", x=30)
         objects.make_air_region(self.study)
         cases.swept(self.study, [(a, "")])
-        on_swept = objects.make_skin_layer(self.study, [(a, "")])
+        (section,) = validation.swept_sections(self.study)[a.Name]
+        on_swept = objects.make_skin_layer(self.study, [(a, section.start)])
         on_plain = objects.make_skin_layer(self.study, [(b, "")])
         on_swept.QuadLayers = on_plain.QuadLayers = True
         self.assertFalse([t for t in self.skin_texts(on_swept) if f"Skin Layer {on_swept.Label}:" in t])
@@ -3384,8 +3453,9 @@ class StudyTest(unittest.TestCase):
         self.study.MeshSizesGroup.DefaultMeshSize = 0.6
         item = cases.swept(self.study, [(strand, "")])
         item.PathSize, item.SectionSize = 0.4, 0.2
-        layer = objects.make_skin_layer(self.study, [(strand, "")], 0.2)
-        layer.LayerDepth = 2.0
+        (section,) = validation.swept_sections(self.study)[strand.Name]
+        layer = objects.make_skin_layer(self.study, [(strand, section.start)], 0.2)
+        layer.LayerDepth, layer.QuadLayers = 2.0, True
         objects.set_row_material(self.study, ring, 0, self.steel())
         objects.sync_parts(self.study)
         self.doc.recompute()
@@ -3430,8 +3500,9 @@ class StudyTest(unittest.TestCase):
         self.study.MeshSizesGroup.DefaultMeshSize = 0.6
         item = cases.swept(self.study, [(strand, "")])
         item.PathSize, item.SectionSize = 0.4, 0.2
-        layer = objects.make_skin_layer(self.study, [(strand, "")], 0.2)
-        layer.LayerDepth = 2.0
+        (section,) = validation.swept_sections(self.study)[strand.Name]
+        layer = objects.make_skin_layer(self.study, [(strand, section.start)], 0.2)
+        layer.LayerDepth, layer.QuadLayers = 2.0, True
         objects.set_row_material(self.study, ring, 0, self.steel())
         objects.sync_parts(self.study)
         self.doc.recompute()

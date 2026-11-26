@@ -254,6 +254,8 @@ def main():
     panel = opened.pop()
     assert panel.new and Gui.Control.activeDialog() and panel.current == [(doc.B, "")], panel.current
     assert panel.quads is not None and panel.quads.text() == "Prism layers", "no prism layers in a 3D Study"
+    skin_hint = "Select the conductors (whole bodies) in the 3D view or the tree; for a swept body, its section face."
+    assert any(w.text().startswith(skin_hint) for w in panel.form.findChildren(QtWidgets.QLabel)), "no Skin Layer hint"
     panel.mu_r.setText("0")
     panel.calculate.click()
     assert panel.depth_result.text() == "Frequency, conductivity and permeability must be greater than 0."

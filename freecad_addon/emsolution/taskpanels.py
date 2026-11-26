@@ -1241,7 +1241,7 @@ ITEM_PICKS[objects.RefineNear] = ITEM_PICKS[objects.MeshSize]
 AIR_HINT = "Select the Air Region in the tree (or, in a Study with Symmetric Groups, a free object that is air)."
 ITEM_PICKS[objects.AirGrading] = (picked_bodies, "Air", ("Body",), True, AIR_HINT, AIR_HINT)
 SKIN_HINT = "Select the conductors (whole bodies) in the 3D view or the tree."
-SKIN_HINT_3D = "Select the conductors (whole bodies), or the section face of a swept body, in the 3D view or the tree."
+SKIN_HINT_3D = "Select the conductors (whole bodies) in the 3D view or the tree; for a swept body, its section face."
 ITEM_PICKS[objects.SkinLayer] = (picked_sections, "Conductors", ("Face",), True, SKIN_HINT_3D, SKIN_HINT)
 SWEPT_HINT = (
     "Select the bodies to sweep (whole bodies) in the 3D view or the tree. Then pick the section face of each (a flat"
@@ -1459,8 +1459,9 @@ class ItemPanel:
         self.quads.setChecked(obj.QuadLayers)
         if study.Dimension != "2D":
             self.quads.setToolTip(
-                "On a whole body: prism layers along its smooth surfaces. On the section face of a swept body: quad"
-                " rows along the smooth outline of the section (without it, graded triangles)."
+                "On a whole body: prism layers along its smooth surfaces. On the section face of a swept body, or on a"
+                " swept closed ring: quad rows along the smooth outline of the section (without it, graded"
+                " triangles)."
             )
         layout.addRow(self.quads)
         mu_r = obj.RelativePermeability

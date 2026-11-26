@@ -351,6 +351,20 @@ def _settings(study, included, r, bodies=(), sections=None):
     _air_gradings(study, included, r)
 
 
+def _selected_sections(items, body, sections):
+    """The names ("<body>.<FaceN>", joined by ", ") of the selected section faces of body, a whole body of one of the
+    Swept Body items; "" when the body has no solid with end faces, or a solid with end faces whose section face is not
+    selected (_swept_bodies says so)."""
+    starts = [s for w in items for b, subs in w.StartFace if b.Name == body.Name for s in subs if _has(body, s)]
+    open_solids = [x for x in sections.get(body.Name, []) if x.start is not None]
+    if not open_solids or not starts:
+        return ""
+    held = _held_solids(geometry.global_shape(body), starts)
+    if any(x.solid not in held for x in open_solids):
+        return ""
+    return ", ".join(f"{body.Label}.{x.start}" for x in open_solids)
+
+
 def _skin_layers(study, included, bodies, r, sections=None):
     """Skin Layer items: whole conductors, or the section of a swept body, positive settings, and warnings where the
     layer does not do what it says. The air is refused in _links."""
@@ -363,7 +377,8 @@ def _skin_layers(study, included, bodies, r, sections=None):
     }
     recombined = {b.Name for t in objects.recombine_items(study) for b, _ in objects.subs_by_body(t)}
     three = study.Dimension == "3D"
-    swept = {b.Name for w in objects.swept_bodies(study) for b, _ in objects.subs_by_body(w)}
+    swept_items = objects.swept_bodies(study)
+    swept = {b.Name for w in swept_items for b, _ in objects.subs_by_body(w)}
     owners = {}  # body Name -> the first Skin Layer that has it
     for s in objects.skin_layers(study):
         if not any(b.Name in included for b, _ in s.References):
@@ -407,6 +422,13 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 if not (bad or whole):  # a whole-body pick of the body says it below
                     _deeper_than_half(r, s, b, name, geometry.global_shape(b), three, layer)
             if not whole:
+                continue
+            if three and b.Name in swept and (faces := _selected_sections(swept_items, b, sections)):
+                r.error(
+                    f"Skin Layer {s.Label}: {name} is swept; pick its section face {faces} instead of the whole body.",
+                    s,
+                    [(b, "")],
+                )
                 continue
             first = owners.setdefault(b.Name, s)
             if first is not s:

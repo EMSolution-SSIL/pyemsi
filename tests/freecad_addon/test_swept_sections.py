@@ -146,16 +146,6 @@ def test_bar_with_a_section_skin(doc, tmp_path):
         assert min(x) < 0.8 * max(x)
     finally:
         App.closeDocument(doc3.Name)
-    # a whole-body Skin Layer instead grades the steps along z
-    doc2 = App.newDocument("SweptSectionWhole")
-    try:
-        study, body, item, start = bar(doc2)
-        skin_on(study, body, "", 1000)
-        r, m = mesh(study, str(tmp_path / "b.FCStd"))
-        z = steps(m.nodes[:, 2])
-        assert max(z) - min(z) > 0.1
-    finally:
-        App.closeDocument(doc2.Name)
 
 
 def test_bar_with_counts(doc, tmp_path):
