@@ -350,6 +350,15 @@ def main():
     current = [(b.Name, sub) for b, sub in panel.current]
     assert sorted(current) == sorted([("B", section.start)] + [("B", sub) for sub in corner_names]), current
     assert panel.reject()
+    # the face clicked while the panel is open (its gate lets a face through), then Add selection
+    for command in ("EMS_SkinLayer", "EMS_Recombine"):
+        panel = open_item(command)
+        assert panel.current == [], (command, panel.current)
+        Gui.Selection.addSelection(doc.Name, "B", section.start)
+        assert Gui.Selection.getSelectionEx(), command
+        panel.add_selection()
+        assert panel.current == [(doc.B, section.start)], (command, panel.current)
+        assert panel.reject()
     for item in [o for kind in kinds for o in kind(study) if o.Name not in before]:
         doc.removeObject(item.Name)
     log.append("section picks ok")
