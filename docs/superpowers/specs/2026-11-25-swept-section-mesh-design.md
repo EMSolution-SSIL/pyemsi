@@ -4,6 +4,10 @@ Status: approved by the user, 2026-11-25 (after the builder check). Follows Swep
 ([2026-11-17-swept-body-prism-layers-design.md](2026-11-17-swept-body-prism-layers-design.md), Stages 1 to 5 in
 `main` since PR #35).
 
+Amended 2026-11-26, approved by the user the same day: a Skin Layer can pick the section (4.1 to 4.4, 4.6, Stage 2).
+The first approved text kept the Skin Layer a whole-body pick; the user found that on SW-08 and called it against the
+plan. 3D only: the user set a 2D sweep (an edge as the section) aside on 2026-11-26.
+
 ## 1. Intent
 
 A Swept Body meshes a body's cross-section (the section) once and copies it along the body. Today the add-on chooses
@@ -30,7 +34,8 @@ Measurements behind this design (scratch scripts, not in the repo; numbers in se
 Goals
 - **G1. The user's mesh items shape the section.** Items that pick the section of a swept body (its start face, or
   that face's edges and vertices) act on the section mesh exactly as they act on a face of a 2D Study: Mesh Size,
-  Refine Near, Transfinite Edges, Transfinite Body with Corners, Recombine. The body's Skin Layer combines with them.
+  Refine Near, Transfinite Edges, Transfinite Body with Corners, Recombine, Skin Layer. A Skin Layer on the whole
+  body combines with them as well.
 - **G2. A closed body has a section to pick on.** A closed ring or closed chain has no end face. The add-on makes its
   section (the cut it already computes) visible as a Section face under the Swept Body item, and the items pick that
   face, its edges and its vertices.
@@ -105,10 +110,12 @@ readings (a box, a plate) is therefore not turned by a Mesh Size on one of its s
 - Any other face, edge or vertex of the swept body: today's warning (4.2).
 
 How a section pick is made in the panels (GUI, Stage 2). The Mesh Size, Refine Near and Transfinite Edges panels
-store sub-element picks in a 3D Study already. The Transfinite Body and Recombine panels store whole bodies for any
-click in a 3D Study (`taskpanels.ITEM_PICKS` -> `picked_bodies`). New: in a 3D Study, in those two panels, a click on
-the section face of a swept body stores `(body, FaceN)`; every other click stores the whole body as today. The
-Corners list of the Transfinite Body panel accepts vertices of a picked section face.
+store sub-element picks in a 3D Study already. The Transfinite Body, Recombine and Skin Layer panels store whole
+bodies for any click in a 3D Study (`taskpanels.ITEM_PICKS` -> `picked_bodies`). New: in a 3D Study, in those three
+panels, a click on the section face of a swept body stores `(body, FaceN)`; every other click stores the whole body as
+today (the whole body of a swept body is picked on any other face of it, or in the tree). The Corners list of the
+Transfinite Body panel accepts vertices of a picked section face. The Skin Layer panel's hint becomes "Select the
+conductors (whole bodies), or the section face of a swept body, in the 3D view or the tree."
 
 ### 4.2 What each item does
 
@@ -120,7 +127,17 @@ Corners list of the Transfinite Body panel accepts vertices of a picked section 
 | Transfinite Edges | edges of the section | that count and distribution on the section curve |
 | Transfinite Body | the section face, with Corners on its vertices | a structured section (4.3) |
 | Recombine | the whole body (today) or the section face | quads in the section, so hexahedra |
-| Skin Layer | the whole body (today) | the skin on the section curves whose side faces are real surface, combined as in 4.3 |
+| Skin Layer | the whole body (today) | as today: the skin on the section curves whose side faces are real surface, combined as in 4.3, and the steps along the path graded toward each real end face |
+| Skin Layer | the section face (amended 2026-11-26) | the same skin on the section curves, with this item's depth, elements per depth and layer depth. The section only: the steps along the path are not graded by it |
+
+A Skin Layer in the section (amended 2026-11-26; design calls the user saw and approved with the amendment):
+- The section face is the only sub-element a Skin Layer accepts. Its edges and vertices are not Skin Layer picks: the
+  skin goes on every section curve whose side face is real surface, as it does for a whole-body pick.
+- A body with both a section pick and a whole-body pick: the section pick sets the skin in the section, the
+  whole-body pick still grades the path at the real ends. Two section picks of one section: the first Skin Layer is used and
+  Validate warns on the second, as for two Skin Layers on one swept body today.
+- Quad rows or graded triangles in the section are chosen as today for a swept body (smooth real curves get quad
+  rows); the item's Prism layers setting is not used in a section, as today.
 
 Unchanged refusals and warnings:
 - Transfinite Body on the whole swept body: refused as today (`a body is swept or structured, not both`).
@@ -147,6 +164,8 @@ The section is meshed in a gmsh model of its own, as today, in this order of pre
      or without a skin: the user has taken that direction over. Two automatic opposite sides share one distribution,
      as today (`_structured`'s mean length). Two fixed opposite sides that differ, or a wrong number of corners, are
      the mesher's `JobError` from `meshcommon._set_face`, as in a 2D job; Validate does not repeat those rules.
+   - "With a Skin Layer" here and in 2 means the section's skin: the Skin Layer that picks the section face, else
+     the one that picks the whole body (4.2).
 2. **Free with a skin** (Skin Layer, no Transfinite Body on the section): today's behaviour (quad rows where the real
    curves are smooth, graded triangles otherwise), plus the user's sizes, Refine Near and Transfinite Edges counts.
 3. **Free**: the user's sizes, Refine Near and Transfinite Edges counts on a free mesh.
@@ -174,9 +193,15 @@ through:
   "transfinite": {"structured": true | false,
                   "corner_files": [...],
                   "edges": [{"name", "nodes", "distribution", "coef", "files": [...]}]},
-  "recombine":   true | false
+  "recombine":   true | false,
+  "skin":        {"depth", "per_depth", "layer"}
 }
 ```
+
+- `"section"."skin"` (amended 2026-11-26) is there when a Skin Layer picks the section face, with the keys of
+  `entry["skin"]`. The section mesh uses it in place of `entry["skin"]`; the stations along the path
+  (`meshsweep._path`) and the job's `"skinned_faces"` keep reading `entry["skin"]` alone, so a section pick does not
+  grade the path. A section-face Skin Layer is not written to `job["skin"]`.
 
 - The files are the picked sub-elements, written by `jobwriter.export_subs` from the body (so a rebuilt sweep's picks
   are mapped by `_on_rebuild`, as today) or from the Section face.
@@ -214,6 +239,10 @@ through:
   whole-body pick. The checks Validate runs on a 2D face today (one Transfinite Body per face, one Transfinite Edges
   per edge, corners on the structured face) run on the section; "every edge counted" does not (4.3).
 - Recombine: a pick of the section face of a swept body is a section pick.
+- Skin Layer (`_skin_layers`, amended 2026-11-26): a pick of the section face of a swept body is a section pick, not
+  today's `pick whole conductors` error. Any other sub-element keeps that error, extended for a swept body with `or
+  its section (<body>.<FaceN>)`. The item's other checks (positive settings, the layer deeper than half the body,
+  the body structured or recombined) run for a section pick as for a whole-body pick.
 - Any other face pick of a Transfinite Body or Recombine in a 3D Study: the panels never store one, and a scripted
   one is handled inconsistently today (`validation._transfinite` reads it as the whole body, `jobwriter` writes only
   the faces). Not changed by this work.
@@ -338,7 +367,8 @@ joint.
     request (the builder proposes the split).
 - **Section items** (in `test_meshsweep.py`, `test_study.py`, `test_rules.py`): each row of 4.2 on a bar, an L and a
   round wire; structured section with picked corners on a rounded rectangle, with and without a Skin Layer; counts on
-  one side taken over by the opposite side; the end-face error; the section of a swept bar with items has the same
+  one side taken over by the opposite side; a Skin Layer on the section face gives the section of the same Skin Layer
+  on the whole body, with uniform steps along the path; the end-face error; the section of a swept bar with items has the same
   elements as the same face with the same items in a 2D job; a swept body without section items gives the same nodes
   as before this work (anti-goal).
 - **Closed bodies**: a ring's Section is created, picked, survives a recompute, and its picks reach the job.
@@ -388,7 +418,7 @@ refused or exported rebuilt, like today's twisted seams; the builder decides aft
 | Stage | Content | Done when |
 |---|---|---|
 | 1 | Catalogue test of what works today; fix 7.1 and 7.2 | catalogue green for today's kinds |
-| 2 | Section items on the start face: objects/validation/jobwriter/mesher of section 4, the face pick in the Transfinite Body and Recombine panels | section-item tests and smoke test green; no-items meshes unchanged |
+| 2 | Section items on the start face: objects/validation/jobwriter/mesher of section 4, the face pick in the Transfinite Body, Recombine and Skin Layer panels | section-item tests and smoke test green; no-items meshes unchanged |
 | 3 | Section face for closed bodies (section 5), GUI gates, smoke test | ring with a structured section meshes |
 | 4 | Followed pieces (section 6), 7.3 and 7.4; catalogue extended to all kinds | whole catalogue green |
 
@@ -403,11 +433,17 @@ The user's decisions (2026-11-25)
 3. Bodies are supported by their geometry, however they were made; the split into solids with real faces, STL, and
    non-sweeps was accepted ("that covers it").
 4. No additions beyond the sweep mesh itself (better automatic section, air grading, preview, turn setting).
+5. (2026-11-26) A Skin Layer must accept the cross-section surface, not only the body: it is one of the items that
+   define the section. What such a pick does along the path, and how it combines with a whole-body pick, are the
+   design calls of 4.2.
 
 Design calls (the user has not ruled on these; say so if any is wrong)
 - Keep exact pieces and add followed pieces (3.2), in four stages (10).
 - On a structured section, curves without Transfinite Edges get automatic counts and skin grading (4.3).
 - An automatic side opposite a side the user fixed copies that side's nodes (4.3).
+- (Stage 2 plan, 2026-11-26) A section with four straight sides keeps its automatic grid when its only section items
+  are a Skin Layer, a Recombine or Transfinite Edges; a Mesh Size or Refine Near inside it makes it a free mesh, as
+  on a 2D face, with a mesher note that a Transfinite Body on the section gives the grid back.
 - Picks never choose the sweep; only the Start face does. A pick on the end face is an error that says so (4.1).
 - A body that is swept today keeps its direction; following is tried only where today's recognition refuses (6.2).
   So a flat curved band still sweeps through its thickness until the user sets a Start face (section 7, item 4).
