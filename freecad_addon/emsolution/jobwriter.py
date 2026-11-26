@@ -256,15 +256,12 @@ def _section_blocks(study, folder, mat_id, body, solids, sections, prefix):
         kind, start = kinds[item.Name], sections[body.Name][k].start
         if kind == "Refine Near" and item.LimitTo and body.Name not in {x.Name for x in item.LimitTo}:
             continue
-        block = blocks.setdefault(
-            k,
-            {
-                "sizes": [],
-                "refine": [],
-                "transfinite": {"structured": False, "corner_files": [], "edges": []},
-                "recombine": False,
-            },
-        )
+        block = blocks.get(k) or {
+            "sizes": [],
+            "refine": [],
+            "transfinite": {"structured": False, "corner_files": [], "edges": []},
+            "recombine": False,
+        }
         if kind == "Mesh Size":
             block["sizes"].append({"name": item.Label, "size": item.Size.Value, "files": files_of("size", subs)})
         elif kind == "Refine Near":
@@ -306,6 +303,9 @@ def _section_blocks(study, folder, mat_id, body, solids, sections, prefix):
                 "per_depth": item.ElementsPerDepth,
                 "layer": item.LayerDepth,
             }
+        tf = block["transfinite"]
+        if any((block["sizes"], block["refine"], tf["structured"], tf["edges"], block["recombine"], "skin" in block)):
+            blocks[k] = block  # a pick that records nothing leaves the solid without a block
     return blocks
 
 
@@ -328,8 +328,8 @@ def swept_entries(study, folder, ids, found, prefix="", group=None):
     the cell's faces toward the free side (validation.free_faces), written to
     geometry/<prefix>swept_free_<MAT_ID>_<n>.brep: the cell model has nothing beyond them, so it cannot see them. Of
     those, the ones against a body with a skin of its own (validation.skinned_faces) are also in "skinned_faces",
-    written to geometry/<prefix>swept_skinned_<MAT_ID>_<n>.brep: an end there is not graded. A solid that a section pick reaches
-    gets a "section" block (_section_blocks)."""
+    written to geometry/<prefix>swept_skinned_<MAT_ID>_<n>.brep: an end there is not graded. A solid that a section pick
+    reaches gets a "section" block (_section_blocks)."""
     entries, seen = [], set()
     picks = [pick for item in objects.recombine_items(study) for pick in objects.face_picks(item)]
     recombined = {body.Name for body, faces in picks if not faces}

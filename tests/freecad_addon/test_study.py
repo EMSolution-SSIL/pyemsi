@@ -1569,6 +1569,14 @@ class StudyTest(unittest.TestCase):
         (solid,) = self.read_job()["swept"][0]["solids"]
         self.assertEqual(solid.get("section", {}).get("refine", []), [])
 
+    def test_picks_that_record_nothing_leave_no_section_block(self):
+        bar, item, start, end, side = self.section_job()
+        rc = objects.make_recombine(self.study, [])
+        rc.References = [(bar, self.on_face(bar, start, "Edge"))]
+        objects.make_transfinite_edges(self.study, 4, [(bar, self.on_face(bar, start, "Vertex"))])
+        (solid,) = self.read_job()["swept"][0]["solids"]
+        self.assertNotIn("section", solid)
+
     def test_swept_two_solids(self):
         shape = Part.makeCompound([Part.makeBox(10, 4, 40), Part.makeBox(10, 4, 40, App.Vector(30, 0, 0))])
         self.swept_job(shape)
