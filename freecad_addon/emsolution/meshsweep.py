@@ -434,9 +434,9 @@ def _free(entry, block, fragmented, options, four):
     """The section with the items of its block on a free mesh, in the order of mesher2d.build: the profile face
     (current model) fragmented with the pick files (fragmented: _fragment's result, with the real curves found
     again); the section size on its faces, where a Mesh Size on a face replaces it, and the picks' sizes; Refine Near
-    and the skin on the real curves (quad rows where they are smooth); Transfinite Edges; Recombine. entry: with the
-    section's skin and Recombine; four: the profile has four straight sides. Meshes it and returns the Section of every
-    face the fragment leaves, without edges."""
+    and the skin on the real curves (quad rows where they are smooth, and for the section's own skin only when it
+    asks for them); Transfinite Edges; Recombine. entry: with the section's skin and Recombine; four: the profile has
+    four straight sides. Meshes it and returns the Section of every face the fragment leaves, without edges."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
     faces, real, picks, found = fragmented
     tf_job = {"transfinite": {"edges": block["transfinite"]["edges"], "bodies": []}}
@@ -456,15 +456,18 @@ def _free(entry, block, fragmented, options, four):
         for d, tags in by_dim.items():
             by_size.setdefault(z, {}).setdefault(d, []).extend(tags)
     apply_size_fields(by_size)
-    skins, quads = [], False
+    skins, quads, asked = [], False, False
     if skin and real:
-        quads = _smooth(real, skin["layer"] * skin["depth"])
-        skins = [{"name": name, "mat_ids": [m], "quads": quads, **skin}]
+        # a Skin Layer on the section face says itself whether it wants quad rows ("quads", its layers checkbox, as
+        # in 2D); the skin of the whole body has no such key and gets them where it can, as before
+        asked = skin.get("quads", True)
+        quads = asked and _smooth(real, skin["layer"] * skin["depth"])
+        skins = [{"name": name, "mat_ids": [m], **skin, "quads": quads}]
         refine += skin_refinements(skins, {m: size}, {(0, m): {1: real}})
     apply_refinements(refine, {m: faces}, 2)
     if quads:
         apply_quad_layers(skins, {m: faces}, (), {(0, m): {1: real}})
-    elif skins and not entry["recombine"]:
+    elif skins and asked and not entry["recombine"]:
         shape = "has sharp corners" if four else "has sharp corners and is not four-sided"
         _note(f"Swept Body {name}: the cross-section of MAT_ID {m} {shape}; graded triangles, so prisms")
     mapped = [

@@ -302,6 +302,7 @@ def _section_blocks(study, folder, mat_id, body, solids, sections, prefix):
                 "depth": item.SkinDepth.Value,
                 "per_depth": item.ElementsPerDepth,
                 "layer": item.LayerDepth,
+                "quads": bool(item.QuadLayers),  # quad rows in the section, as Quad layers on a 2D face
             }
         tf = block["transfinite"]
         if any((block["sizes"], block["refine"], tf["structured"], tf["edges"], block["recombine"], "skin" in block)):

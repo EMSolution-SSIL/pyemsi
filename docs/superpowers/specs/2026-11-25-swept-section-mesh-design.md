@@ -148,8 +148,10 @@ A Skin Layer in the section (amended 2026-11-26; design calls the user saw and a
 - A body with both a section pick and a whole-body pick: the section pick sets the skin in the section, the
   whole-body pick still grades the path at the real ends. Two section picks of one section: the first Skin Layer is used and
   Validate warns on the second, as for two Skin Layers on one swept body today.
-- Quad rows or graded triangles in the section are chosen as today for a swept body (smooth real curves get quad
-  rows); the item's Prism layers setting is not used in a section, as today.
+- (The user's ruling, 2026-11-26) A Skin Layer that picks the section face makes quad rows in the section only when
+  its Prism layers checkbox is ticked (the Quad layers of a 2D Skin Layer), and then where the real curves are
+  smooth, as in 2D; unticked, or on sharp corners, graded triangles. The whole-body Skin Layer of a swept body is
+  unchanged: quad rows wherever the real curves are smooth, its checkbox not used.
 
 Unchanged refusals and warnings:
 - Transfinite Body on the whole swept body: refused as today (`a body is swept or structured, not both`).
@@ -178,8 +180,9 @@ The section is meshed in a gmsh model of its own, as today, in this order of pre
      the mesher's `JobError` from `meshcommon._set_face`, as in a 2D job; Validate does not repeat those rules.
    - "With a Skin Layer" here and in 2 means the section's skin: the Skin Layer that picks the section face, else
      the one that picks the whole body (4.2).
-2. **Free with a skin** (Skin Layer, no Transfinite Body on the section): today's behaviour (quad rows where the real
-   curves are smooth, graded triangles otherwise), plus the user's sizes, Refine Near and Transfinite Edges counts.
+2. **Free with a skin** (Skin Layer, no Transfinite Body on the section): quad rows where the real curves are smooth
+   (for a Skin Layer on the section face only when its checkbox asks for them, 4.2), graded triangles otherwise,
+   plus the user's sizes, Refine Near and Transfinite Edges counts.
 3. **Free**: the user's sizes, Refine Near and Transfinite Edges counts on a free mesh.
 
 Recombine (whole body or section face) recombines whatever 2 and 3 produce.
@@ -206,7 +209,7 @@ through:
                   "corner_files": [...],
                   "edges": [{"name", "nodes", "distribution", "coef", "files": [...]}]},
   "recombine":   true | false,
-  "skin":        {"depth", "per_depth", "layer"}
+  "skin":        {"depth", "per_depth", "layer", "quads"}
 }
 ```
 

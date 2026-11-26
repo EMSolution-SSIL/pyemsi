@@ -2636,6 +2636,23 @@ def ss08():
     return ss_bar("SS-08", then)
 
 
+def ss09():
+    return ss_wire("SS-09", lambda study, body, start: section_skin(study, body, start, 10000))
+
+
+def ss10():
+    def then(study, body, start):
+        section_skin(study, body, start, 10000).QuadLayers = True
+
+    return ss_wire("SS-10", then)
+
+
+def ss10_after(folder):
+    """(passed, text): hexahedra (the quad rows) and prisms, no free faces inside."""
+    text, types, _, free = ring_text(folder, "Body")
+    return set(types) == SWEPT_CELLS and not free, text
+
+
 def ss02():
     def then(study, body, start):
         whole_pick(objects.make_transfinite_body(study, [body]), body, start)
@@ -2747,12 +2764,30 @@ CASES += [
         "meshes",
         SS_BAR_CUT,
     ),
+    (
+        "SS-09",
+        "SS-04's wire: a Skin Layer 10 kHz (δ 0.66) on the start face, Prism layers not ticked: graded triangles in"
+        " the section, as a 2D Skin Layer without Quad layers, so prisms; cut at y = 0 and across at z = 50",
+        ss09,
+        "meshes",
+        SS_WIRE_CUT,
+    ),
+    (
+        "SS-10",
+        "SS-09 with Prism layers ticked: quad rows along the circle and triangles inside, so hexahedra and prisms;"
+        " cut at y = 0 and across at z = 50",
+        ss10,
+        "meshes",
+        SS_WIRE_CUT,
+    ),
 ]
 AFTER.update(
     {
         "SS-01": catalogue_after({"Prism 6"}),
         "SS-07": catalogue_after({"Prism 6"}),
         "SS-08": catalogue_after(HEXAHEDRA),
+        "SS-09": catalogue_after({"Prism 6"}),
+        "SS-10": ss10_after,
         "SS-02": catalogue_after(HEXAHEDRA),
         "SS-03": catalogue_after(HEXAHEDRA),
         "SS-04": catalogue_after(HEXAHEDRA),

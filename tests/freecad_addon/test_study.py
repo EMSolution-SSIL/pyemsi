@@ -1638,6 +1638,14 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(entry["skin"]["depth"], 1.0)
         self.assertEqual(entry["solids"][0]["section"]["skin"]["depth"], 0.5)
 
+    def test_section_skin_carries_its_layers_checkbox(self):
+        # as a 2D Skin Layer's Quad layers: the section's quad rows are the item's choice, not the shape's
+        bar, item, start, end, side = self.section_job()
+        skin = objects.make_skin_layer(self.study, [(bar, start)], depth=0.5)
+        self.assertIs(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["quads"], False)
+        skin.QuadLayers = True
+        self.assertIs(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["quads"], True)
+
     def test_section_block_goes_to_the_picked_solid(self):
         shape = Part.makeCompound([Part.makeBox(10, 4, 40), Part.makeBox(10, 4, 40, App.Vector(30, 0, 0))])
         bar, item = self.swept_job(shape)

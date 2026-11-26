@@ -1454,6 +1454,11 @@ class ItemPanel:
         layout.addRow("Layer depth (× δ)", self.layer_depth)
         self.quads = QtWidgets.QCheckBox("Quad layers" if study.Dimension == "2D" else "Prism layers")
         self.quads.setChecked(obj.QuadLayers)
+        if study.Dimension != "2D":
+            self.quads.setToolTip(
+                "On a whole body: prism layers along its smooth surfaces. On the section face of a swept body: quad"
+                " rows along the smooth outline of the section (without it, graded triangles)."
+            )
         layout.addRow(self.quads)
         mu_r = obj.RelativePermeability
         if self.new and self.current:  # a material's permeability may be missing or not physical

@@ -969,11 +969,31 @@ def test_recombine_on_the_section_face(tmp_path):
     assert len(s.tri) == 0 and len(s.quad) > 0
 
 
-def test_wire_with_a_section_skin(tmp_path):
+def test_wire_with_a_section_skin(tmp_path, capsys):
+    """The section's Skin Layer makes quad rows only when its layers checkbox says so, as a 2D Skin Layer does."""
+    meshcommon._noted.clear()
     write_disc(tmp_path / "wire.brep", 3)
-    s = section("wire.brep", [0], tmp_path, e=with_section(entry("wire.brep", skin=None), skin=SKIN))
-    plain = section("wire.brep", [0], tmp_path)
-    assert (len(s.quad), len(s.tri)) == (len(plain.quad), len(plain.tri))
+    rows = with_section(entry("wire.brep", skin=None), skin={**SKIN, "quads": True})
+    s = section("wire.brep", [0], tmp_path, e=rows)
+    plain = section("wire.brep", [0], tmp_path)  # the automatic section of a skinned wire: quad rows
+    assert (len(s.quad), len(s.tri)) == (len(plain.quad), len(plain.tri)) and len(s.quad) > 0
+    graded = with_section(entry("wire.brep", skin=None), skin={**SKIN, "quads": False})
+    s = section("wire.brep", [0], tmp_path, e=graded)
+    bare = section("wire.brep", [0], tmp_path, e=with_section(entry("wire.brep", skin=None), recombine=False))
+    assert len(s.quad) == 0 and len(s.tri) > 2 * len(bare.tri) > 0  # graded triangles
+    assert "so prisms" not in capsys.readouterr().err  # nothing was asked for that the shape refused
+
+
+def test_section_skin_rows_asked_for_on_sharp_corners(tmp_path, capsys):
+    meshcommon._noted.clear()
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    note = "NOTE: Swept Body Bar: the cross-section of MAT_ID 7 has sharp corners; graded triangles, so prisms"
+    e = with_section(entry("bar.brep", skin=None), skin={**SKIN, "quads": False})
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+    assert len(s.quad) == 0 and note not in capsys.readouterr().err
+    e = with_section(entry("bar.brep", skin=None), skin={**SKIN, "quads": True})
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+    assert len(s.quad) == 0 and note in capsys.readouterr().err
 
 
 def test_a_pick_that_splits_a_real_curve(tmp_path):
