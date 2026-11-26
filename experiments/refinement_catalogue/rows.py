@@ -1183,9 +1183,10 @@ AFTER["SL-10"] = sl10_after
 
 
 # --- Swept Body, Stage 1 ----------------------------------------------------------------------------------------------
-# A busbar 10 x 4 x 100 (z 0..100) of the Study's size 4 in a Padding Box Air Region, swept along z. The after-checks
-# print the element types of each part, today's and new, and the air's worst elements (min SICN, and how many are
-# below 0.1): gmsh puts pyramids on the long thin skin quads, so those are poor.
+# A busbar 10 x 4 x 100 (z 0..100) of the Study's size 4 in a Padding Box Air Region, swept along z. A section is meshed
+# from the items on its section face only: a Skin Layer there, and a Transfinite Body and a Recombine for a grid of
+# quads, so hexahedra. The after-checks print the element types of each part, today's and new, and the air's worst
+# elements (min SICN, and how many are below 0.1): gmsh puts pyramids on the long thin skin quads, so those are poor.
 
 POOR = 0.1
 
@@ -1211,9 +1212,23 @@ def bar_study(name, items, size=SIZE, pad=30, shape=None, air_size=None, label="
     return study
 
 
+def section_face(study, body):
+    """The name of the section face of body (its first solid's) in a Swept Body of cases.swept."""
+    study.Document.recompute()
+    return validation.swept_sections(study)[body.Name][0].start
+
+
+def quad_grid(study, body, face):
+    """A Transfinite Body and a Recombine on the section face of body: a grid of quads, so hexahedra."""
+    whole_pick(objects.make_transfinite_body(study, [body]), body, face)
+    whole_pick(objects.make_recombine(study, [body]), body, face)
+
+
 def sw01_items(study, body):
-    skin(study, body, f=1000, sigma=5.8e7)
     cases.swept(study, [(body, "")], path_size=4.0)
+    face = section_face(study, body)
+    quad_grid(study, body, face)
+    section_skin(study, body, face, 1000)
 
 
 def sw01():
@@ -1222,26 +1237,31 @@ def sw01():
 
 def sw02():
     def items(study, body):
-        skin(study, body, f=10000, sigma=5.8e7)
         cases.swept(study, [(body, "")])
+        section_skin(study, body, section_face(study, body), 10000).QuadLayers = True
 
     return bar_study("SW-02", items, size=2, pad=20, shape=Part.makeCylinder(3, 100), air_size=8, label="Wire")
 
 
 def sw03():
     def items(study, body):
-        skin(study, body, f=1000, sigma=3.5e7)
         cases.swept(study, [(body, "")])
+        section_skin(study, body, section_face(study, body), 1000, sigma=3.5e7)
 
     return bar_study("SW-03", items, size=10, pad=20, shape=block(-50, -50, 0, 50, 50, 2), label="Plate")
 
 
 def sw04():
-    return bar_study("SW-04", lambda study, body: cases.swept(study, [(body, "")], path_size=4.0))
+    def items(study, body):
+        cases.swept(study, [(body, "")], path_size=4.0)
+        quad_grid(study, body, section_face(study, body))
+
+    return bar_study("SW-04", items)
 
 
 def sw12():
-    """SW-01's busbar with its end face (z = 0) on a 40 x 40 x 10 terminal block (z -10..0); both have a Skin Layer."""
+    """SW-01's busbar with its end face (z = 0) on a 40 x 40 x 10 terminal block (z -10..0); both have a Skin Layer, the
+    busbar's on its section face."""
     shapes = [("Busbar", block(-5, -2, 0, 5, 2, 100)), ("Terminal", block(-20, -20, -10, 20, 20, 0))]
     doc, study, (bar, term) = study_of("SW-12", "3D", shapes)
     done(study, [bar, term], pad_air(study, [bar, term], 12))
@@ -1434,12 +1454,12 @@ def sw04_after(folder):
 
 
 def sw12_after(folder):
-    """(passed, text): no free faces inside, and the busbar's steps along z at the terminal end (z 0) are not graded
-    while the free end (z 100) is."""
+    """(passed, text): no free faces inside, and every step of the busbar along z the same, at the terminal end (z 0)
+    as at the free end (z 100)."""
     text, types, msh = sw_report(folder, "Busbar")
     free = free_faces_inside(msh)
     steps = z_steps(msh, "Busbar")
-    ok = not free and steps[0] > 0.8 * SIZE and steps[-1] < 0.8 * SIZE
+    ok = not free and max(steps) - min(steps) < 1e-6
     text += (
         f"; free faces inside: {len(free)}; first step at the terminal {steps[0]:.2f}, at the free end {steps[-1]:.2f}"
     )
@@ -1455,15 +1475,17 @@ SW_CUT = {
 CASES += [
     (
         "SW-01",
-        "3D copper busbar 10 x 4 x 100 (size 4) in a Padding Box Air Region: Skin Layer 1 kHz (δ 2.09), Swept Body"
-        " (path size 4), cut at y = 0",
+        "3D copper busbar 10 x 4 x 100 (size 4) in a Padding Box Air Region: Swept Body (path size 4) with a"
+        " Transfinite Body, a Recombine and a Skin Layer 1 kHz (δ 2.09) on its section face: a grid of quads graded"
+        " toward the skin, hexahedra; cut at y = 0",
         sw01,
         "meshes",
         SW_CUT,
     ),
     (
         "SW-02",
-        "3D round wire r 3 x 100 (size 2): Skin Layer 10 kHz (δ 0.66), Swept Body, cut at y = 0",
+        "3D round wire r 3 x 100 (size 2): Swept Body with a Skin Layer 10 kHz (δ 0.66) on its section face, Prism"
+        " layers ticked: quad rows along the circle and triangles inside, hexahedra and prisms; cut at y = 0",
         sw02,
         "meshes",
         {
@@ -1475,12 +1497,27 @@ CASES += [
     ),
     (
         "SW-03",
-        "3D aluminium plate 100 x 100 x 2 (size 10): Skin Layer 1 kHz (δ 2.69, fills the plate), Swept Body",
+        "3D aluminium plate 100 x 100 x 2 (size 10): Swept Body with a Skin Layer 1 kHz (δ 2.69, fills the plate) on"
+        " its section face (an end face 100 x 2: the plate is swept 100 along x): Validate's 'deeper than half'"
+        " warning; triangles of the skin's size all through the section, prisms; cut at y = 0 and across at x = 0"
+        " (the edge at y = 50)",
         sw03,
         "meshes",
-        {"clip": "y", "at": 0.0, "zoom": (-30, -3, 30, 5)},
+        {
+            "clip": "y",
+            "at": 0.0,
+            "zoom": (-30, -3, 30, 5),
+            "across": {"clip": "x", "at": 0.0, "zoom": (28, -3, 52, 5)},
+        },
     ),
-    ("SW-04", "SW-01's busbar with a Swept Body only: uniform hexahedra, cut at y = 0", sw04, "meshes", SW_CUT),
+    (
+        "SW-04",
+        "SW-01's busbar: Swept Body with a Transfinite Body and a Recombine on its section face, no Skin Layer: a grid"
+        " of quads, uniform hexahedra; cut at y = 0",
+        sw04,
+        "meshes",
+        SW_CUT,
+    ),
     ("SW-05a", "A swept sphere: refused", sw05a, "is not a sweep", {}),
     ("SW-05b", "The Air Region swept: refused", sw05b, "cannot be a Swept Body", {}),
     ("SW-05c", "A swept bar with a Transfinite Body: refused", sw05c, "a body is swept or structured, not both", {}),
@@ -1488,8 +1525,8 @@ CASES += [
     ("SW-05e", "A block on half of a swept bar's side: refused", sw05e, "touches only part of", {}),
     (
         "SW-12",
-        "SW-01's busbar with its end on a 40 x 40 x 10 terminal block (own Skin Layer): conformal, no grading at the"
-        " terminal end, cut at y = 0",
+        "SW-01's busbar with its end on a 40 x 40 x 10 terminal block (own Skin Layer): conformal with the block,"
+        " equal steps along z at both ends; cut at y = 0",
         sw12,
         "meshes",
         {
@@ -1505,7 +1542,8 @@ AFTER.update({"SW-01": sw01_after, "SW-02": sw02_after, "SW-03": sw03_after, "SW
 
 # --- Swept Body, Stage 2: revolved and closed sweeps --------------------------------------------------------------------
 # A rectangle in the XZ plane revolved about an axis parallel to z, as a user would make it. The rings are meshed with a
-# Swept Body (stations by angle) and compared with the graded Skin Layer alone.
+# Swept Body (stations by angle) and compared with the graded Skin Layer alone. A closed ring has no section face to
+# pick yet, so its Skin Layer picks the whole body and follows its Prism layers checkbox.
 
 
 def revolved(x0, x1, z0, z1, angle, about_x=0.0):
@@ -1529,7 +1567,7 @@ def sw07():
     """A toroidal conductor: torus R 20, r 3 (size 2) with a Skin Layer at 10 kHz."""
 
     def items(study, body):
-        skin(study, body, f=10000, sigma=5.8e7)
+        skin(study, body, f=10000, sigma=5.8e7, quads=True)
         cases.swept(study, [(body, "")])
 
     return bar_study("SW-07", items, size=2, pad=8, shape=Part.makeTorus(20, 3), air_size=6, label="Torus")
@@ -1537,12 +1575,8 @@ def sw07():
 
 def sw08():
     """A busbar bend: 10 x 4 section revolved 90 deg about an axis 30 from its inner side (axis through x = -30)."""
-
-    def items(study, body):
-        skin(study, body, f=1000, sigma=5.8e7)
-        cases.swept(study, [(body, "")])
-
-    return bar_study("SW-08", items, pad=10, shape=revolved(0, 10, 0, 4, 90, about_x=-30), label="Bend")
+    shape = revolved(0, 10, 0, 4, 90, about_x=-30)
+    return bar_study("SW-08", swept_items(1000, grid=True), pad=10, shape=shape, label="Bend")
 
 
 def angle_steps(msh, name, cx, rc):
@@ -1572,9 +1606,10 @@ def ring_text(folder, name):
 
 
 def sw06_after(folder):
-    """(passed, text): hexahedra only, no free faces inside."""
+    """(passed, text): prisms only (a ring's whole-body Skin Layer without Prism layers grades triangles), no free faces
+    inside."""
     text, types, _, free = ring_text(folder, "Turn")
-    return set(types) == {"Hexahedron 8"} and not free, text
+    return set(types) == {"Prism 6"} and not free, text
 
 
 def sw07_after(folder):
@@ -1584,10 +1619,10 @@ def sw07_after(folder):
 
 
 def sw08_after(folder):
-    """(passed, text): hexahedra only; the steps along the arc are graded at both ends."""
+    """(passed, text): hexahedra only, no free faces inside; every step along the arc the same, at the ends too."""
     text, types, msh, free = ring_text(folder, "Bend")
     steps = angle_steps(msh, "Bend", -30.0, 35.0)  # rc: the section x 0..10 is 30..40 from the axis
-    ok = set(types) == {"Hexahedron 8"} and steps[0] < 0.8 * SIZE and steps[-1] < 0.8 * SIZE and max(steps) > 0.8 * SIZE
+    ok = set(types) == {"Hexahedron 8"} and not free and max(steps) - min(steps) < 1e-2  # angles kept to 1e-5 rad
     return ok, text + f"; arc steps first {steps[0]:.2f}, last {steps[-1]:.2f}, largest {max(steps):.2f} ({len(steps)})"
 
 
@@ -1596,14 +1631,18 @@ CASES += [
     (
         "SW-06",
         "3D copper winding turn: closed ring, section 10 x 4, inner radius 20 (size 4) in a Padding Box Air Region:"
-        " Skin Layer 1 kHz (δ 2.09), Swept Body, cut at z = 2",
+        " Swept Body and a Skin Layer 1 kHz (δ 2.09) on the whole body (a ring has no section face), Prism layers not"
+        " ticked: graded triangles in the section (3 δ fills the 4 mm thickness, so they are fine all through),"
+        " prisms; cut at z = 2",
         sw06,
         "meshes",
         {"clip": "z", "at": 2.0, "zoom": (-40, -40, 40, 40), "across": RING_ACROSS},
     ),
     (
         "SW-07",
-        "3D toroidal conductor R 20, r 3 (size 2): Skin Layer 10 kHz (δ 0.66), Swept Body, cut at z = 0",
+        "3D toroidal conductor R 20, r 3 (size 2): Swept Body and a Skin Layer 10 kHz (δ 0.66) on the whole body (a"
+        " ring has no section face), Prism layers ticked: quad rows along the circle and triangles inside, hexahedra"
+        " and prisms; cut at z = 0",
         sw07,
         "meshes",
         {
@@ -1615,8 +1654,9 @@ CASES += [
     ),
     (
         "SW-08",
-        "3D copper busbar bend: 10 x 4 section revolved 90 deg about an axis 30 from its inner side (size 4): Skin"
-        " Layer 1 kHz, Swept Body, cut at z = 2",
+        "3D copper busbar bend: 10 x 4 section revolved 90 deg about an axis 30 from its inner side (size 4): Swept"
+        " Body with a Transfinite Body, a Recombine and a Skin Layer 1 kHz on its section face: a graded grid of quads,"
+        " hexahedra, equal steps along the arc; cut at z = 2",
         sw08,
         "meshes",
         {
@@ -1643,16 +1683,22 @@ LITZ1 = r"C:\Users\hamed\Desktop\delme\litz\litz1.FCStd"
 STRAND_SIZES = {"path_size": 0.4, "section_size": 0.2}
 
 
-def swept_items(f, path_size=0.0, section_size=0.0, then=None, layer=None):
-    """items(study, body) of bar_study: a copper Skin Layer at f Hz (layer: its Layer Depth in δ, else the default 3)
-    and a Swept Body; then(study, body) adds more."""
+def swept_items(f, path_size=0.0, section_size=0.0, then=None, layer=None, quads=False, grid=False):
+    """items(study, body) of bar_study: a Swept Body and a copper Skin Layer at f Hz on its section face (layer: its
+    Layer Depth in δ, else the default 3; quads: Prism layers ticked, quad rows along a smooth outline; grid: a
+    Transfinite Body and a Recombine on the face too, a graded grid of quads); then(study, body) adds more."""
 
     def items(study, body):
-        item = skin(study, body, f=f, sigma=COPPER)
-        if layer:
-            item.LayerDepth = layer
         item = cases.swept(study, [(body, "")], path_size=path_size)
         item.SectionSize = section_size
+        face = section_face(study, body)
+        if grid:
+            quad_grid(study, body, face)
+        item = section_skin(study, body, face, f)
+        item.QuadLayers = quads
+        if layer:
+            item.LayerDepth = layer
+        study.Document.recompute()
         if then:
             then(study, body)
 
@@ -1660,10 +1706,10 @@ def swept_items(f, path_size=0.0, section_size=0.0, then=None, layer=None):
 
 
 def strand_study(name, shape, then=None):
-    """A litz strand (round r 0.45 on a helix r 1.2) of size 0.3 in a Padding Box Air Region (3 mm, size 0.6): Skin
-    Layer 100 kHz (δ 0.21) 2 δ deep (the default 3 δ is deeper than the radius: graded triangles, prisms only) and a
-    Swept Body of STRAND_SIZES."""
-    items = swept_items(100000, then=then, layer=2.0, **STRAND_SIZES)
+    """A litz strand (round r 0.45 on a helix r 1.2) of size 0.3 in a Padding Box Air Region (3 mm, size 0.6): a Swept
+    Body of STRAND_SIZES and a Skin Layer 100 kHz (δ 0.21) 2 δ deep on its section face, Prism layers ticked (the
+    default 3 δ is deeper than the radius: graded triangles, prisms only)."""
+    items = swept_items(100000, then=then, layer=2.0, quads=True, **STRAND_SIZES)
     return bar_study(name, items, size=0.3, pad=3, shape=shape, air_size=0.6, label="Strand")
 
 
@@ -1674,7 +1720,7 @@ def sw09():
 def sw10():
     """A coil turn: a 2 x 4 rectangle on a Frenet helix r 20, pitch 6, one turn, size 1."""
     coil = helix_pipe(6, 6, 20, ("rect", 2, 4))
-    return bar_study("SW-10", swept_items(10000), size=1, pad=6, shape=coil, air_size=4, label="Coil")
+    return bar_study("SW-10", swept_items(10000, grid=True), size=1, pad=6, shape=coil, air_size=4, label="Coil")
 
 
 def padded_bend():
@@ -1714,7 +1760,7 @@ def padded_bend():
 
 
 def sw11():
-    return bar_study("SW-11", swept_items(1000), pad=10, shape=padded_bend(), label="Bend")
+    return bar_study("SW-11", swept_items(1000, grid=True), pad=10, shape=padded_bend(), label="Bend")
 
 
 def litz1_strand():
@@ -1825,7 +1871,8 @@ def bend_path(x, y):
 
 
 def sw11_after(folder):
-    """(passed, text): hexahedra only, no free faces inside, a station at each joint, the steps graded at both ends."""
+    """(passed, text): hexahedra only, no free faces inside, a station at each joint, the steps of each piece (line,
+    arc, line) the same and none longer than the size, at the ends too."""
     import gmsh
 
     text, types, msh, free = ring_text(folder, "Bend")
@@ -1843,8 +1890,10 @@ def sw11_after(folder):
     s = sorted(s)
     steps = [b - a for a, b in zip(s, s[1:])]
     joints = [bool(min(abs(x - j) for x in s) < 1e-4) for j in JOINTS]
-    graded = steps[0] < 0.8 * SIZE and steps[-1] < 0.8 * SIZE and max(steps) > 0.8 * SIZE
-    ok = set(types) == {"Hexahedron 8"} and not free and all(joints) and graded
+    cuts = [s[0], *JOINTS, s[-1]]
+    per_piece = [[b - a for a, b in zip(s, s[1:]) if lo - 1e-4 < a and b < hi + 1e-4] for lo, hi in zip(cuts, cuts[1:])]
+    even = all(p and max(p) - min(p) < 1e-3 for p in per_piece) and max(steps) < SIZE + 1e-6
+    ok = set(types) == {"Hexahedron 8"} and not free and all(joints) and even
     text += (
         f"; {len(steps)} steps along the path ({s[-1] - s[0]:.2f}): first {steps[0]:.2f}, last {steps[-1]:.2f},"
         f" largest {max(steps):.2f}; a station at the joints {JOINTS[0]:.2f} and {JOINTS[1]:.2f}: {joints}"
@@ -1898,17 +1947,19 @@ def helix_cut(top, across_z, across_box):
 CASES += [
     (
         "SW-09",
-        "3D litz strand: round r 0.45 on a Frenet helix r 1.2, pitch 10, 1.5 turns (size 0.3): Skin Layer 100 kHz"
-        " (δ 0.21) 2 δ deep, Swept Body (path 0.4, section 0.2: gmsh's air mesh is not reliable at 0.6 / 0.15), cut"
-        " through the helix axis",
+        "3D litz strand: round r 0.45 on a Frenet helix r 1.2, pitch 10, 1.5 turns (size 0.3): Swept Body (path 0.4,"
+        " section 0.2: gmsh's air mesh is not reliable at 0.6 / 0.15) with a Skin Layer 100 kHz (δ 0.21) 2 δ deep on"
+        " its section face, Prism layers ticked: quad rows along the circle, hexahedra and prisms; cut through the"
+        " helix axis",
         sw09,
         "meshes",
         helix_cut(15, 7.5, (-1.8, -2.0, 1.8, -0.4)),
     ),
     (
         "SW-10",
-        "3D copper coil turn: 2 x 4 rectangle on a Frenet helix r 20, pitch 6, 1 turn (size 1): Skin Layer 10 kHz"
-        " (δ 0.66), Swept Body, cut at z = 3",
+        "3D copper coil turn: 2 x 4 rectangle on a Frenet helix r 20, pitch 6, 1 turn (size 1): Swept Body with a"
+        " Transfinite Body, a Recombine and a Skin Layer 10 kHz (δ 0.66) on its section face: a graded grid of quads,"
+        " hexahedra; cut at z = 3",
         sw10,
         "meshes",
         {
@@ -1921,7 +1972,8 @@ CASES += [
     (
         "SW-11",
         "3D copper bent busbar, a Pad 4 thick of a plan sketch 10 wide along line 30 + arc r 20, 90 deg + line 30"
-        " (size 4): Skin Layer 1 kHz (δ 2.09), Swept Body, cut at z = 2",
+        " (size 4): Swept Body with a Transfinite Body, a Recombine and a Skin Layer 1 kHz (δ 2.09) on its section"
+        " face: a graded grid of quads, hexahedra, a station at each joint; cut at z = 2",
         sw11,
         "meshes",
         {
@@ -1933,16 +1985,17 @@ CASES += [
     ),
     (
         "SW-13",
-        "litz1's strand as the user built it (PartDesign pipe, Frenet, 1.2 turns), copied into a new Study: Skin"
-        " Layer 100 kHz 2 δ deep, Swept Body (path 0.4, section 0.2), cut through the helix axis",
+        "litz1's strand as the user built it (PartDesign pipe, Frenet, 1.2 turns), copied into a new Study: SW-09's"
+        " Swept Body and Skin Layer on its section face (Prism layers ticked): quad rows, hexahedra and prisms; cut"
+        " through the helix axis",
         sw13,
         "meshes",
         helix_cut(12, 6.0, (-2.0, -1.5, 0.0, 1.0)),
     ),
     (
         "SW-14",
-        "SW-13's strand made in PartDesign's Standard mode (its seam twists: meshed rebuilt as a Frenet pipe), with an"
-        " excitation picked on its end face, cut through the helix axis",
+        "SW-13's strand made in PartDesign's Standard mode (its seam twists: meshed rebuilt as a Frenet pipe), the"
+        " same items, with an excitation picked on its far end face; cut through the helix axis",
         sw14,
         "meshes",
         helix_cut(12, 6.0, (-2.0, -1.5, 0.0, 1.0)),
@@ -1954,15 +2007,15 @@ AFTER["SW-14"] = sw14_after
 
 # --- Swept Body, Stage 4: swept cells in Studies with Symmetric Groups ----------------------------------------------
 # The cell of a Symmetric Group is swept, its copies copied and the air meshed round them. Today is the same Study with
-# the Skin Layer as graded tetrahedra and no Swept Body. The after-checks print the counts, the air's worst elements,
-# the free faces inside and the copies meshed.
+# the Skin Layer on the whole cell as graded tetrahedra and no Swept Body. The after-checks print the counts, the air's
+# worst elements, the free faces inside and the copies meshed.
 
 
 def sws1():
     """litz1 as the user built it, opened from a temporary copy (the file itself is never opened or saved): its
     Symmetric Group of 6 strands (the Body rotated by 60 deg), size 0.3, in a Padding Box Air Region (3 mm, size 0.6);
-    a copper Skin Layer at 100 kHz, 2 δ deep, and a Swept Body of STRAND_SIZES on the strand cell. litz1 has no
-    Excitations."""
+    a Swept Body of STRAND_SIZES on the strand cell and a copper Skin Layer at 100 kHz, 2 δ deep, on its section face,
+    Prism layers ticked. litz1 has no Excitations."""
     import atexit
     import shutil
     import tempfile
@@ -1980,7 +2033,7 @@ def sws1():
     air = pad_air(study, [body], 3)
     objects.assign(study, [air], symcases.libraries(study)["Air"], 0, name="Air")
     objects.make_mesh_size(study, 0.6, [(air, "")])
-    swept_items(100000, layer=2.0, **STRAND_SIZES)(study, body)
+    swept_items(100000, layer=2.0, quads=True, **STRAND_SIZES)(study, body)
     doc.recompute()
     return study
 
@@ -1991,8 +2044,9 @@ SECTOR_RING = (19.0, 21.0, -2.0, 2.0, 45.0)  # r 19..21 (rc 20), z -2..2, 0..45 
 def sector_study(name, free_bar=False):
     """A copper winding sector: the 2 x 4 rectangle r 19..21, z -2..2 revolved 45 deg about z, the cell of 8 rotations
     by 45 deg, size 1, in a Padding Box Air Region (6 mm on every side, so its top and bottom are no cuts of the
-    domain; Mesh Size 4 on it); a Skin Layer 10 kHz (δ 0.66) and a Swept Body on the cell. free_bar: a free copper bar
-    4 x 4 x 4 at x 30..34 in the same Swept Body. Returns (study, Swept Body)."""
+    domain; Mesh Size 4 on it); a Swept Body on the cell with a Transfinite Body, a Recombine and a Skin Layer 10 kHz
+    (δ 0.66) on its section face. free_bar: a free copper bar 4 x 4 x 4 at x 30..34 in the same Swept Body. Returns
+    (study, Swept Body)."""
     r1, r2, z1, z2, pitch = SECTOR_RING
     shapes = [("Sector", revolved(r1, r2, z1, z2, pitch))]
     if free_bar:
@@ -2008,8 +2062,10 @@ def sector_study(name, free_bar=False):
     air = pad_air(study, bodies, 6)
     objects.assign(study, [air], lib["Air"], 0, name="Air")
     objects.make_mesh_size(study, 4.0, [(air, "")])
-    skin(study, sector, f=10000, sigma=COPPER)
     item = cases.swept(study, [(b, "") for b in bodies])
+    face = section_face(study, sector)
+    quad_grid(study, sector, face)
+    section_skin(study, sector, face, 10000)
     doc.recompute()
     return study, item
 
@@ -2124,8 +2180,9 @@ CASES += [
     (
         "SW-S1",
         "litz1 whole, opened from a temporary copy: its Symmetric Group of 6 strands (size 0.3) in a Padding Box Air"
-        " Region (3 mm, size 0.6), copper Skin Layer 100 kHz 2 δ deep, Swept Body (path 0.4, section 0.2) on the"
-        " strand cell; litz1 has no Excitations; cut through the helix axis and across the 6 strands at z = 6",
+        " Region (3 mm, size 0.6), Swept Body (path 0.4, section 0.2) on the strand cell with a copper Skin Layer"
+        " 100 kHz 2 δ deep on its section face, Prism layers ticked: quad rows, hexahedra and prisms; litz1 has no"
+        " Excitations; cut through the helix axis and across the 6 strands at z = 6",
         sws1,
         "meshes",
         {**helix_cut(12, 6.0, None), "across": {"clip": "z", "at": 6.0, "zoom": (-2.0, -2.0, 2.0, 2.0)}},
@@ -2133,8 +2190,9 @@ CASES += [
     (
         "SW-S2",
         "3D copper winding sector: 2 x 4 rectangle r 19..21 (rc 20) revolved 45 deg, the cell of 8 rotations (size 1)"
-        " in a Padding Box Air Region (6 mm, size 4): Skin Layer 10 kHz (δ 0.66), Swept Body; cut at z = 0.3 and"
-        " through the seams at 0 and 180 deg (y = 0)",
+        " in a Padding Box Air Region (6 mm, size 4): Swept Body with a Transfinite Body, a Recombine and a Skin Layer"
+        " 10 kHz (δ 0.66) on its section face: a graded grid of quads, hexahedra; cut at z = 0.3 and through the seams"
+        " at 0 and 180 deg (y = 0)",
         sws2,
         "meshes",
         {
@@ -2160,9 +2218,11 @@ AFTER.update({"SW-S1": sws1_after, "SW-S2": sws2_after})
 # piped), each alone in a Padding Box Air Region with a Swept Body. SW-15 to SW-23 did not mesh before this stage (a
 # spline-shaped profile was refused, an open pipe bend never finished) or took minutes (the racetrack, the rectangular
 # helix). SW-24a to SW-24f are paths the recogniser does not follow yet, SW-25a to SW-25d are not sweeps of one
-# section. The after-checks print the counts, the air's worst elements and the free faces inside.
+# section. A section with no items is free triangles, so prisms; SW-19 puts a grid and a Skin Layer on its section face.
+# The after-checks print the counts, the air's worst elements and the free faces inside.
 
 HEXAHEDRA = {"Hexahedron 8"}
+PRISMS = {"Prism 6"}
 SWEPT_CELLS = {"Hexahedron 8", "Prism 6"}
 
 
@@ -2210,8 +2270,8 @@ BEND = "line 20 + arc r 10, 90 deg + line 20"
 CASES += [
     (
         "SW-15",
-        "A spline-shaped profile (lobed, 7.5 x 5) extruded 20 (size 0.75): Swept Body; was refused (volume), cut at"
-        " y = 0",
+        "A spline-shaped profile (lobed, 7.5 x 5) extruded 20 (size 0.75): Swept Body, no section items: free"
+        " triangles, prisms; was refused (volume), cut at y = 0",
         lambda: catalogue_study("SW-15", "extrude", "spline", size=0.75),
         "meshes",
         {
@@ -2223,56 +2283,57 @@ CASES += [
     ),
     (
         "SW-16",
-        "The spline-shaped profile revolved 270 deg at radius 10 (size 0.75): Swept Body; was refused (volume), cut"
-        " at z = 0",
+        "The spline-shaped profile revolved 270 deg at radius 10 (size 0.75): Swept Body, no section items: free"
+        " triangles, prisms; was refused (volume), cut at z = 0",
         lambda: catalogue_study("SW-16", "revolve270", "spline", size=0.75),
         "meshes",
         TURN_CUT,
     ),
     (
         "SW-17",
-        "The spline-shaped profile as a closed ring of radius 10 (size 0.75): Swept Body; was refused (volume), cut"
-        " at z = 0. Without the Swept Body gmsh does not mesh the ring's periodic surface: no picture of today",
+        "The spline-shaped profile as a closed ring of radius 10 (size 0.75): Swept Body, no section items: free"
+        " triangles, prisms; was refused (volume), cut at z = 0. Without the Swept Body gmsh does not mesh the ring's"
+        " periodic surface: no picture of today",
         lambda: catalogue_study("SW-17", "ring", "spline", size=0.75),
         "today's copy did not: ERROR: Impossible to mesh periodic surface",
         TURN_CUT,
     ),
     (
         "SW-18",
-        f"An open Part Sweep of a 6 x 3 rectangle along {BEND} (size 0.75): Swept Body; never finished before, cut"
-        " at y = 0",
+        f"An open Part Sweep of a 6 x 3 rectangle along {BEND} (size 0.75): Swept Body, no section items: free"
+        " triangles, prisms; never finished before, cut at y = 0",
         lambda: catalogue_study("SW-18", "bend", "rect", size=0.75),
         "meshes",
         {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-5, -4, 5, 4)}},
     ),
     (
         "SW-19",
-        "SW-18's bend with a copper Skin Layer at 100 kHz (δ 0.21): hexahedra with the skin's layers round the bend,"
-        " cut at y = 0",
-        lambda: catalogue_study("SW-19", "bend", "rect", size=0.75, items=swept_items(100000)),
+        "SW-18's bend with a Transfinite Body, a Recombine and a copper Skin Layer at 100 kHz (δ 0.21) on its section"
+        " face: a graded grid of quads, hexahedra with the skin's layers round the bend; cut at y = 0",
+        lambda: catalogue_study("SW-19", "bend", "rect", size=0.75, items=swept_items(100000, grid=True)),
         "meshes",
         {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-5, -4, 5, 4)}},
     ),
     (
         "SW-20",
-        f"An open Part Sweep of a round wire r 1.5 along {BEND} (size 0.5): Swept Body; never finished before, cut"
-        " at y = 0",
+        f"An open Part Sweep of a round wire r 1.5 along {BEND} (size 0.5): Swept Body, no section items: free"
+        " triangles, prisms; never finished before, cut at y = 0",
         lambda: catalogue_study("SW-20", "bend", "disc", size=0.5),
         "meshes",
         {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-3, -2.4, 3, 2.4)}},
     ),
     (
         "SW-21",
-        f"An open Part Sweep of the spline-shaped profile along {BEND} (size 0.75): Swept Body; was refused (volume),"
-        " cut at y = 0",
+        f"An open Part Sweep of the spline-shaped profile along {BEND} (size 0.75): Swept Body, no section items: free"
+        " triangles, prisms; was refused (volume), cut at y = 0",
         lambda: catalogue_study("SW-21", "bend", "spline", size=0.75),
         "meshes",
         {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-6, -4.5, 6, 4.5)}},
     ),
     (
         "SW-22",
-        "A closed racetrack: a 1.5 x 3 rectangle along two lines 20 and two half circles r 8 (size 0.4): Swept Body;"
-        " took 11 minutes before, cut at y = 0",
+        "A closed racetrack: a 1.5 x 3 rectangle along two lines 20 and two half circles r 8 (size 0.4): Swept Body,"
+        " no section items (a ring has no section face): free triangles, prisms; took 11 minutes before, cut at y = 0",
         lambda: catalogue_study("SW-22", "racetrack", "rect", scale=0.5, size=0.4),
         "meshes",
         {
@@ -2285,7 +2346,7 @@ CASES += [
     (
         "SW-23",
         "A Part Sweep of a 1.5 x 0.75 rectangle along a helix r 10, pitch 6, 2 turns, Frenet (size 0.25, path 0.5):"
-        " Swept Body; never finished before, cut at z = 6",
+        " Swept Body, no section items: free triangles, prisms; never finished before, cut at z = 6",
         lambda: catalogue_study("SW-23", "helix", "rect", scale=0.25, size=0.25, items=helix_path_half),
         "meshes",
         {
@@ -2333,7 +2394,7 @@ CASES += [
     (
         "SW-24f",
         "A 6 x 3 rectangle piped along an elliptical arc: taken as an extrusion through its 3 mm thickness, not along"
-        " the arc (the path is not followed yet, Stage 4), cut at z = 0",
+        " the arc (the path is not followed yet, Stage 4); no section items: free triangles, prisms; cut at z = 0",
         lambda: catalogue_study("SW-24f", "ellipse_arc", "rect", size=0.75),
         "meshes",
         {
@@ -2372,8 +2433,11 @@ CASES += [
         {},
     ),
 ]
-AFTER.update({name: catalogue_after(HEXAHEDRA) for name in ("SW-18", "SW-19", "SW-22", "SW-23")})
-AFTER.update({name: catalogue_after(SWEPT_CELLS) for name in ("SW-15", "SW-16", "SW-20", "SW-21", "SW-24f")})
+AFTER["SW-19"] = catalogue_after(HEXAHEDRA)
+AFTER.update(
+    {name: catalogue_after(PRISMS) for name in ("SW-15", "SW-16", "SW-18", "SW-20", "SW-21", "SW-22", "SW-23")}
+)
+AFTER["SW-24f"] = catalogue_after(PRISMS)
 
 
 # --- 3D prism layers, Stage 5 ---------------------------------------------------------------------------------------
@@ -2568,9 +2632,10 @@ AFTER.update({"PL-01": pl01_after, "PL-02": pl02_after, "PL-03": pl03_after, "PL
 
 
 # --- Section items (swept section mesh, Stage 2) -----------------------------------------------------------------------
-# A Swept Body whose start face (its section) carries mesh items: Skin Layer, Transfinite Body, Transfinite Edges,
-# Recombine, Mesh Size, Refine Near. Today's copy (build_catalogue) deletes those items and keeps the Swept Body, so the
-# left picture is the automatic section, the right one the section the items ask for.
+# A Swept Body whose section face carries mesh items: Skin Layer, Transfinite Body, Transfinite Edges, Recombine, Mesh
+# Size, Refine Near. Today's copy (build_catalogue) deletes those items and keeps the Swept Body, so the left picture is
+# the section with no items (free triangles at the Section size, prisms), the right one the section the items ask for.
+# A closed ring (SS-13, SS-14) has no section face yet; its whole-body Skin Layer is its section's item.
 
 
 def section_study(then, path_size=0.0):
@@ -2585,11 +2650,11 @@ def section_study(then, path_size=0.0):
     return items
 
 
-def section_skin(study, body, face, f):
-    """A copper Skin Layer at f Hz on the section face of body."""
+def section_skin(study, body, face, f, sigma=COPPER):
+    """A Skin Layer at f Hz, sigma S/m (copper unless given) on the section face of body."""
     item = objects.make_skin_layer(study, [(body, face)])
-    item.Frequency, item.Conductivity, item.RelativePermeability = f, COPPER, 1.0
-    item.SkinDepth = objects.skin_depth(f, COPPER, 1.0)
+    item.Frequency, item.Conductivity, item.RelativePermeability = f, sigma, 1.0
+    item.SkinDepth = objects.skin_depth(f, sigma, 1.0)
     study.Document.recompute()
     return item
 
@@ -2624,6 +2689,21 @@ def ss01():
 
 def ss07():
     return ss_bar("SS-07", lambda study, body, start: objects.make_mesh_size(study, 1.0, [(body, start)]))
+
+
+def ss12():
+    return ss_bar("SS-12", lambda study, body, start: None)
+
+
+def ss_ring(name, quads):
+    """SW-07's torus R 20, r 3 of copper (size 2) in a Padding Box Air Region (8 mm, size 6): a Swept Body (a closed
+    ring: no section face) and a Skin Layer 10 kHz (δ 0.66) on the whole body, Prism layers ticked when quads."""
+
+    def items(study, body):
+        skin(study, body, f=10000, sigma=COPPER, quads=quads)
+        cases.swept(study, [(body, "")])
+
+    return bar_study(name, items, size=2, pad=8, shape=Part.makeTorus(20, 3), air_size=6, label="Body")
 
 
 def ss08():
@@ -2707,11 +2787,17 @@ SS_WIRE_CUT = {
     "across": {"clip": "z", "at": 50.0, "zoom": (-6, -6, 6, 6)},
 }
 SS_BEND_CUT = {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-5, -4, 5, 4)}}
+SS_RING_CUT = {
+    "clip": "z",
+    "at": 0.0,
+    "zoom": (-34, -34, 34, 34),
+    "across": {"clip": "y", "at": 0.0, "zoom": (14, -5, 26, 5)},
+}
 CASES += [
     (
         "SS-01",
         "3D copper busbar 10 x 4 x 100 (size 2, path 4) in a Padding Box Air Region: Swept Body and a Skin Layer 1 kHz"
-        " (δ 2.09) picking its start face: the section is meshed as a 2D face with that Skin Layer is (graded"
+        " (δ 2.09) picking its section face: the section is meshed as a 2D face with that Skin Layer is (graded"
         " triangles, its corners are sharp), so prisms; the steps along z stay equal; cut at y = 0 and across at"
         " z = 50",
         ss01,
@@ -2720,8 +2806,8 @@ CASES += [
     ),
     (
         "SS-02",
-        "SS-01's busbar: Transfinite Body and Recombine on the start face and Transfinite Edges 9 elements on one long"
-        " edge of it: a grid of 9 across, hexahedra; cut at y = 0 and across at z = 50",
+        "SS-01's busbar: Transfinite Body and Recombine on the section face and Transfinite Edges 9 elements on one"
+        " long edge of it: a grid of 9 across, hexahedra; cut at y = 0 and across at z = 50",
         ss02,
         "meshes",
         SS_BAR_CUT,
@@ -2729,45 +2815,46 @@ CASES += [
     (
         "SS-03",
         f"An open Part Sweep of a 6 x 3 rectangle along {BEND} (size 0.75): Transfinite Body, Recombine and a copper"
-        " Skin Layer at 100 kHz (δ 0.21) on the start face: a structured, skinned section round the bend, hexahedra;"
-        " cut at y = 0",
+        " Skin Layer at 100 kHz (δ 0.21) on the section face: a structured, skinned section round the bend,"
+        " hexahedra; cut at y = 0",
         ss03,
         "meshes",
         SS_BEND_CUT,
     ),
     (
         "SS-04",
-        "3D round wire r 3 x 100 (size 2, path 5): Recombine on the start face: hexahedra, not prisms; cut at y = 0",
+        "3D round wire r 3 x 100 (size 2, path 5): Recombine on the section face: hexahedra, not prisms; cut at y = 0",
         ss04,
         "meshes",
         SS_WIRE_CUT,
     ),
     (
         "SS-05",
-        "SS-04's wire: Mesh Size 0.3 on the circle of the start face: a fine rim, graded in; cut at y = 0",
+        "SS-04's wire: Mesh Size 0.3 on the circle of the section face: free triangles, a fine rim graded in, prisms;"
+        " cut at y = 0",
         ss05,
         "meshes",
         SS_WIRE_CUT,
     ),
     (
         "SS-06",
-        f"SW-18's bend ({BEND}, size 0.75): Mesh Size 0.3 on one edge of the start face and Refine Near (fine 0.2) on a"
-        " corner of it: a free section, fine near both; cut at y = 0",
+        f"SW-18's bend ({BEND}, size 0.75): Mesh Size 0.3 on one edge of the section face and Refine Near (fine 0.2)"
+        " on a corner of it: free triangles, fine near both, prisms; cut at y = 0",
         ss06,
         "meshes",
         SS_BEND_CUT,
     ),
     (
         "SS-07",
-        "SS-01's busbar: a Mesh Size 1 on the start face and nothing else: free triangles of 1 in the section, as on"
-        " a 2D face, so prisms (no automatic grid once an item is on the section); cut at y = 0 and across at z = 50",
+        "SS-01's busbar: a Mesh Size 1 on the section face and nothing else: free triangles of 1 in the section, as on"
+        " a 2D face, so prisms; cut at y = 0 and across at z = 50",
         ss07,
         "meshes",
         SS_BAR_CUT,
     ),
     (
         "SS-08",
-        "SS-01's busbar: Transfinite Body, Recombine and the Skin Layer 1 kHz on the start face: the graded grid,"
+        "SS-01's busbar: Transfinite Body, Recombine and the Skin Layer 1 kHz on the section face: the graded grid,"
         " hexahedra; cut at y = 0 and across at z = 50",
         ss08,
         "meshes",
@@ -2775,7 +2862,7 @@ CASES += [
     ),
     (
         "SS-09",
-        "SS-04's wire: a Skin Layer 10 kHz (δ 0.66) on the start face, Prism layers not ticked: graded triangles in"
+        "SS-04's wire: a Skin Layer 10 kHz (δ 0.66) on the section face, Prism layers not ticked: graded triangles in"
         " the section, as a 2D Skin Layer without Quad layers, so prisms; cut at y = 0 and across at z = 50",
         ss09,
         "meshes",
@@ -2791,11 +2878,37 @@ CASES += [
     ),
     (
         "SS-11",
-        "SS-01's busbar: a Transfinite Body on the start face and nothing else: a grid of triangles, as a structured"
+        "SS-01's busbar: a Transfinite Body on the section face and nothing else: a grid of triangles, as a structured"
         " 2D face without Recombine, so prisms; cut at y = 0 and across at z = 50",
         ss11,
         "meshes",
         SS_BAR_CUT,
+    ),
+    (
+        "SS-12",
+        "SS-01's busbar: a Swept Body with no items on its section face: free triangles at the Section size, as a"
+        " 2D face with no items, so prisms (no automatic grid; today's copy is the same); cut at y = 0 and across at"
+        " z = 50",
+        ss12,
+        "meshes",
+        SS_BAR_CUT,
+    ),
+    (
+        "SS-13",
+        "3D copper torus R 20, r 3 (size 2): a closed ring of round wire, so no section face; Swept Body and a Skin"
+        " Layer 10 kHz (δ 0.66) on the whole body, Prism layers not ticked: graded triangles in the section, prisms;"
+        " cut at z = 0 and across at y = 0",
+        lambda: ss_ring("SS-13", False),
+        "meshes",
+        SS_RING_CUT,
+    ),
+    (
+        "SS-14",
+        "SS-13 with Prism layers ticked: quad rows along the circle and triangles inside, so hexahedra and prisms;"
+        " cut at z = 0 and across at y = 0",
+        lambda: ss_ring("SS-14", True),
+        "meshes",
+        SS_RING_CUT,
     ),
 ]
 AFTER.update(
@@ -2809,7 +2922,10 @@ AFTER.update(
         "SS-02": catalogue_after(HEXAHEDRA),
         "SS-03": catalogue_after(HEXAHEDRA),
         "SS-04": catalogue_after(HEXAHEDRA),
-        "SS-05": catalogue_after(SWEPT_CELLS),
-        "SS-06": catalogue_after(SWEPT_CELLS),
+        "SS-05": catalogue_after(PRISMS),
+        "SS-06": catalogue_after(PRISMS),
+        "SS-12": catalogue_after(PRISMS),
+        "SS-13": catalogue_after(PRISMS),
+        "SS-14": ss10_after,
     }
 )

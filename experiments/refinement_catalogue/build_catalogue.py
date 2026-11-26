@@ -1,7 +1,9 @@
 r"""The refinement catalogue (spec 9): each row of rows.CASES is built as a Study, its set-up saved, meshed with
 its Refine Near, Air Grading, Skin Layer and Swept Body items ("new") and again with them deleted ("today"), and its pictures drawn.
-An SW row's today copy deletes only its Swept Body items, so it keeps the graded Skin Layer the sweep replaces.
-An SS row's today copy deletes the items that pick on the section and keeps the Swept Body.
+An SW row's today copy deletes its Swept Body items and the grid items on their section faces, and puts a Skin Layer
+on a section face back on the whole body with Prism layers off, so it keeps the graded Skin Layer the sweep replaces.
+An SS row's today copy deletes the items that pick on the section (for a closed ring, its whole-body Skin Layer) and
+keeps the Swept Body.
 A PL row's today copy keeps its Skin Layers with Prism layers off.
 
 Run: pixi run -e addon python experiments/refinement_catalogue/build_catalogue.py [--only ID ...]
@@ -102,11 +104,21 @@ def run(row):
         out["verdict"] = verdict
         if verdict == "meshes":
             items = objects.refine_items(study) + objects.air_gradings(study) + objects.skin_layers(study)
+            if name[:3] in ("SW-", "SS-"):
+                section = list({i.Name: i for i, *_ in validation.section_items(study)}.values())
             if name.startswith("SW-"):  # today for a swept body: the graded Skin Layer (or the plain mesh) it replaces
-                items = []
+                skins = {s.Name for s in objects.skin_layers(study)}
+                items = [i for i in section if i.Name not in skins]  # a grid asked on the section goes with it
+                for s in objects.skin_layers(study):  # one on the section face is back on the whole body, graded
+                    s.References = list({b.Name: (b, "") for b, _ in objects.item_refs(s)}.values())
+                    s.QuadLayers = False
             swept = objects.swept_bodies(study)
-            if name.startswith("SS-"):  # today for section items: the Swept Body alone, its section automatic
-                items = list({i.Name: i for i, *_ in validation.section_items(study)}.values())
+            if name.startswith("SS-"):  # today for section items: the Swept Body alone, its section without items
+                rings = {n for n, xs in validation.swept_sections(study).items() if any(x.start is None for x in xs)}
+                ring_skins = [
+                    s for s in objects.skin_layers(study) if any(b.Name in rings for b, _ in objects.item_refs(s))
+                ]
+                items = section + ring_skins  # a closed ring's whole-body Skin Layer is its section's
                 swept = []
             if name.startswith("PL-"):  # today for prism layers: the same Skin Layers, graded
                 items = []

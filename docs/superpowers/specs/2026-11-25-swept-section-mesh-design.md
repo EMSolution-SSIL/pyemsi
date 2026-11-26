@@ -1,5 +1,9 @@
 # Swept Body: a section mesh the user defines, swept along any body (design)
 
+Amended 2026-11-27 by [2026-11-27-swept-section-no-automatics-design.md](2026-11-27-swept-section-no-automatics-design.md):
+the section face is required and its items alone mesh the section, with no automatic section; where the two differ,
+that note wins. The rules it withdraws are marked "(withdrawn 2026-11-27)" below.
+
 Status: approved by the user, 2026-11-25 (after the builder check). Follows Swept Body
 ([2026-11-17-swept-body-prism-layers-design.md](2026-11-17-swept-body-prism-layers-design.md), Stages 1 to 5 in
 `main` since PR #35).
@@ -48,7 +52,8 @@ Goals
 - **G5. The two bugs found** (section 7, items 1 and 2) are fixed: spline-shaped profiles, and the hang on an open pipe bend.
 
 Non-goals (the user's decision, 2026-11-25, unless marked)
-- A better automatic section. A swept body with no section items gets today's section, unchanged.
+- A better automatic section. A swept body with no section items gets today's section, unchanged. (withdrawn
+  2026-11-27: a section with no items is free triangles; see the 2026-11-27 note)
 - Grading the air next to a swept body, a section preview, a setting for the turn per step.
 - STL and other triangle-mesh bodies: they have no smooth faces to follow. They are refused like any body that is
   not a sweep and keep the free mesh. (Design call, told to the user.)
@@ -61,7 +66,8 @@ Non-goals (the user's decision, 2026-11-25, unless marked)
 
 Anti-goals (a failure even if it runs)
 - Changing the mesh of a swept body that has no section items, or of a Study without swept bodies (same element
-  counts and node coordinates as before).
+  counts and node coordinates as before). (withdrawn 2026-11-27 for a swept body with no section items; see the
+  2026-11-27 note)
 - A section item that silently does nothing. Every item on a swept body either acts on the section or gets a
   Validate message that says why not.
 - A swept mesh that does not fit the body or does not conform with its neighbours.
@@ -139,7 +145,7 @@ conductors (whole bodies), or the section face of a swept body, in the 3D view o
 | Transfinite Edges | edges of the section | that count and distribution on the section curve |
 | Transfinite Body | the section face, with Corners on its vertices | a structured section (4.3): a grid of triangles, of quads with a Recombine |
 | Recombine | the whole body (today) or the section face | quads in the section, so hexahedra |
-| Skin Layer | the whole body (today) | as today: the skin on the section curves whose side faces are real surface, combined as in 4.3, and the steps along the path graded toward each real end face |
+| Skin Layer | the whole body (today) | (withdrawn 2026-11-27: a Validate error on a swept body with a section face, see the 2026-11-27 note 4.3) as today: the skin on the section curves whose side faces are real surface, combined as in 4.3, and the steps along the path graded toward each real end face |
 | Skin Layer | the section face (amended 2026-11-26) | the same skin on the section curves, with this item's depth, elements per depth and layer depth. The section only: the steps along the path are not graded by it |
 
 A Skin Layer in the section (amended 2026-11-26; design calls the user saw and approved with the amendment):
@@ -151,7 +157,8 @@ A Skin Layer in the section (amended 2026-11-26; design calls the user saw and a
 - (The user's ruling, 2026-11-26) A Skin Layer that picks the section face makes quad rows in the section only when
   its Prism layers checkbox is ticked (the Quad layers of a 2D Skin Layer), and then where the real curves are
   smooth, as in 2D; unticked, or on sharp corners, graded triangles. The whole-body Skin Layer of a swept body is
-  unchanged: quad rows wherever the real curves are smooth, its checkbox not used.
+  unchanged: quad rows wherever the real curves are smooth, its checkbox not used. (withdrawn 2026-11-27, see the
+  2026-11-27 note 4.3)
 
 Unchanged refusals and warnings:
 - Transfinite Body on the whole swept body: refused as today (`a body is swept or structured, not both`).
@@ -188,7 +195,8 @@ The section is meshed in a gmsh model of its own, as today, in this order of pre
 
 Recombine (whole body or section face) recombines whatever 2 and 3 produce.
 
-**No section items at all:** today's automatic choice, unchanged, including the automatic grid on a section with four
+**No section items at all** (withdrawn 2026-11-27: free triangles at the Section size, see the 2026-11-27 note
+4.2)**:** today's automatic choice, unchanged, including the automatic grid on a section with four
 straight sides. That grid is never kept once an item picks the section: 1 to 3 above hold for every shape. This is the anti-goal's guarantee, and the mesher takes this path whenever the swept entry has no
 section block (4.4).
 
@@ -459,13 +467,15 @@ Design calls (the user has not ruled on these; say so if any is wrong)
 - An automatic side opposite a side the user fixed copies that side's nodes (4.3).
 - (Stage 2, 2026-11-26, the user's ruling) A section with any section item is meshed as a 2D face with those items
   is, whatever its shape: free triangles, quads with a Recombine, a grid only with a Transfinite Body on the section
-  (4.3). The automatic grid on four straight sides belongs to a section without items only. (The first build kept
+  (4.3). The automatic grid on four straight sides belongs to a section without items only (withdrawn 2026-11-27:
+  there is no automatic grid, see the 2026-11-27 note). (The first build kept
   that grid under a Skin Layer, Recombine, Transfinite Edges or a Mesh Size on the face; the user called it geometry
   detection that overrides their items, and it was removed.)
 - (Stage 2, 2026-11-26, the user's ruling) A structured section follows Recombine as a structured 2D face does:
   triangles (so prisms) with a Transfinite Body alone, quads (so hexahedra) with a Recombine on the section face or
   on the whole body. (The first build always recombined it.)
-- (Stage 2, 2026-11-26) The automatic grid of a section without items pairs its sides as the code before this work
+- (withdrawn 2026-11-27 with the automatic grid, see the 2026-11-27 note) (Stage 2, 2026-11-26) The automatic grid
+  of a section without items pairs its sides as the code before this work
   did (each curve with the one two after it in the face's boundary order), so its mesh is unchanged. On a face whose
   curves are listed out of loop order (a PartDesign Pad's start face) that is not the true opposite side; a
   structured section (Transfinite Body) pairs the true opposite sides, so its grid can differ slightly there.
@@ -477,7 +487,8 @@ Design calls (the user has not ruled on these; say so if any is wrong)
 - A body that is swept today keeps its direction; following is tried only where today's recognition refuses (6.2).
   So a flat curved band still sweeps through its thickness until the user sets a Start face (section 7, item 4).
 - Mesh Size and Refine Near section picks also keep sizing the air beside the start face, as today (4.4).
-- A closed ring with no section items is still swept, with today's automatic section; its Section face is there for
+- A closed ring with no section items is still swept, with today's automatic section (withdrawn 2026-11-27: free
+  triangles, and a whole-body Skin Layer follows its Prism layers checkbox, see the 2026-11-27 note 4.3); its Section face is there for
   the items (5).
 - Transfinite Edges along the path, tapers, lofts, sharp corners and STL stay out.
 - Cut edges of a swept cell in a Symmetric Group are left to the existing seam check (4.6).
