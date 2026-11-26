@@ -2,6 +2,7 @@
 Errors stop the mesh; warnings do not. No GUI code here."""
 
 import math
+from collections import namedtuple
 from dataclasses import dataclass, field
 
 import FreeCAD as App
@@ -432,6 +433,46 @@ def _skin_layers(study, included, bodies, r):
                     s,
                     [(b, "")],
                 )
+
+
+SectionOf = namedtuple("SectionOf", "item solid start end")
+
+
+def swept_sections(study, found=None):
+    """{body Name: [SectionOf per solid]} for the whole bodies a Swept Body recognises, each from the first item that
+    has it: the item, the solid's index, and the names of its start and end face (None for a closed ring), in the
+    shape the References name (geometry.global_shape). found: {body Name: [Sweep]} when the caller has recognised the
+    bodies already; else they are recognised here, as _swept_bodies does."""
+    out, seen = {}, set()
+    for item in objects.swept_bodies(study):
+        for body, sub in objects.item_refs(item):
+            if sub != "" or body.Name in seen or objects.is_air(body):
+                continue
+            seen.add(body.Name)
+            shape = geometry.global_shape(body)
+            if found is None:
+                starts = [s for b, subs in item.StartFace if b.Name == body.Name for s in subs if _has(body, s)]
+                result = sweeps.recognise_body(shape, starts)
+            else:
+                result = found.get(body.Name)
+            if result is None or isinstance(result, str):
+                continue
+            out[body.Name] = [SectionOf(item, k, *names) for k, names in enumerate(sweeps.section_names(shape, result))]
+    return out
+
+
+def section_pick(sections, body, sub):
+    """("section", k) when sub of body is solid k's start face, or an edge or vertex of it; ("end", k) when it is on
+    the end face and not on the start face; else None."""
+    if sub == "" or body.Name not in sections:
+        return None
+    shape = geometry.global_shape(body)
+    for s in sections[body.Name]:
+        if s.start is not None and sweeps.on_face(shape, s.start, sub):
+            return ("section", s.solid)
+        if s.end is not None and sweeps.on_face(shape, s.end, sub):
+            return ("end", s.solid)
+    return None
 
 
 def _swept_bodies(study, included, bodies, r):

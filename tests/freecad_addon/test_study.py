@@ -1201,6 +1201,25 @@ class StudyTest(unittest.TestCase):
         self.assertTrue(isinstance(face.Faces[0].Surface, Part.Plane))
         self.assertAlmostEqual(face.Area, 40)
 
+    def test_section_pick_classifies(self):
+        bar, item = self.swept_job()
+        shape = geometry.global_shape(bar)
+        start = next(f"Face{k}" for k, f in enumerate(shape.Faces, 1) if abs(f.CenterOfMass.z) < 1e-9)
+        item.StartFace = [(bar, (start,))]
+        self.doc.recompute()
+        sections = validation.swept_sections(self.study)
+        (s,) = sections[bar.Name]
+        self.assertEqual((s.item.Name, s.solid, s.start), (item.Name, 0, start))
+        self.assertEqual(validation.section_pick(sections, bar, s.start), ("section", 0))
+        self.assertEqual(validation.section_pick(sections, bar, s.end), ("end", 0))
+        self.assertIsNone(validation.section_pick(sections, bar, ""))
+        side = next(f"Face{k}" for k in range(1, 7) if f"Face{k}" not in (s.start, s.end))
+        self.assertIsNone(validation.section_pick(sections, bar, side))
+
+    def test_a_body_that_is_not_swept_has_no_section(self):
+        self.box("A")
+        self.assertEqual(validation.swept_sections(self.study), {})
+
     def test_swept_takes_the_skin(self):
         bar, _ = self.swept_job()
         objects.make_skin_layer(self.study, [(bar, "")], 1)

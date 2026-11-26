@@ -1014,3 +1014,28 @@ def _recognise_body(shape, start_faces, tol):
             return f"solid {s + 1}: {sweep}" if len(solids) > 1 else sweep
         result.append(sweep)
     return result
+
+
+def section_names(shape, found):
+    """[(start, end)] per Sweep of found (recognise_body's list for shape): the names in shape of that solid's start
+    and end face; (None, None) for a closed sweep, which has no end faces."""
+    names = []
+    for solid, sweep in zip(shape.Solids, found):
+        if sweep.closed:
+            names.append((None, None))
+            continue
+        pair = []
+        for label in (sweep.profile, sweep.end):
+            face = solid.Faces[int(label[4:]) - 1]  # Sweep names index the solid's own faces
+            pair.append(next(f"Face{k}" for k, f in enumerate(shape.Faces, 1) if f.isSame(face)))
+        names.append(tuple(pair))
+    return names
+
+
+def on_face(shape, face_name, sub):
+    """True when sub (a FaceN, EdgeN or VertexN of shape) is the face face_name, or an edge or vertex of it."""
+    face, element = shape.getElement(face_name), shape.getElement(sub)
+    if element.ShapeType == "Face":
+        return element.isSame(face)
+    parts = face.Edges if element.ShapeType == "Edge" else face.Vertexes
+    return any(element.isSame(p) for p in parts)

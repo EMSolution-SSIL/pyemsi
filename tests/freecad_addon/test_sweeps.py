@@ -521,5 +521,54 @@ class HelixAndChainTest(unittest.TestCase):
             self.assertFalse(sweeps.recognise(solid).rebuild)
 
 
+def _at(shapes, kind, coords):
+    """The kindN of shape whose centre passes every x=, y=, z= of coords."""
+    shape, items = shapes
+    for k, e in enumerate(items, 1):
+        c = e.Point if kind == "Vertex" else e.CenterOfMass
+        if all(abs(getattr(c, axis) - value) < 1e-9 for axis, value in coords.items()):
+            return f"{kind}{k}"
+    raise AssertionError(f"no {kind} at {coords}")
+
+
+def face_at(shape, **coords):
+    return _at((shape, shape.Faces), "Face", coords)
+
+
+def edge_at(shape, **coords):
+    return _at((shape, shape.Edges), "Edge", coords)
+
+
+def vertex_at(shape, x, y, z):
+    return _at((shape, shape.Vertexes), "Vertex", {"x": x, "y": y, "z": z})
+
+
+class SectionNamesTest(unittest.TestCase):
+    def test_section_names_of_a_bar(self):
+        bar = Part.makeBox(10, 4, 100)
+        found = sweeps.recognise_body(bar, [face_at(bar, z=0)])
+        ((start, end),) = sweeps.section_names(bar, found)
+        self.assertEqual((start, end), (face_at(bar, z=0), face_at(bar, z=100)))
+
+    def test_section_names_of_two_bars(self):
+        two = Part.makeCompound([Part.makeBox(10, 4, 100), Part.makeBox(10, 4, 100, App.Vector(20, 0, 0))])
+        names = sweeps.section_names(two, sweeps.recognise_body(two))
+        self.assertEqual(len(names), 2)
+        self.assertGreater(two.getElement(names[1][0]).CenterOfMass.x, 15)  # the second solid's own face
+
+    def test_section_names_of_a_ring_are_none(self):
+        ring = Part.makeTorus(20, 3)
+        self.assertEqual(sweeps.section_names(ring, sweeps.recognise_body(ring)), [(None, None)])
+
+    def test_on_face(self):
+        bar = Part.makeBox(10, 4, 100)
+        start = face_at(bar, z=0)
+        self.assertTrue(sweeps.on_face(bar, start, start))
+        self.assertTrue(sweeps.on_face(bar, start, edge_at(bar, z=0, y=0)))
+        self.assertTrue(sweeps.on_face(bar, start, vertex_at(bar, 0, 0, 0)))
+        self.assertFalse(sweeps.on_face(bar, start, edge_at(bar, z=100, y=0)))
+        self.assertFalse(sweeps.on_face(bar, start, face_at(bar, y=0)))
+
+
 if __name__ == "__main__":
     unittest.main()
