@@ -73,7 +73,20 @@ NO_BODY = "No body to mesh: the document has none of the Study's dimension, or t
 
 
 def validate(study):
-    """Every problem of the Study, errors and warnings, in a stable order."""
+    """Every problem of the Study, errors and warnings, in a stable order. Each swept body is recognised once: unless
+    the caller keeps sweeps.memo (the job writer does), it is kept here while the checks run."""
+    kept = sweeps.memo
+    if kept is None:
+        sweeps.memo = {}
+    try:
+        return _validate(study)
+    finally:
+        if kept is None:
+            sweeps.memo = None
+
+
+def _validate(study):
+    """validate, with sweeps.memo kept."""
     r = _Report()
     unavailable = geometry.export_unavailable(study)
     if unavailable:
@@ -104,9 +117,12 @@ def validate(study):
     _old_items(study, r)
     _body_overlaps(bodies, study.Dimension, r)
     known = {"bodies": bodies}  # what geometry.not_meshed needs, worked out once
-    sections = swept_sections(study) if study.Dimension == "3D" else {}  # recognised once, for every item
+    meshed_names = {b.Name for b in bodies + objects.cell_bodies(study)}
+    # recognised once, for every item
+    sections = swept_sections(study, meshed=meshed_names) if study.Dimension == "3D" else {}
     _links(study, with_air, r, known, sections)
-    _end_picks(study, with_air, sections, r)
+    _section_subs(study, with_air, sections, r)
+    _idle_in_structured(study, with_air, sections, r)
     _settings(study, with_air, r, bodies + objects.cell_bodies(study), sections)
     if grouped:
         _groups(study, bodies, r)
@@ -478,15 +494,21 @@ def _deeper_than_half(r, s, b, name, shape, three, layer):
 SectionOf = namedtuple("SectionOf", "item solid start end")
 
 
-def swept_sections(study, found=None):
+def swept_sections(study, found=None, meshed=None):
     """{body Name: [SectionOf per solid]} for the whole bodies a Swept Body recognises, each from the first item that
     has it: the item, the solid's index, and the names of its start and end face (None for a closed ring), in the
     shape the References name (geometry.global_shape). found: {body Name: [Sweep]} when the caller has recognised the
-    bodies already; else they are recognised here, as _swept_bodies does."""
+    bodies already (the others are left out); else they are recognised here, as _swept_bodies does, those the Study
+    meshes (meshed: their Names, the free bodies and the cell objects; worked out here when not given). The shape of a
+    body that is left out is never taken: it may have none."""
+    if found is None and meshed is None:
+        meshed = {b.Name for b in geometry.study_geometry(study)[0] + objects.cell_bodies(study)}
     out, seen = {}, set()
     for item in objects.swept_bodies(study):
         for body, sub in objects.item_refs(item):
             if sub != "" or body.Name in seen or objects.is_air(body):
+                continue
+            if body.Name not in (meshed if found is None else found):
                 continue
             seen.add(body.Name)
             shape = geometry.global_shape(body)
@@ -494,7 +516,7 @@ def swept_sections(study, found=None):
                 starts = [s for b, subs in item.StartFace if b.Name == body.Name for s in subs if _has(body, s)]
                 result = sweeps.recognise_body(shape, starts)
             else:
-                result = found.get(body.Name)
+                result = found[body.Name]
             if result is None or isinstance(result, str):
                 continue
             out[body.Name] = [SectionOf(item, k, *names) for k, names in enumerate(sweeps.section_names(shape, result))]
@@ -527,42 +549,128 @@ def _section_refs(study):
     )
 
 
+def _used_on_section(kind, sub):
+    """True when an item of kind does something with sub, a face, edge or vertex of a swept body's section: a
+    Transfinite Body, Recombine or Skin Layer takes the section face, Transfinite Edges its edges, the others any."""
+    if kind in ("Transfinite Body", "Recombine", "Skin Layer"):
+        return sub.startswith("Face")
+    if kind == "Transfinite Edges":
+        return sub.startswith("Edge")
+    return True
+
+
 def section_items(study, sections=None):
     """[(item, body, solid index, [sub])]: every item with picks on the section of a swept body (its start face, or an
-    edge or vertex of it), the subs of one solid together. Also a Refine Near whose Limit to leaves the body out; the
-    job writer drops that one. sections: swept_sections(study), when the caller has it."""
+    edge or vertex of it) that the item can use (_used_on_section; Validate refuses the others), the subs of one solid
+    together. Also a Refine Near whose Limit to leaves the body out; the job writer drops that one. sections:
+    swept_sections(study), when the caller has it."""
     sections = swept_sections(study) if sections is None else sections
     out = []
-    for item, _ in _section_refs(study):
+    for item, kind in _section_refs(study):
         for body, subs in objects.subs_by_body(item):
             by_solid = {}
             for sub in subs:
                 pick = section_pick(sections, body, sub)
-                if pick and pick[0] == "section":
+                if pick and pick[0] == "section" and _used_on_section(kind, sub):
                     by_solid.setdefault(pick[1], []).append(sub)
             out += [(item, body, k, by_solid[k]) for k in sorted(by_solid)]
     return out
 
 
-def _end_picks(study, included, sections, r):
-    """A pick on the end face of a sweep, or on an edge or vertex of it, is no section pick: the error says which face
-    is the section."""
+def section_selection(study, selection, corners=False):
+    """What a 3D Transfinite Body, Recombine or Skin Layer panel stores for selection [(body, sub)] (sub "" for a body
+    selected whole). A face or vertex clicked on a Symmetric Group's drawing is first moved to the cell
+    (objects.to_cells). The section face of a swept body is (body, FaceN); with corners (the Transfinite Body panel,
+    which takes the clicked vertices as corners), a body of which only vertices on its section are selected gives
+    nothing; any other pick gives the whole body."""
+    tops = {g.Name for g in objects.symmetric_groups(study)}
+    moved = ("Face", "Vertex") if corners else ("Face",)
+    picks = []
+    for b, sub in selection:
+        if b.Name in tops and sub.startswith(moved):
+            picks += objects.to_cells(study, [(b, sub)])  # one no copy explains stays: the drawing, as a whole
+        else:
+            picks.append((b, sub))
+    by_body = {}
+    for b, sub in picks:
+        by_body.setdefault(b.Name, (b, []))[1].append(sub)
+    swept = any(sub for _, sub in picks) and objects.swept_bodies(study)
+    sections = swept_sections(study) if swept else {}
+    whole, faces = [], []
+    for b, subs in by_body.values():
+        kinds = {sub: section_pick(sections, b, sub) for sub in subs}
+        on = [sub for sub in subs if kinds[sub] and kinds[sub][0] == "section"]
+        if any(sub.startswith("Face") for sub in on):
+            faces += [(b, sub) for sub in on if sub.startswith("Face")]
+        elif not (corners and len(on) == len(subs) and all(sub.startswith("Vertex") for sub in on)):
+            whole.append((b, ""))
+    return list(dict.fromkeys(whole + faces))
+
+
+def _section_subs(study, included, sections, r):
+    """Picks on the section of a sweep that the item cannot use (_used_on_section) are refused; a Skin Layer's are
+    _skin_layers' error. A pick on the end face of a sweep, or on an edge or vertex of it, is no section pick: a Mesh
+    Size, Refine Near or Transfinite Edges there does nothing (a warning), a Transfinite Body, Recombine or Skin Layer
+    is refused. The messages say which face is the section."""
     for item, kind in _section_refs(study):
         for b, subs in objects.subs_by_body(item):
             if b.Name not in included:
                 continue
             for sub in subs:
                 pick = section_pick(sections, b, sub)
-                if not pick or pick[0] != "end":
+                if not pick:
                     continue
                 x = next(x for x in sections[b.Name] if x.solid == pick[1])
+                if pick[0] == "section":
+                    if kind in ("Transfinite Body", "Recombine") and not _used_on_section(kind, sub):
+                        r.error(
+                            f"{kind} {item.Label}: pick the section face {b.Label}.{x.start}, not {b.Label}.{sub}.",
+                            item,
+                            [(b, sub)],
+                        )
+                    elif kind == "Transfinite Edges" and not _used_on_section(kind, sub):
+                        r.error(
+                            f"Transfinite Edges {item.Label}: pick edges of the section of {b.Label}, not"
+                            f" {b.Label}.{sub}.",
+                            item,
+                            [(b, sub)],
+                        )
+                    continue
                 is_on = "is" if sub == x.end else "is on"
-                r.error(
-                    f"{kind} {item.Label}: {b.Label}.{sub} {is_on} the end of the sweep; its section is"
-                    f" {b.Label}.{x.start}. Pick that, or set {x.end} as the Start face of Swept Body {x.item.Label}.",
-                    item,
-                    [(b, sub)],
+                where = (
+                    f"its section is {b.Label}.{x.start}. Pick that, or set {x.end} as the Start face of Swept Body"
+                    f" {x.item.Label}."
                 )
+                if kind in ("Mesh Size", "Refine Near", "Transfinite Edges"):
+                    text = f"{kind} {item.Label}: {b.Label}.{sub} {is_on} the end of the sweep, so the {kind} does"
+                    r.warning(f"{text} nothing there; {where}", item, [(b, sub)])
+                else:
+                    r.error(
+                        f"{kind} {item.Label}: {b.Label}.{sub} {is_on} the end of the sweep; {where}", item, [(b, sub)]
+                    )
+
+
+def _idle_in_structured(study, included, sections, r):
+    """A Refine Near on a structured section (a Transfinite Body on the section face), or a Mesh Size on vertices of
+    it only, does nothing there; the mesher notes it too."""
+    kinds = {o.Name: kind for o, kind in _section_refs(study)}
+    rows = [row for row in section_items(study, sections) if row[1].Name in included]
+    structured = {}  # (body Name, solid index) -> the first Transfinite Body on that section
+    for item, b, k, _ in rows:
+        if kinds[item.Name] == "Transfinite Body":
+            structured.setdefault((b.Name, k), item)
+    for item, b, k, subs in rows:
+        kind, t = kinds[item.Name], structured.get((b.Name, k))
+        if t is None or not (
+            kind == "Refine Near" or (kind == "Mesh Size" and all(s.startswith("Vertex") for s in subs))
+        ):
+            continue
+        r.warning(
+            f"{kind} {item.Label}: the section of {objects.display_name(b)} is structured (Transfinite Body {t.Label}),"
+            f" so the {kind} does nothing in it.",
+            item,
+            [(b, s) for s in subs],
+        )
 
 
 def _swept_bodies(study, included, bodies, r, sections=None):

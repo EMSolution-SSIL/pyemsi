@@ -1263,39 +1263,50 @@ class StudyTest(unittest.TestCase):
             self.make_pick(kind, bar, start)
         self.assertEqual([t for t in self.problems("error") if "pick whole" in t], [])
 
-    def test_end_face_pick_is_an_error(self):
+    def test_end_face_pick_warns_or_is_refused(self):
+        """A size or count on the end face does nothing (a warning); a structure, Recombine or skin there is refused."""
         bar, w, start, end, _ = self.section_job()
         for kind in self.SIX:
             item = self.make_pick(kind, bar, end)
-            text = (
-                f"{kind} {item.Label}: Bar.{end} is the end of the sweep; its section is Bar.{start}. Pick that, or"
-                f" set {end} as the Start face of Swept Body {w.Label}."
-            )
-            errors = self.problems("error")
-            self.assertIn(text, errors, kind)
-            self.assertEqual([t for t in errors if "pick whole" in t], [], kind)  # the end-face error only
+            problems = validation.validate(self.study)
+            if kind in ("Mesh Size", "Refine Near", "Transfinite Edges"):
+                text = (
+                    f"{kind} {item.Label}: Bar.{end} is the end of the sweep, so the {kind} does nothing there; its"
+                    f" section is Bar.{start}. Pick that, or set {end} as the Start face of Swept Body {w.Label}."
+                )
+                severity = "warning"
+            else:
+                text = (
+                    f"{kind} {item.Label}: Bar.{end} is the end of the sweep; its section is Bar.{start}. Pick that,"
+                    f" or set {end} as the Start face of Swept Body {w.Label}."
+                )
+                severity = "error"
+            mine = [p for p in problems if p.text.startswith(f"{kind} {item.Label}:")]
+            self.assertEqual([(p.severity, p.text) for p in mine], [(severity, text)], kind)  # one message per pick
+            self.doc.removeObject(item.Name)
 
-    def test_end_edge_and_vertex_pick_is_an_error(self):
+    def test_end_edge_and_vertex_pick_warns(self):
         bar, w, start, end, _ = self.section_job()
         for sub in (self.on_face(bar, end, "Edge"), self.on_face(bar, end, "Vertex")):
             item = self.make_pick("Mesh Size", bar, sub)
             text = (
-                f"Mesh Size {item.Label}: Bar.{sub} is on the end of the sweep; its section is Bar.{start}. Pick"
-                f" that, or set {end} as the Start face of Swept Body {w.Label}."
+                f"Mesh Size {item.Label}: Bar.{sub} is on the end of the sweep, so the Mesh Size does nothing there;"
+                f" its section is Bar.{start}. Pick that, or set {end} as the Start face of Swept Body {w.Label}."
             )
-            self.assertIn(text, self.problems("error"))
+            self.assertIn(text, self.problems("warning"))
+            self.assertEqual([t for t in self.problems("error") if "end of the sweep" in t], [])
 
     def test_start_face_changed_after_a_pick(self):
         bar, w, start, end, _ = self.section_job()
         item = self.make_pick("Mesh Size", bar, start)
-        self.assertEqual([t for t in self.problems("error") if "end of the sweep" in t], [])
+        self.assertEqual([t for t in self.problems() if "end of the sweep" in t], [])
         w.StartFace = [(bar, (end,))]
         self.doc.recompute()
         text = (
-            f"Mesh Size {item.Label}: Bar.{start} is the end of the sweep; its section is Bar.{end}. Pick that, or"
-            f" set {start} as the Start face of Swept Body {w.Label}."
+            f"Mesh Size {item.Label}: Bar.{start} is the end of the sweep, so the Mesh Size does nothing there; its"
+            f" section is Bar.{end}. Pick that, or set {start} as the Start face of Swept Body {w.Label}."
         )
-        self.assertIn(text, self.problems("error"))
+        self.assertIn(text, self.problems("warning"))
 
     def test_section_pick_of_a_stale_name_is_a_missing_element(self):
         bar, _, _, _, _ = self.section_job()
@@ -1312,6 +1323,11 @@ class StudyTest(unittest.TestCase):
             for sub in (start, self.on_face(bar, start, "Edge")):
                 self.make_pick(kind, bar, sub)
         self.assertEqual([t for t in self.problems("warning") if "swept, and that wins" in t], [])
+        on_face = objects.transfinite_edges(self.study)[0]  # the Transfinite Edges on the face picks no edge
+        self.assertEqual(
+            [t for t in self.problems("error") if t.startswith("Transfinite Edges")],
+            [f"Transfinite Edges {on_face.Label}: pick edges of the section of Bar, not Bar.{start}."],
+        )
 
     def test_sizes_elsewhere_get_the_hint(self):
         bar, _, start, _, side = self.section_job()
@@ -1430,6 +1446,76 @@ class StudyTest(unittest.TestCase):
             [(size.Name, bar.Name, 0, [start]), (near.Name, bar.Name, 0, [edge])],
         )
         self.assertNotIn(whole.Name, [i.Name for i, *_ in validation.section_items(self.study)])
+
+    def test_swept_body_naming_an_object_without_geometry(self):
+        bar, w = self.swept_job()
+        empty = self.doc.addObject("Part::Feature", "Empty")  # a null shape
+        holder = self.doc.addObject("App::Part", "Holder")
+        self.doc.recompute()
+        w.References = [(bar, ""), (empty, ""), (holder, "")]
+        warnings = self.problems("warning")
+        for name in ("Empty", "Holder"):
+            self.assertIn(f"Swept Body {w.Label} is not used for {name}, which is not a body of the Study.", warnings)
+        self.assertEqual(list(validation.swept_sections(self.study)), [bar.Name])
+        self.read_job()  # no exception from the objects without geometry
+
+    def test_validate_recognises_each_swept_body_once(self):
+        self.swept_job()
+        other = self.shape_body("Other", Part.makeBox(10, 4, 40, App.Vector(50, 0, 0)))
+        objects.make_swept_body(self.study, [(other, "")])
+        calls = []
+        original = sweeps._recognise_body
+
+        def counted(shape, start_faces, tol):
+            calls.append(shape)
+            return original(shape, start_faces, tol)
+
+        sweeps._recognise_body = counted
+        try:
+            validation.validate(self.study)
+        finally:
+            sweeps._recognise_body = original
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(sweeps.memo)
+
+    def test_structured_pick_of_a_section_edge_or_vertex_is_refused(self):
+        bar, _, start, _, _ = self.section_job()
+        for kind in ("Transfinite Body", "Recombine"):
+            for sub in (self.on_face(bar, start, "Edge"), self.on_face(bar, start, "Vertex")):
+                item = self.make_pick(kind, bar, sub)
+                text = f"{kind} {item.Label}: pick the section face Bar.{start}, not Bar.{sub}."
+                self.assertIn(text, self.problems("error"))
+                self.assertNotIn(item.Name, [i.Name for i, *_ in validation.section_items(self.study)])
+                self.doc.removeObject(item.Name)
+
+    def test_transfinite_edges_on_the_section_face_or_a_vertex_is_refused(self):
+        bar, _, start, _, _ = self.section_job()
+        for sub in (start, self.on_face(bar, start, "Vertex")):
+            item = self.make_pick("Transfinite Edges", bar, sub)
+            self.assertIn(
+                f"Transfinite Edges {item.Label}: pick edges of the section of Bar, not Bar.{sub}.",
+                self.problems("error"),
+            )
+            self.assertNotIn(item.Name, [i.Name for i, *_ in validation.section_items(self.study)])
+            self.doc.removeObject(item.Name)
+        edge = self.on_face(bar, start, "Edge")
+        item = self.make_pick("Transfinite Edges", bar, edge)
+        self.assertEqual([t for t in self.problems("error") if "pick edges of the section" in t], [])
+        self.assertIn(item.Name, [i.Name for i, *_ in validation.section_items(self.study)])
+
+    def test_idle_items_in_a_structured_section_warn(self):
+        bar, _, start, _, _ = self.section_job()
+        vertex, edge = self.on_face(bar, start, "Vertex"), self.on_face(bar, start, "Edge")
+        near = objects.make_refine_near(self.study, [(bar, vertex)])
+        at_corner = objects.make_mesh_size(self.study, 0.5, [(bar, vertex)])
+        on_edge = objects.make_mesh_size(self.study, 0.5, [(bar, edge)])
+        self.assertEqual([t for t in self.problems("warning") if "is structured (Transfinite Body" in t], [])
+        tb = self.make_pick("Transfinite Body", bar, start)
+        texts = self.problems("warning")
+        for kind, item in (("Refine Near", near), ("Mesh Size", at_corner)):
+            text = f"{kind} {item.Label}: the section of Bar is structured (Transfinite Body {tb.Label}), so the {kind}"
+            self.assertIn(f"{text} does nothing in it.", texts)
+        self.assertFalse([t for t in texts if t.startswith(f"Mesh Size {on_edge.Label}:")])
 
     def test_swept_takes_the_skin(self):
         bar, _ = self.swept_job()
@@ -1569,13 +1655,28 @@ class StudyTest(unittest.TestCase):
         (solid,) = self.read_job()["swept"][0]["solids"]
         self.assertEqual(solid.get("section", {}).get("refine", []), [])
 
+    def test_refine_with_the_body_in_limit_to_is_in_the_section(self):
+        bar, item, start, end, side = self.section_job()
+        near = objects.make_refine_near(self.study, [(bar, self.on_face(bar, start, "Edge"))], limit_to=[bar])
+        (solid,) = self.read_job()["swept"][0]["solids"]
+        self.assertEqual([r["name"] for r in solid["section"]["refine"]], [near.Label])
+
     def test_picks_that_record_nothing_leave_no_section_block(self):
+        """A Recombine on a section edge and a Transfinite Edges on a section vertex record nothing in the section:
+        Validate refuses them and they are no section picks, so no section block comes from them."""
         bar, item, start, end, side = self.section_job()
         rc = objects.make_recombine(self.study, [])
         rc.References = [(bar, self.on_face(bar, start, "Edge"))]
-        objects.make_transfinite_edges(self.study, 4, [(bar, self.on_face(bar, start, "Vertex"))])
-        (solid,) = self.read_job()["swept"][0]["solids"]
-        self.assertNotIn("section", solid)
+        te = objects.make_transfinite_edges(self.study, 4, [(bar, self.on_face(bar, start, "Vertex"))])
+        self.assertEqual(validation.section_items(self.study), [])
+        refused = [
+            t
+            for t in self.problems("error")
+            if t.startswith((f"Recombine {rc.Label}:", f"Transfinite Edges {te.Label}:"))
+        ]
+        self.assertEqual(len(refused), 2, refused)
+        with self.assertRaises(jobwriter.StudyError):
+            self.read_job()
 
     def test_swept_two_solids(self):
         shape = Part.makeCompound([Part.makeBox(10, 4, 40), Part.makeBox(10, 4, 40, App.Vector(30, 0, 0))])
@@ -3087,6 +3188,55 @@ class StudyTest(unittest.TestCase):
     def test_swept_cell_validates(self):
         _, item = self.swept_sector()
         self.assertFalse(self.swept_texts(item))
+
+    def test_swept_cell_section_block(self):
+        """A Skin Layer on the swept cell's section face, and a Mesh Size on an edge of it: the cell job's swept solid
+        gets the section block, its files named for the cell job."""
+        cell, _ = self.swept_sector()
+        (ring,) = objects.symmetric_groups(self.study)
+        objects.set_row_material(self.study, ring, 0, self.steel())
+        objects.sync_parts(self.study)
+        (s,) = validation.swept_sections(self.study)[cell.Name]
+        objects.make_skin_layer(self.study, [(cell, s.start)], 0.5)
+        objects.make_mesh_size(self.study, 0.5, [(cell, self.on_face(cell, s.start, "Edge"))])
+        self.doc.recompute()
+        (group,) = self.read_job()["symmetric"]["groups"]
+        ((solid,),) = [entry["solids"] for entry in group["job"]["swept"]]
+        self.assertEqual(solid["section"]["skin"]["depth"], 0.5)
+        files = [f for row in solid["section"]["sizes"] for f in row["files"]]
+        self.assertTrue(files)
+        self.assertTrue(all(f.startswith("geometry/g1_") for f in files), files)
+
+    def test_section_selection_of_a_drawing_face(self):
+        """A click on the drawing of a Symmetric Group is moved to the cell: its section face is kept, any other face
+        gives the whole cell."""
+        cell, _ = self.swept_sector()
+        (ring,) = objects.symmetric_groups(self.study)
+        (s,) = validation.swept_sections(self.study)[cell.Name]
+        start = geometry.global_shape(cell).getElement(s.start)
+        drawing = geometry.global_shape(ring).Faces
+        face = next(f"Face{k}" for k, f in enumerate(drawing, 1) if (f.CenterOfMass - start.CenterOfMass).Length < 1e-6)
+        self.assertEqual(validation.section_selection(self.study, [(ring, face)]), [(cell, s.start)])
+        side = next(f"Face{k}" for k, f in enumerate(drawing, 1) if isinstance(f.Surface, Part.Cylinder))
+        self.assertEqual(validation.section_selection(self.study, [(ring, side)]), [(cell, "")])
+
+    def test_section_selection_of_corner_vertices(self):
+        """Corners picked on a section in a second step are no whole-body pick."""
+        bar, _, start, _, side = self.section_job()
+        shape = geometry.global_shape(bar)
+        pool = list(shape.Vertexes)
+        corners = [
+            f"Vertex{1 + next(k for k, p in enumerate(pool) if p.isSame(v))}" for v in shape.getElement(start).Vertexes
+        ]
+        picked = [(bar, v) for v in corners[:2]]
+        self.assertEqual(validation.section_selection(self.study, picked, corners=True), [])
+        self.assertEqual(validation.section_selection(self.study, picked), [(bar, "")])
+        self.assertEqual(
+            validation.section_selection(self.study, [(bar, start)] + picked, corners=True), [(bar, start)]
+        )
+        self.assertEqual(validation.section_selection(self.study, [(bar, side)], corners=True), [(bar, "")])
+        plain = self.box("Plain", x=50)
+        self.assertEqual(validation.section_selection(self.study, [(plain, "Vertex1")], corners=True), [(plain, "")])
 
     def test_swept_cell_job_has_free_faces(self):
         """The sector's faces toward the free side are its inner, outer, top and bottom faces, not its two cuts."""

@@ -1168,24 +1168,23 @@ def picked_bodies(study):
 _section_memo = {}  # sweeps.memo while a pick recognises swept bodies: a click does not recognise the body again
 
 
-def picked_sections(study):
-    """picked_bodies, but a clicked face that is the start face of a swept body is picked as (body, "FaceN")."""
-    out = picked_bodies(study)
-    tops = drawing_names(study)
-    faces = [(b, s) for b, s in selected_subs(("Face",)) if b.Name not in tops]
-    if not faces or not objects.swept_bodies(study):
-        return out
+def picked_sections(study, corners=False):
+    """picked_bodies, but a clicked face that is the start face of a swept body is picked as (body, "FaceN"), also on
+    a Symmetric Group's drawing; corners: vertices clicked on a section alone pick nothing (the Transfinite Body panel
+    takes them as corners). validation.section_selection says what each click gives."""
+    selection = []
+    for sel in Gui.Selection.getSelectionEx():
+        body = objects.pick_body(sel.Object)
+        if body is not None:
+            selection += [(body, s) for s in sel.SubElementNames] or [(body, "")]
     kept = sweeps.memo
     if kept is None:
         sweeps.memo = _section_memo
     try:
-        sections = validation.swept_sections(study)
-        starts = [(b, s) for b, s in faces if (validation.section_pick(sections, b, s) or ("",))[0] == "section"]
+        return validation.section_selection(study, selection, corners)
     finally:
         if kept is None:
             sweeps.memo = None
-    on_section = {b.Name for b, _ in starts}
-    return list(dict.fromkeys([p for p in out if p[0].Name not in on_section] + starts))
 
 
 def mesh_picks(study, kinds):
@@ -1205,11 +1204,12 @@ ITEM_PICKS = {
         "3D only",
     ),
     objects.TransfiniteBody: (
-        lambda study: picked_sections(study) + mesh_picks(study, ("Vertex",)),
+        lambda study: picked_sections(study, corners=True) + mesh_picks(study, ("Vertex",)),
         "Bodies,\ncorner vertices",
         ANY_SUB,
         True,
-        "Click a solid to add it. Clicked vertices become face corners.",
+        "Click a solid to add it. Clicked vertices become face corners. A click on the section face of a swept body"
+        " picks that face.",
         "Click a region to add it. Clicked vertices become its corners.",
     ),
     objects.Recombine: (
@@ -1217,7 +1217,7 @@ ITEM_PICKS = {
         "Bodies",
         ANY_SUB,
         True,
-        "Click solids in the 3D view.",
+        "Click solids in the 3D view. A click on the section face of a swept body picks that face.",
         "Click regions in the 3D view.",
     ),
     objects.TransfiniteEdges: (

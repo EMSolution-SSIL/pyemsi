@@ -294,7 +294,7 @@ def main():
     (swept,) = objects.swept_bodies(study)
     assert swept.PathSize.Value == 4 and swept.SectionSize.Value == 0, swept.PathSize.Value
     assert swept.References == [(doc.B, ("",))] and swept.StartFace == [(doc.B, ("Face1",))], swept.StartFace
-    # (an earlier step's Mesh Size on B's end face is refused too, by a message that names the Swept Body)
+    # (an earlier step's Mesh Size on B's end face gets a warning that names the Swept Body)
     swept_errors = [p.text for p in validation.errors(validation.validate(study)) if p.text.startswith("Swept Body")]
     assert not swept_errors, swept_errors
 
@@ -341,6 +341,15 @@ def main():
         if p.text.startswith(("Skin Layer", "Recombine", "Transfinite Body"))
     ]
     assert not section_errors, section_errors
+    # corners added in a second step: the vertices of the section only, not the whole body beside its face
+    panel = open_item("EMS_TransfiniteBody", section.start)
+    Gui.Selection.clearSelection()
+    for sub in corner_names:
+        Gui.Selection.addSelection(doc.Name, "B", sub)
+    panel.add_selection()
+    current = [(b.Name, sub) for b, sub in panel.current]
+    assert sorted(current) == sorted([("B", section.start)] + [("B", sub) for sub in corner_names]), current
+    assert panel.reject()
     for item in [o for kind in kinds for o in kind(study) if o.Name not in before]:
         doc.removeObject(item.Name)
     log.append("section picks ok")
