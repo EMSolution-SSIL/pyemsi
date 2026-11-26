@@ -22,8 +22,16 @@ MIN_TURN = 30.0  # degrees: the largest turn of one step of a turned piece
 
 # xyz: the section's nodes in global coordinates (n x 3); tri (t x 3) and quad (q x 4): its elements as node indexes;
 # edges: {curve key: ordered node indexes} per profile curve, the key being the curve's index in gmsh.model.getBoundary
-# order of the profile face, the nodes in the curve's own direction (a closed curve repeats its first node at the end)
+# order of the profile face, the nodes in the curve's own direction (a closed curve repeats its first node at the end);
+# section_mesh leaves it empty, as nothing reads it
 Section = namedtuple("Section", "xyz tri quad edges")
+# the section block of a solid without one: no items on its section face
+NO_ITEMS = {
+    "sizes": [],
+    "refine": [],
+    "transfinite": {"structured": False, "corner_files": [], "edges": []},
+    "recombine": False,
+}
 
 
 def graded_positions(length, size, first=None, depth=0.0, ratio=RATIO, ends=(True, True)):
@@ -170,20 +178,17 @@ def _snapped(p, joints, tol):
     return np.array(p)
 
 
-def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, listed=None, recombine=True):
+def _structured(face, real, entry, label, fixed, chosen, sizes, recombine):
     """A structured section: a transfinite face with corners (chosen: the picked corner points; none needed with four
     vertices), of quads when recombine and else of triangles, as a structured 2D face. Each side between two corners is
     a chain of curves. A curve of fixed ({curve: (nodes, item name)}: the Transfinite Edges rows, already set) keeps its
-    count; the others get nodes by length along their side, one at each joint of the chain. A side opposite a fixed side (every curve of it in fixed) takes the same fractions
-    of its length as that side's nodes, the nearest moved to each joint (a JobError when it has fewer elements than
-    curves). Two opposite automatic sides share one count, from their mean length, in steps of
-    about the size there (sizes: {curve: size}, else the section size), graded toward the real neighbouring sides
-    (real: the real curves, none without a skin). Meshes the curves (generate(1)) and puts the automatic nodes at their
-    positions; meshcommon._set_face checks the counts (opposite sides must match) and sets the corners. listed: the
-    no-block grid's four curves in getBoundary order: each takes its mean with the curve two after it in that order,
-    as before the section blocks, so a solid without one keeps its nodes (a Pad's profile lists its curves short,
-    short, long, long, which pairs each with a neighbour), and the face gets gmsh's own corners, not _set_face's."""
-    fixed, sizes = fixed or {}, sizes or {}
+    count; the others get nodes by length along their side, one at each joint of the chain. A side opposite a fixed
+    side (every curve of it in fixed) takes the same fractions of its length as that side's nodes, the nearest moved to
+    each joint (a JobError when it has fewer elements than curves). Two opposite automatic sides share one count, from
+    their mean length, in steps of about the size there (sizes: {curve: size}, else the section size), graded toward
+    the real neighbouring sides (real: the real curves, none without a skin). Meshes the curves (generate(1)) and puts
+    the automatic nodes at their positions; meshcommon._set_face checks the counts (opposite sides must match) and sets
+    the corners."""
     skin, size = entry["skin"], float(entry["section_size"])
     curves, ends, at, corners = face_corners(face, chosen, label)
     arcs = {c: _arc(c, face) for c in curves}
@@ -238,10 +243,6 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, lis
                 )
             continue
         mean = {k: (length[i] + length[j]) / 2 for k in (i, j)}
-        if listed:
-            for k in (i, j):
-                c = sides[k][0][0]
-                mean[k] = (length[k] + arcs[listed[(listed.index(c) + 2) % 4]][0]) / 2
         p = {k: graded(k, mean[k], size_of(i, j)) for k in (i, j)}
         need = max(len(joints[i]), len(joints[j]))
         if min(len(q) for q in p.values()) - 2 < need:  # too few nodes for the joints
@@ -266,10 +267,7 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, lis
             own[c] = q if forward else arcs[c][0] - q[::-1]
             counts[c] = len(q)
             gmsh.model.mesh.setTransfiniteCurve(c, len(q))
-    if listed:  # gmsh's own corners, as before the section blocks: they set the order of the nodes inside
-        gmsh.model.mesh.setTransfiniteSurface(face)
-    else:
-        _set_face(face, chosen, {c: (k,) for c, k in counts.items()}, label)
+    _set_face(face, chosen, {c: (k,) for c, k in counts.items()}, label)
     if recombine:
         gmsh.model.mesh.setRecombine(2, face)
     gmsh.model.mesh.generate(1)
@@ -278,16 +276,6 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, lis
         for tag, t in zip(np.asarray(tags)[np.argsort(params)], q[1:-1]):
             u = arcs[c][1](t)
             gmsh.model.mesh.setNode(int(tag), gmsh.model.getValue(1, c, [u]), [u])
-
-
-def _graded(face, real, entry, quads):
-    """The 2D Skin Layer on the real curves: graded fields, plus BoundaryLayer quad layers when quads."""
-    skin, m = entry["skin"], entry["mat_id"]
-    skins = [{"name": entry["name"], "mat_ids": [m], "quads": quads, **skin}]
-    picks = skin_refinements(skins, {m: float(entry["section_size"])}, {(0, m): {1: real}})
-    apply_refinements(picks, {m: [face]}, 2)
-    if quads:
-        apply_quad_layers(skins, {m: [face]}, (), {(0, m): {1: real}})
 
 
 def _read(faces, curves):
@@ -426,18 +414,18 @@ def _section_grid(entry, block, fragmented):
     label = f"Swept Body {name}: structured section"
     skinned = set(real) if entry["skin"] else set()
     grid = {**entry, "section_size": size}
-    _structured(face, skinned, grid, label, fixed, chosen, sizes, recombine=entry["recombine"])
+    _structured(face, skinned, grid, label, fixed, chosen, sizes, entry["recombine"])
     mesh_with_fallback(2)
     return _read([face], ())
 
 
-def _free(entry, block, fragmented, options, four):
+def _free(entry, block, fragmented, options):
     """The section with the items of its block on a free mesh, in the order of mesher2d.build: the profile face
     (current model) fragmented with the pick files (fragmented: _fragment's result, with the real curves found
     again); the section size on its faces, where a Mesh Size on a face replaces it, and the picks' sizes; Refine Near
-    and the skin on the real curves (quad rows where they are smooth, and for the section's own skin only when it
-    asks for them); Transfinite Edges; Recombine. entry: with the section's skin and Recombine; four: the profile has
-    four straight sides. Meshes it and returns the Section of every face the fragment leaves, without edges."""
+    and the skin on the real curves (quad rows only when the skin asks for them, its "quads", and the real outline is
+    smooth); Transfinite Edges; Recombine. entry: with the section's skin and Recombine. Meshes it and returns the
+    Section of every face the fragment leaves, without edges."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
     faces, real, picks, found = fragmented
     tf_job = {"transfinite": {"edges": block["transfinite"]["edges"], "bodies": []}}
@@ -459,9 +447,9 @@ def _free(entry, block, fragmented, options, four):
     apply_size_fields(by_size)
     skins, quads, asked = [], False, False
     if skin and real:
-        # a Skin Layer on the section face says itself whether it wants quad rows ("quads", its layers checkbox, as
-        # in 2D); the skin of the whole body has no such key and gets them where it can, as before
-        asked = skin.get("quads", True)
+        # quad rows only when asked for ("quads": the Skin Layer's Prism layers checkbox, of the section face's Skin
+        # Layer or of a closed ring's whole-body one, as in 2D); no key: not asked
+        asked = skin.get("quads", False)
         quads = asked and _smooth(real, skin["layer"] * skin["depth"])
         skins = [{"name": name, "mat_ids": [m], **skin, "quads": quads}]
         refine += skin_refinements(skins, {m: size}, {(0, m): {1: real}})
@@ -469,8 +457,7 @@ def _free(entry, block, fragmented, options, four):
     if quads:
         apply_quad_layers(skins, {m: faces}, (), {(0, m): {1: real}})
     elif skins and asked and not entry["recombine"]:
-        shape = "has sharp corners" if four else "has sharp corners and is not four-sided"
-        _note(f"Swept Body {name}: the cross-section of MAT_ID {m} {shape}; graded triangles, so prisms")
+        _note(f"Swept Body {name}: the cross-section of MAT_ID {m} has sharp corners; graded triangles, so prisms")
     mapped = [
         ("edge", item, os.path.basename(path), here)
         for (kind, item, path, _), here in zip(picks, found)
@@ -489,13 +476,13 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
     (main) model stays current. real_curves: the indexes (in getBoundary order of the profile face, split at points)
     of the profile curves whose side faces are real surface; the others are cuts and get no skin. options: the user's
     mesh settings (job["options"]), of which the 2D ones (SECTION_OPTIONS) hold while the section is meshed. points:
-    where the profile's curves are split (from _profile), so the section has a node there. A solid with a "section"
-    block (the section items) is meshed with them as a 2D face is: structured (_section_grid) when a Transfinite Body
-    picks the section, else free (_free), also on four straight sides; a solid without one exactly as before the
-    blocks (its automatic section)."""
+    where the profile's curves are split (from _profile), so the section has a node there. The solid's "section" block
+    (the items on its section face) is meshed as a 2D face is: structured (_section_grid) only when a Transfinite Body
+    picks the section, else free (_free); nothing is chosen from the section's shape. A solid without a block is
+    meshed as with an empty one (NO_ITEMS): free triangles at the section size."""
     main = gmsh.model.getCurrent()
-    name, m = entry["name"], entry["mat_id"]
-    block = entry["solids"][solid_index].get("section")
+    name = entry["name"]
+    block = entry["solids"][solid_index].get("section") or NO_ITEMS
     gmsh.model.add(f"swept section {name} {solid_index}")
     try:
         path = os.path.join(folder, entry["solids"][solid_index]["profile"])
@@ -506,37 +493,16 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
         face = _split(faces[0][1], points)
         curves = [abs(t) for _, t in gmsh.model.getBoundary([(2, face)], oriented=False)]
         real = [curves[k] for k in real_curves]
-        size = float(entry["section_size"])
         # apply_size_fields sets options, which hold for every model: the main model gets its own back
         user = {o: v for o, v in (options or {}).items() if o in SECTION_OPTIONS}
         with _options({**{o: gmsh.option.getNumber(o) for o in SIZE_OPTIONS}, **user}):
-            four = len(curves) == 4 and all(_straight(c, face) for c in curves)
-            if block is not None:  # the section's own skin and Recombine, else the body's
-                skin, recombine = block.get("skin") or entry["skin"], block["recombine"] or entry["recombine"]
-                entry = {**entry, "skin": skin, "recombine": recombine}
-                fragmented = _fragment(entry, block, face, real, folder)
-                if block["transfinite"]["structured"]:  # only a Transfinite Body makes a section with items a grid
-                    return _section_grid(entry, block, fragmented)
-                return _free(entry, block, fragmented, options, four)
-            apply_size_fields({size: {2: [face]}})
-            if four:  # a busbar or plate: a grid, with or without a skin
-                label = f"Swept Body {name}: structured section"
-                _structured(face, set(real) if entry["skin"] else set(), entry, label, listed=curves)
-            elif entry["skin"] and real:
-                skin = entry["skin"]
-                if _smooth(real, skin["layer"] * skin["depth"]):
-                    _graded(face, real, entry, True)
-                else:
-                    _graded(face, real, entry, False)
-                    if not entry["recombine"]:
-                        _note(
-                            f"Swept Body {name}: the cross-section of MAT_ID {m} has sharp corners and is not"
-                            " four-sided; graded triangles, so prisms"
-                        )
-            if entry["recombine"]:  # every branch: Recombine on a swept body gives hexahedra only
-                gmsh.model.mesh.setRecombine(2, face)
-            mesh_with_fallback(2)
-        return _read([face], curves)
+            # the section's own skin and Recombine, else the body's
+            skin, recombine = block.get("skin") or entry["skin"], block["recombine"] or entry["recombine"]
+            entry = {**entry, "skin": skin, "recombine": recombine}
+            fragmented = _fragment(entry, block, face, real, folder)
+            if block["transfinite"]["structured"]:  # only a Transfinite Body makes the section a grid
+                return _section_grid(entry, block, fragmented)
+            return _free(entry, block, fragmented, options)
     finally:
         gmsh.model.remove()
         gmsh.model.setCurrent(main)
@@ -1145,7 +1111,7 @@ def apply_swept(job, folder, body_vols):
                 ]
             )
             is_real = sides.any(axis=0)
-            if entry["skin"] and (sides != is_real).any():
+            if ((solid.get("section") or NO_ITEMS).get("skin") or entry["skin"]) and (sides != is_real).any():
                 _note(
                     f"Swept Body {entry['name']}: a side of MAT_ID {entry['mat_id']} is a cut in one piece and real in"
                     " another; it gets the skin everywhere"

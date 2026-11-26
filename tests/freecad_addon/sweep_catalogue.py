@@ -350,8 +350,9 @@ def pieces_text(sweep):
 MeshResult = namedtuple("MeshResult", "returncode output seconds types min_sj volume off free")
 
 
-def _write_job(shape, folder, skin):
-    """The job of one swept body in an air box, as jobwriter writes it; returns the job's path and the air box."""
+def _write_job(shape, folder, skin, section=None):
+    """The job of one swept body in an air box, as jobwriter writes it; returns the job's path and the air box.
+    section: the "section" block of each solid (the items on its section face), or none."""
     result = sweeps.recognise_body(shape)
     assert not isinstance(result, str), result
     geometry = os.path.join(folder, "geometry")
@@ -367,6 +368,8 @@ def _write_job(shape, folder, skin):
             for p in sweep.pieces
         ]
         solids.append({"profile": f"geometry/sweep_1_{k}.brep", "closed": sweep.closed, "pieces": pieces})
+        if section:
+            solids[-1]["section"] = section
     bb = shape.BoundBox
     pad = bb.DiagonalLength / 2
     air_box = (
@@ -431,10 +434,10 @@ def _read_mesh(path, shape, air_box):
         gmsh.finalize()
 
 
-def mesh_case(shape, folder, skin=None, timeout=180):
-    """Mesh shape (one swept body) in an air box with the mesher process, in folder; a MeshResult.
-    A timeout gives returncode None and None for the mesh fields."""
-    path, air_box = _write_job(shape, folder, skin)
+def mesh_case(shape, folder, skin=None, timeout=180, section=None):
+    """Mesh shape (one swept body) in an air box with the mesher process, in folder; a MeshResult (section: as in
+    _write_job). A timeout gives returncode None and None for the mesh fields."""
+    path, air_box = _write_job(shape, folder, skin, section)
     start = time.time()
     try:
         run = subprocess.run(

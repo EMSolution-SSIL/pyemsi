@@ -9,7 +9,7 @@ import pytest
 from emsolution import sweeps
 
 from .sweep_catalogue import CASES, REFUSALS, Case, build, case_id, mesh_case, pieces_text
-from .test_mesher import MESHER
+from .test_mesher import GRID, MESHER
 
 sys.path.insert(0, os.path.dirname(MESHER))  # meshsweep imports its neighbours by bare name, as in the mesher process
 import meshsweep  # noqa: E402 - needs the path above
@@ -73,6 +73,7 @@ def test_bend_meshes_without_failed_lookups(tmp_path):
 
 def test_bend_with_a_skin_is_hexahedra(tmp_path):  # Review Focus 3
     skin = {"depth": 0.4, "per_depth": 2.0, "layer": 3.0}
-    r = mesh_case(build(Case("bend", "rect", 1.0, "straight+turn+straight", False)), str(tmp_path), skin=skin)
+    bend = build(Case("bend", "rect", 1.0, "straight+turn+straight", False))
+    r = mesh_case(bend, str(tmp_path), skin=skin, section=GRID)  # a Transfinite Body and a Recombine on the section
     assert r.returncode == 0, r.output[-2000:]
     assert r.types == {"Hexahedron 8"} and r.min_sj > 0 and r.free == 0

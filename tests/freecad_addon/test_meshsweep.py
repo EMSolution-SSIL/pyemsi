@@ -77,18 +77,6 @@ def write_disc(path, r):
         gmsh.finalize()
 
 
-def steps(section, key):
-    """The lengths of the section's edges along the profile curve key, in its node order."""
-    return np.linalg.norm(np.diff(section.xyz[section.edges[key]], axis=0), axis=1)
-
-
-def side(section, axis, value):
-    """The key of the straight profile curve whose nodes all have coordinate axis == value."""
-    keys = [k for k, nodes in section.edges.items() if np.allclose(section.xyz[nodes, axis], value)]
-    assert len(keys) == 1
-    return keys[0]
-
-
 def test_graded_positions_uniform():
     assert np.allclose(meshsweep.graded_positions(40, 4), np.arange(0, 41, 4))
 
@@ -129,23 +117,6 @@ def test_graded_positions_meeting_layers_leave_no_sliver():
         assert (d[1:] >= 0.5 * d[:-1]).all() and (d[:-1] >= 0.5 * d[1:]).all()
 
 
-def test_section_of_a_bar_is_a_graded_grid(tmp_path):
-    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
-    s = section("bar.brep", [0, 1, 2, 3], tmp_path)
-    assert len(s.tri) == 0 and len(s.quad) > 0
-    assert np.allclose(s.xyz[:, 2], 3)  # global coordinates
-    assert len(s.edges[side(s, 1, -2)]) == len(s.edges[side(s, 1, 2)])
-    assert len(s.edges[side(s, 0, -5)]) == len(s.edges[side(s, 0, 5)])
-    for key in (side(s, 1, -2), side(s, 1, 2)):  # the long sides, 10: graded 0.5, 0.6, ... from both ends
-        d = steps(s, key)
-        assert d[0] == pytest.approx(0.5) and d[-1] == pytest.approx(0.5)
-        assert d.max() <= 2 + 1e-9
-    for key in (side(s, 0, -5), side(s, 0, 5)):  # the short sides, 4: the two layers meet and fill it
-        d = steps(s, key)
-        assert d[0] == pytest.approx(d[-1]) and d.min() == pytest.approx(0.5, rel=0.25)
-        assert d.sum() == pytest.approx(4)
-
-
 def write_spline_rect(path, x, y, z, dx, dy):
     """The rectangle of write_rect with each side a straight B-spline whose parameter is not its length (the middle
     control point a tenth along), as a pipe's start face stores its straight edges."""
@@ -166,64 +137,69 @@ def write_spline_rect(path, x, y, z, dx, dy):
         gmsh.finalize()
 
 
+def grid_entry(profile, skin=SKIN, **options):
+    """The entry of a structured, recombined section: a Transfinite Body and a Recombine on the section face."""
+    return with_section(entry(profile, skin=skin, **options), transfinite={"structured": True}, recombine=True)
+
+
 def test_section_with_straight_spline_sides_is_a_graded_grid(tmp_path):
     write_rect(str(tmp_path / "lines.brep"), -5, -2, 3, 10, 4)
     write_spline_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
-    s = section("bar.brep", [0, 1, 2, 3], tmp_path)
-    grid = section("lines.brep", [0, 1, 2, 3], tmp_path)
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=grid_entry("bar.brep"))
+    grid = section("lines.brep", [0, 1, 2, 3], tmp_path, e=grid_entry("lines.brep"))
     assert len(s.tri) == 0 and len(s.quad) == len(grid.quad)
     assert np.allclose(sorted(map(tuple, s.xyz.round(9))), sorted(map(tuple, grid.xyz.round(9))))
-    for key in (side(s, 1, -2), side(s, 1, 2)):
-        d = steps(s, key)
+    for y in (-2, 2):  # the long sides, graded 0.5, 0.6, ... from both ends
+        d = np.diff(np.sort(s.xyz[on(s, 1, y), 0]))
         assert d[0] == pytest.approx(0.5) and d[-1] == pytest.approx(0.5)
 
 
 def test_section_of_a_wire_has_quad_layers(tmp_path):
+    """Quad rows when the skin asks for them: along the round outline, triangles inside. The rows of a wire of radius 3
+    are those measured on f09d194 (before the section blocks), when every skinned wire had them."""
     write_disc(tmp_path / "wire.brep", 5)
-    s = section("wire.brep", [0], tmp_path)
+    s = section("wire.brep", [0], tmp_path, skin={**SKIN, "quads": True})
     r = np.hypot(s.xyz[:, 0], s.xyz[:, 1])
     assert len(s.quad) > 0 and len(s.tri) > 0
     assert r[s.quad].mean(axis=1).min() >= 5 - 3.5
     assert r[s.tri].mean(axis=1).max() < 5 - 1
-    (rim,) = s.edges.values()
-    assert rim[0] == rim[-1]  # a closed curve: the first node again at the end
-    assert np.allclose(r[rim], 5)
+    write_disc(tmp_path / "pinned.brep", 3)
+    s = section("pinned.brep", [0], tmp_path, skin={**SKIN, "quads": True})
+    assert (len(s.xyz), len(s.quad), len(s.tri)) == (191, 152, 38)
+    assert np.allclose(s.xyz.sum(axis=0), [0.0, -0.005108438119282, 0.0], rtol=0, atol=1e-6)
 
 
 def test_section_skips_cut_sides(tmp_path):
-    write_rect(str(tmp_path / "bar.brep"), -5, -2, 0, 10, 4)
+    """A cut side (y = -2) gets no skin: the structured section is graded toward y = 2 only; every node measured on
+    041db35."""
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     cut = next(k for k, box in enumerate(curve_boxes(tmp_path / "bar.brep")) if np.isclose(box[4], -2))  # y = -2
-    s = section("bar.brep", [k for k in range(4) if k != cut], tmp_path)
+    s = section("bar.brep", [k for k in range(4) if k != cut], tmp_path, e=grid_entry("bar.brep"))
     assert len(s.tri) == 0
-    d = steps(s, side(s, 0, -5))  # a short side, graded toward y = 2 only
-    if s.xyz[s.edges[side(s, 0, -5)][0], 1] > 0:
-        d = d[::-1]  # from y = -2 to y = 2
+    d = np.diff(np.sort(s.xyz[on(s, 0, -5), 1]))  # a short side, from y = -2 to y = 2: graded toward y = 2 only
     assert d[-1] == pytest.approx(0.5, rel=0.25)
     assert d[0] > d[-1]  # not graded toward the cut
     assert (d[1:] >= 0.5 * d[:-1]).all() and (d[:-1] >= 0.5 * d[1:]).all()  # no sliver beside the cut
-    assert len(s.edges[side(s, 1, -2)]) == len(s.edges[side(s, 1, 2)])
+    assert len(on(s, 1, -2)) == len(on(s, 1, 2))
+    xs = [-5, -4.5, -3.9, -3.18, -2.316, -1.2792, 0, 1.2792, 2.316, 3.18, 3.9, 4.5, 5]
+    ys = [-2, -0.885401, 0.043432, 0.817459, 1.462481, 2]
+    assert (len(s.quad), len(s.tri)) == (60, 0)
+    assert_nodes(s, xs, ys, 3)
 
 
-def test_section_of_an_l_has_triangles(tmp_path, capsys):
-    write_polygons(str(tmp_path / "l.brep"), [[(0, 0), (10, 0), (10, 3), (3, 3), (3, 10), (0, 10)]])
-    s = section("l.brep", list(range(6)), tmp_path)
-    assert len(s.tri) > 0 and len(s.quad) == 0
-    assert len(s.edges) == 6
-    assert (
-        "NOTE: Swept Body Bar: the cross-section of MAT_ID 7 has sharp corners and is not four-sided; graded"
-        " triangles, so prisms" in capsys.readouterr().err
-    )
-
-
-def test_section_recombine_with_skin(tmp_path):
+@pytest.mark.parametrize("quads", [False, True])
+def test_section_recombine_with_skin(tmp_path, quads):
+    """A Recombine wins over the skin: quads only, whether it asks for quad rows or not."""
     write_disc(tmp_path / "wire.brep", 5)
-    s = section("wire.brep", [0], tmp_path, recombine=True)
+    s = section("wire.brep", [0], tmp_path, skin={**SKIN, "quads": quads}, recombine=True)
     assert len(s.tri) == 0 and len(s.quad) > 0
 
 
 def test_section_recombine_with_sharp_corners(tmp_path, capsys):
+    """Quad rows asked for on sharp corners: a Recombine makes quads anyway, so no note."""
+    meshcommon._noted.clear()
     write_polygons(str(tmp_path / "l.brep"), [[(0, 0), (10, 0), (10, 3), (3, 3), (3, 10), (0, 10)]])
-    s = section("l.brep", list(range(6)), tmp_path, recombine=True)
+    s = section("l.brep", list(range(6)), tmp_path, skin={**SKIN, "quads": True}, recombine=True)
     assert len(s.tri) == 0 and len(s.quad) > 0
     assert "so prisms" not in capsys.readouterr().err
 
@@ -232,17 +208,11 @@ def test_section_without_skin_is_sized(tmp_path):
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 0, 10, 4)
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, skin=None, recombine=True)
     assert len(s.quad) > 0
-    for key in s.edges:
-        assert steps(s, key).max() <= 2 * 1.01
-
-
-def test_section_of_a_bar_without_skin_is_a_grid(tmp_path):
-    write_rect(str(tmp_path / "bar.brep"), -5, -2, 0, 10, 4)
-    s = section("bar.brep", [0, 1, 2, 3], tmp_path, skin=None, recombine=False)
-    assert (len(s.quad), len(s.tri)) == (10, 0)  # 5 x 2 quads at size 2, without Recombine
-    assert sorted(len(nodes) for nodes in s.edges.values()) == [3, 3, 6, 6]
-    for key in s.edges:
-        assert np.allclose(steps(s, key), 2.0)
+    pairs = element_edges(s)
+    a, b = s.xyz[pairs[:, 0]], s.xyz[pairs[:, 1]]
+    x, y = (np.isclose(a[:, k], b[:, k]) & np.isclose(np.abs(a[:, k]), (5, 2)[k]) for k in (0, 1))
+    assert (x | y).sum() >= 14  # the element edges along the outline: 28 long, at size 2
+    assert np.linalg.norm(a - b, axis=1)[x | y].max() <= 2 * 1.01
 
 
 def grid(nx, ny):
@@ -800,25 +770,9 @@ def test_real_faces_of_a_free_face_split_in_the_cell_model(tmp_path):
         gmsh.finalize()
 
 
-def test_no_block_is_pinned(tmp_path):
-    # measured on the code before section blocks (f09d194): a swept solid without one is meshed as before
-    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
-    write_disc(tmp_path / "wire.brep", 3)
-    pinned = {
-        "bar.brep": ([0, 1, 2, 3], 91, 72, 0, [0.0, 0.0, 273.0]),
-        "wire.brep": ([0], 191, 152, 38, [0.0, -0.005108438119282, 0.0]),
-    }
-    for profile, (real, nodes, quads, tris, total) in pinned.items():
-        s = section(profile, real, tmp_path)
-        assert (len(s.xyz), len(s.quad), len(s.tri)) == (nodes, quads, tris)
-        assert np.allclose(s.xyz.sum(axis=0), total, rtol=0, atol=1e-6)
-    # a cut side (y = -2): graded toward y = 2 only, so not symmetric; every node measured on 041db35
-    cut = next(k for k, box in enumerate(curve_boxes(tmp_path / "bar.brep")) if np.isclose(box[4], -2))
-    s = section("bar.brep", [k for k in range(4) if k != cut], tmp_path)
-    xs = [-5, -4.5, -3.9, -3.18, -2.316, -1.2792, 0, 1.2792, 2.316, 3.18, 3.9, 4.5, 5]
-    ys = [-2, -0.885401, 0.043432, 0.817459, 1.462481, 2]
-    assert (len(s.quad), len(s.tri)) == (60, 0)
-    assert_nodes(s, xs, ys, 3)
+# the structured bar section (write_rect -5, -2, 10 x 4 at section size 2) with SKIN: graded toward its four sides
+SKIN_XS = [-5, -4.5, -3.9, -3.18, -2.316, -1.2792, 0, 1.2792, 2.316, 3.18, 3.9, 4.5, 5]
+SKIN_YS = [-2, -1.450549, -0.791209, 0, 0.791209, 1.450549, 2]
 
 
 def assert_nodes(s, xs, ys, z):
@@ -842,18 +796,21 @@ def write_listed_rect(path, x, y, z, dx, dy):
         f.write("\n".join(lines))
 
 
-def test_no_block_grid_of_a_profile_listed_out_of_order(tmp_path):
-    # SW-11 (a bent busbar Pad): before the section blocks each curve took its mean length with the curve two after it
-    # in getBoundary order; every node measured on 041db35
+def test_grid_of_a_profile_listed_out_of_order(tmp_path):
+    # SW-11 (a bent busbar Pad): its profile lists its curves short, short, long, long; the structured section pairs
+    # the true opposite sides, so it is the grid of the same rectangle listed in loop order, node for node
     write_listed_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_rect(str(tmp_path / "ordered.brep"), -5, -2, 3, 10, 4)
     boxes = curve_boxes(tmp_path / "bar.brep")
     assert [round(max(b[3] - b[0], b[4] - b[1])) for b in boxes] == [10, 10, 4, 4]
     skin = {"depth": 2.089806784938892, "per_depth": 2.0, "layer": 3.0}
-    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=entry("bar.brep", skin=skin, section_size=4.0))
-    xs = [-5, -3.626374, -1.978022, 0, 1.978022, 3.626374, 5]
-    ys = [-2, -1.450549, -0.791209, 0, 0.791209, 1.450549, 2]
-    assert (len(s.quad), len(s.tri)) == (36, 0)
-    assert_nodes(s, xs, ys, 3)
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=grid_entry("bar.brep", skin=skin, section_size=4.0))
+    ordered = section("ordered.brep", [0, 1, 2, 3], tmp_path, e=grid_entry("ordered.brep", skin=skin, section_size=4.0))
+    xs = [-5, -4.068554, -2.95082, -1.609538, 0, 1.609538, 2.95082, 4.068554, 5]
+    ys = [-2, -1.090909, 0, 1.090909, 2]
+    for grid in (s, ordered):
+        assert (len(grid.quad), len(grid.tri)) == (32, 0)
+        assert_nodes(grid, xs, ys, 3)
 
 
 def with_section(e, **block):
@@ -896,12 +853,11 @@ def test_block_with_only_a_skin_is_free(tmp_path):
     assert len(s.tri) > 0 and len(s.quad) == 0
     plain = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None)))
     assert len(plain.quad) == 0 and len(s.tri) > 3 * len(plain.tri) > 0  # graded toward the surface
-    # a Transfinite Body and a Recombine on the section give the grid, as without a block
+    # a Transfinite Body and a Recombine on the section give the graded grid
     e = with_section(entry("bar.brep", skin=None), skin=SKIN, transfinite={"structured": True}, recombine=True)
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
-    grid = section("bar.brep", [0, 1, 2, 3], tmp_path)
-    assert s.xyz.shape == grid.xyz.shape and np.allclose(s.xyz, grid.xyz, rtol=0, atol=1e-9)
-    assert np.array_equal(s.quad, grid.quad) and len(s.tri) == 0
+    assert (len(s.quad), len(s.tri)) == (72, 0)
+    assert_nodes(s, SKIN_XS, SKIN_YS, 3)
 
 
 def test_block_skin_wins_in_the_section(tmp_path):
@@ -975,7 +931,7 @@ def test_wire_with_a_section_skin(tmp_path, capsys):
     write_disc(tmp_path / "wire.brep", 3)
     rows = with_section(entry("wire.brep", skin=None), skin={**SKIN, "quads": True})
     s = section("wire.brep", [0], tmp_path, e=rows)
-    plain = section("wire.brep", [0], tmp_path)  # the automatic section of a skinned wire: quad rows
+    plain = section("wire.brep", [0], tmp_path, skin={**SKIN, "quads": True})  # a ring's whole-body skin: the same
     assert (len(s.quad), len(s.tri)) == (len(plain.quad), len(plain.tri)) and len(s.quad) > 0
     graded = with_section(entry("wire.brep", skin=None), skin={**SKIN, "quads": False})
     s = section("wire.brep", [0], tmp_path, e=graded)
@@ -984,14 +940,45 @@ def test_wire_with_a_section_skin(tmp_path, capsys):
     assert "so prisms" not in capsys.readouterr().err  # nothing was asked for that the shape refused
 
 
-def test_entry_skin_quads_key_decides_the_rows(tmp_path):
-    """A closed ring's whole-body skin (the entry's skin, no section block) follows its layers checkbox."""
+def test_section_without_items_is_free_triangles(tmp_path):
+    """Nothing chooses a grid or quad rows from the shape: without a block a bar and a wire are triangles at the
+    section size, exactly as with an empty block."""
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     write_disc(tmp_path / "wire.brep", 3)
+    for profile, real in (("bar.brep", [0, 1, 2, 3]), ("wire.brep", [0])):
+        s = section(profile, real, tmp_path, skin=None)
+        assert len(s.quad) == 0 and len(s.tri) > 0
+        same = section(profile, real, tmp_path, e=with_section(entry(profile, skin=None)))
+        assert np.array_equal(s.tri, same.tri) and np.allclose(s.xyz, same.xyz, rtol=0, atol=1e-9)
+
+
+def test_whole_body_recombine_without_items(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, skin=None, recombine=True)
+    assert len(s.quad) > 0
+
+
+def test_entry_skin_follows_its_checkbox(tmp_path, capsys):
+    """The whole-body skin of a closed ring (entry["skin"]): quad rows only with "quads", as a section Skin Layer."""
+    write_disc(tmp_path / "wire.brep", 3)
+    plain = section("wire.brep", [0], tmp_path, skin=None)
     rows = section("wire.brep", [0], tmp_path, skin={**SKIN, "quads": True})
-    assert len(rows.quad) > 0 and len(rows.tri) > 0  # rows along the outline, triangles inside
-    graded = section("wire.brep", [0], tmp_path, skin={**SKIN, "quads": False})
-    bare = section("wire.brep", [0], tmp_path, skin=None)
-    assert len(graded.quad) == 0 and len(graded.tri) > len(bare.tri) > 0
+    assert len(rows.quad) > 0 and len(rows.tri) > 0
+    for skin in (SKIN, {**SKIN, "quads": False}):
+        s = section("wire.brep", [0], tmp_path, skin=skin)
+        assert len(s.quad) == 0 and len(s.tri) > len(plain.tri)
+    assert "so prisms" not in capsys.readouterr().err
+
+
+def test_entry_skin_on_sharp_corners(tmp_path, capsys):
+    """A bar is no grid because it has four sides: graded triangles, and the note only when rows were asked for."""
+    meshcommon._noted.clear()
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, skin=SKIN)
+    assert len(s.quad) == 0 and "so prisms" not in capsys.readouterr().err
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, skin={**SKIN, "quads": True})
+    note = "NOTE: Swept Body Bar: the cross-section of MAT_ID 7 has sharp corners; graded triangles, so prisms"
+    assert len(s.quad) == 0 and note in capsys.readouterr().err
 
 
 def test_section_skin_rows_asked_for_on_sharp_corners(tmp_path, capsys):
@@ -1011,7 +998,8 @@ def test_a_pick_that_splits_a_real_curve(tmp_path):
     long = [k for k, box in enumerate(curve_boxes(tmp_path / "bar.brep")) if np.isclose(box[1], box[4])]  # y = -2, 2
     write_line(str(tmp_path / "half.brep"), (-5, -2, 3), (0, -2, 3))
     sizes = [{"name": "Half", "size": 2.0, "files": ["half.brep"]}]
-    s = section("bar.brep", long, tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes, skin=SKIN))
+    asked = {**SKIN, "quads": True}  # quad rows asked for
+    s = section("bar.brep", long, tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes, skin=asked))
     for y in (-2, 2):  # the real sides: 0.5 from the side along its whole length, on both halves of y = -2
         rows = beside(s, 1, y)
         assert {float(np.sign(c[0])) for _, c in rows} == {-1.0, 1.0}
@@ -1114,8 +1102,8 @@ def test_a_four_sided_section_with_items_is_free(tmp_path):
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), recombine=True))
     assert len(s.tri) == 0 and len(s.quad) > 0
     grid = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep"), recombine=True))
-    automatic = section("bar.brep", [0, 1, 2, 3], tmp_path)
-    assert len(grid.tri) == 0 and len(grid.xyz) != len(automatic.xyz)  # the 2D skin under Recombine, not the grid
+    structured = len(SKIN_XS) * len(SKIN_YS)  # the nodes of the structured section with this skin
+    assert len(grid.tri) == 0 and len(grid.xyz) != structured  # the 2D skin under Recombine, not the grid
 
 
 def test_a_free_skinned_bar_has_sharp_corners(tmp_path, capsys):
@@ -1124,10 +1112,11 @@ def test_a_free_skinned_bar_has_sharp_corners(tmp_path, capsys):
     write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
     sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
     note = "NOTE: Swept Body Bar: the cross-section of MAT_ID 7 has sharp corners; graded triangles, so prisms"
-    section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep"), sizes=sizes))
+    rows = entry("bar.brep", skin={**SKIN, "quads": True})  # quad rows asked for
+    section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(rows, sizes=sizes))
     assert note in capsys.readouterr().err
     meshcommon._noted.clear()
-    section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep"), sizes=sizes, recombine=True))
+    section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(rows, sizes=sizes, recombine=True))
     assert "so prisms" not in capsys.readouterr().err
 
 
@@ -1135,25 +1124,25 @@ def test_structured_bar_is_todays_grid(tmp_path):
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     e = with_section(entry("bar.brep", skin=SKIN), transfinite={"structured": True}, recombine=True)
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
-    grid = section("bar.brep", [0, 1, 2, 3], tmp_path)
-    assert s.xyz.shape == grid.xyz.shape and np.allclose(s.xyz, grid.xyz, rtol=0, atol=1e-9)
-    assert np.array_equal(s.quad, grid.quad) and len(s.tri) == 0
+    assert (len(s.quad), len(s.tri)) == (72, 0)
+    assert_nodes(s, SKIN_XS, SKIN_YS, 3)
 
 
 def test_structured_section_follows_recombine(tmp_path):
     """A Transfinite Body alone on the section gives structured triangles, as on a 2D face; quads with a Recombine on
     the section or on the whole body."""
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
-    grid = section("bar.brep", [0, 1, 2, 3], tmp_path, skin=None)
+    xs, ys = [-5, -3, -1, 1, 3, 5], [-2, 0, 2]  # 5 x 2 cells at the section size 2
     tf = {"structured": True}
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), transfinite=tf))
-    assert len(s.quad) == 0 and len(s.tri) == 2 * len(grid.quad) > 0
-    assert s.xyz.shape == grid.xyz.shape  # the nodes of the grid
+    assert (len(s.quad), len(s.tri)) == (0, 2 * 10)
+    assert_nodes(s, xs, ys, 3)  # the nodes of the grid
     on_section = with_section(entry("bar.brep", skin=None), transfinite=tf, recombine=True)
     on_body = with_section(entry("bar.brep", skin=None, recombine=True), transfinite=tf)
     for e in (on_section, on_body):
         s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
-        assert len(s.tri) == 0 and np.array_equal(s.quad, grid.quad)
+        assert (len(s.quad), len(s.tri)) == (10, 0)
+        assert_nodes(s, xs, ys, 3)
 
 
 def nine_on_the_bottom(tmp_path, skin=None, **row):

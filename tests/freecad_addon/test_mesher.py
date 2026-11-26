@@ -248,9 +248,31 @@ def write_cylinder_and_end(path, end_path, r, z0, length):
         gmsh.finalize()
 
 
-def swept(profile, mat_id=1, name="Bar", path_size=4.0, section_size=2.0, recombine=True, skin=None, advance=40.0):
-    """An entry of job["swept"]: one straight solid along +Z from its profile."""
+# the "section" block of a solid whose section face has a Transfinite Body and a Recombine: a grid of quads
+GRID = {
+    "sizes": [],
+    "refine": [],
+    "transfinite": {"structured": True, "corner_files": [], "edges": []},
+    "recombine": True,
+}
+
+
+def swept(
+    profile,
+    mat_id=1,
+    name="Bar",
+    path_size=4.0,
+    section_size=2.0,
+    recombine=True,
+    skin=None,
+    advance=40.0,
+    section=None,
+):
+    """An entry of job["swept"]: one straight solid along +Z from its profile; section: its solid's "section" block."""
     piece = {"origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 0.0, "advance": advance}
+    solid = {"profile": "geometry/" + profile, "pieces": [piece]}
+    if section:
+        solid["section"] = section
     return {
         "name": name,
         "mat_id": mat_id,
@@ -258,7 +280,7 @@ def swept(profile, mat_id=1, name="Bar", path_size=4.0, section_size=2.0, recomb
         "section_size": section_size,
         "recombine": recombine,
         "skin": skin,
-        "solids": [{"profile": "geometry/" + profile, "pieces": [piece]}],
+        "solids": [solid],
     }
 
 
@@ -338,11 +360,13 @@ def write_torus(path, profile_path, big, small, start=(1, 0, 0)):
         gmsh.finalize()
 
 
-def swept_turn(profile, angle, name="Ring", path_size=4.0, section_size=2.0, recombine=False, skin=None):
+def swept_turn(profile, angle, name="Ring", path_size=4.0, section_size=2.0, recombine=False, skin=None, section=None):
     """An entry of job["swept"]: one solid turning about Z from its profile by angle (degrees; 360: a closed ring)."""
     piece = {"origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": float(angle), "advance": 0.0}
     entry = swept(profile, name=name, path_size=path_size, section_size=section_size, recombine=recombine, skin=skin)
     entry["solids"] = [{"profile": "geometry/" + profile, "closed": angle == 360, "pieces": [piece]}]
+    if section:
+        entry["solids"][0]["section"] = section
     return entry
 
 
@@ -419,10 +443,12 @@ def write_bent_busbar(path, profile_path, x0, x1, z0, z1, leg):
         gmsh.finalize()
 
 
-def swept_chain(profile, pieces, name="Bend", path_size=4.0, section_size=2.0, skin=None, closed=False):
+def swept_chain(profile, pieces, name="Bend", path_size=4.0, section_size=2.0, skin=None, closed=False, section=None):
     """An entry of job["swept"]: one solid along pieces (closed: back round to its profile)."""
     entry = swept(profile, name=name, path_size=path_size, section_size=section_size, recombine=False, skin=skin)
     entry["solids"] = [{"profile": "geometry/" + profile, "closed": closed, "pieces": pieces}]
+    if section:
+        entry["solids"][0]["section"] = section
     return entry
 
 
@@ -1360,10 +1386,10 @@ class MesherTest(unittest.TestCase):
         return [b - a for a, b in zip(values, values[1:])]
 
     def test_swept_bar_meshes(self):
-        r = self.swept_bar(swept("sweep_1_1.brep", recombine=False), recombine=())  # four sides: a grid, hexahedra
+        r = self.swept_bar(swept("sweep_1_1.brep", recombine=False), recombine=())  # no section items: triangles
         self.open_msh()
         self.assertIn("Swept           Bar", r.stdout)
-        self.assertEqual(set(self.element_counts(1)), {"Hexahedron 8"})
+        self.assertEqual(set(self.element_counts(1)), {"Prism 6"})
         self.assertEqual(len(self.steps(2)), 10)
         self.assertEqual(inner_free_faces(self.AIR_BOX), [])
 
@@ -1398,7 +1424,8 @@ class MesherTest(unittest.TestCase):
         write_box(self.geo("air.brep"), -3, -3, -15, 6, 6, 30)
         air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 0.6}
         wire = swept("sweep_1_1.brep", name="Wire", path_size=0.6, section_size=0.15, recombine=False, advance=20.0)
-        wire["skin"] = {"depth": 0.2, "per_depth": 2.0, "layer": 2.0}  # 3 skin depths are more than the radius
+        # quad rows asked for; 3 skin depths are more than the radius
+        wire["skin"] = {"depth": 0.2, "per_depth": 2.0, "layer": 2.0, "quads": True}
         extra = {"swept": [wire]}
         r = self.run_job([self.vol(1, "Wire", "vol_1.brep", size=0.15)], air=air, extra=extra)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1536,8 +1563,9 @@ class MesherTest(unittest.TestCase):
         self.assertGreaterEqual(self.air_min_sicn(), 0.5 * plain)
 
     def test_straight_sweep_unchanged_by_stage2(self):
-        # the bar of test_swept_bar_with_skin: its node coordinates as at Stage 1 (7b39a49)
-        self.swept_bar(swept("sweep_1_1.brep", skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0}))
+        # the bar of test_swept_bar_with_skin, its section a grid (a Transfinite Body and a Recombine on it): its node
+        # coordinates as at Stage 1 (7b39a49)
+        self.swept_bar(swept("sweep_1_1.brep", skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0}, section=GRID))
         self.open_msh()
         rows = sorted(tuple(round(float(x), 6) + 0.0 for x in p) for p in self.bar_nodes())
         self.assertEqual(
@@ -1546,7 +1574,8 @@ class MesherTest(unittest.TestCase):
         )
 
     def test_ordinary_swept_unchanged_by_stage4(self):
-        # SW-01's busbar 10 x 4 x 100 (size 4, Skin Layer 1 kHz in copper, path size 4) in its 30 mm Padding Box: its
+        # SW-01's busbar 10 x 4 x 100 (size 4, Skin Layer 1 kHz in copper, path size 4, its section a grid as a
+        # Transfinite Body and a Recombine on the section face make it) in its 30 mm Padding Box: its
         # node coordinates as at b09834a, before Stage 4's mesher
         write_box(self.geo("vol_1.brep"), -5, -2, 0, 10, 4, 100)
         write_rect(self.geo("sweep_1_1.brep"), -5, -2, 0, 10, 4)
@@ -1554,7 +1583,7 @@ class MesherTest(unittest.TestCase):
         write_box(self.geo("air.brep"), *box)
         air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 4.0}
         depth = 1000 * math.sqrt(2 / (2 * math.pi * 1000 * 4e-7 * math.pi * 5.8e7))
-        bar = swept("sweep_1_1.brep", name="Busbar", section_size=4.0, recombine=False, advance=100.0)
+        bar = swept("sweep_1_1.brep", name="Busbar", section_size=4.0, recombine=False, advance=100.0, section=GRID)
         bar["skin"] = {"depth": depth, "per_depth": 2.0, "layer": 3.0}
         r = self.run_job([self.vol(1, "Busbar", "vol_1.brep", size=4.0)], air=air, extra={"swept": [bar]})
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1585,7 +1614,8 @@ class MesherTest(unittest.TestCase):
 
     def test_swept_closed_ring_is_conformal(self):
         write_revolved_rect(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 20, 30, -2, 2, 360)
-        self.swept_turn_job(swept_turn("sweep_1_1.brep", 360, skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0}))
+        skin_ = {"depth": 1.0, "per_depth": 2.0, "layer": 3.0}
+        self.swept_turn_job(swept_turn("sweep_1_1.brep", 360, skin=skin_, section=GRID))
         self.assertEqual(set(self.element_counts(1)), {"Hexahedron 8"})
         self.assertEqual(inner_free_faces(self.TURN_BOX), [])
         angles = self.angles()
@@ -1614,18 +1644,16 @@ class MesherTest(unittest.TestCase):
 
     def test_swept_torus(self):
         write_torus(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 20, 3)
-        self.swept_turn_job(
-            swept_turn("sweep_1_1.brep", 360, section_size=1.0, skin={"depth": 0.5, "per_depth": 2.0, "layer": 3.0})
-        )
+        rows = {"depth": 0.5, "per_depth": 2.0, "layer": 3.0, "quads": True}  # quad rows asked for
+        self.swept_turn_job(swept_turn("sweep_1_1.brep", 360, section_size=1.0, skin=rows))
         self.assertEqual(set(self.element_counts(1)), {"Hexahedron 8", "Prism 6"})
         self.assertEqual(inner_free_faces(self.TURN_BOX), [])
 
     def test_swept_torus_profile_vertex_elsewhere(self):
         # the profile circle starts at (22.4, 0, 1.8), 37 degrees from where the torus's seam circles cross the profile
         write_torus(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 20, 3, start=(0.8, 0, 0.6))
-        self.swept_turn_job(
-            swept_turn("sweep_1_1.brep", 360, section_size=1.0, skin={"depth": 0.5, "per_depth": 2.0, "layer": 3.0})
-        )
+        rows = {"depth": 0.5, "per_depth": 2.0, "layer": 3.0, "quads": True}  # quad rows asked for
+        self.swept_turn_job(swept_turn("sweep_1_1.brep", 360, section_size=1.0, skin=rows))
         self.assertEqual(set(self.element_counts(1)), {"Hexahedron 8", "Prism 6"})
         self.assertEqual(inner_free_faces(self.TURN_BOX), [])
         self.assertIn((23.0, 0.0, 0.0), {tuple(round(float(x), 6) + 0.0 for x in p) for p in self.bar_nodes()})
@@ -1633,7 +1661,7 @@ class MesherTest(unittest.TestCase):
     def test_swept_bend_grades_both_ends(self):
         write_revolved_rect(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 20, 30, -2, 2, 90)
         self.swept_turn_job(swept_turn("sweep_1_1.brep", 90, skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0}))
-        self.assertEqual(set(self.element_counts(1)), {"Hexahedron 8"})
+        self.assertEqual(set(self.element_counts(1)), {"Prism 6"})  # no section items: triangles
         self.assertEqual(inner_free_faces(self.TURN_BOX), [])
         angles = self.angles()
         self.assertAlmostEqual(angles[0], 0, places=6)
@@ -1658,7 +1686,7 @@ class MesherTest(unittest.TestCase):
         air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 0.6}
         piece = piece or {**self.HELIX, "angle": 540.0, "advance": 15.0}
         wire = swept_chain("sweep_1_1.brep", [piece], name="Wire", path_size=0.4, section_size=0.2)
-        wire["skin"] = {"depth": 0.2, "per_depth": 2.0, "layer": 2.0}
+        wire["skin"] = {"depth": 0.2, "per_depth": 2.0, "layer": 2.0, "quads": True}  # quad rows asked for
         r = self.run_job([self.vol(1, "Wire", "vol_1.brep", size=0.15)], surfaces, air=air, extra={"swept": [wire]})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.open_msh()
@@ -1730,7 +1758,7 @@ class MesherTest(unittest.TestCase):
         r = self.run_job([self.vol(1, "Coil", "vol_1.brep", size=1.0)], air=air, extra={"swept": [coil]})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.open_msh()
-        self.assertEqual(set(self.element_counts(1)), {"Hexahedron 8"})
+        self.assertEqual(set(self.element_counts(1)), {"Prism 6"})  # no section items: triangles
         self.assertEqual(inner_free_faces(box), [])
 
     BEND_PIECES = [
@@ -1740,11 +1768,13 @@ class MesherTest(unittest.TestCase):
     ]
 
     def bent_busbar(self, box):
-        """The bent busbar 10 x 4 along line 30 + arc r 20 90 degrees + line 30, with a skin, in the air box at 8."""
+        """The bent busbar 10 x 4 along line 30 + arc r 20 90 degrees + line 30, with a skin, its section a grid, in the
+        air box at 8."""
         write_bent_busbar(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 15, 25, -2, 2, 30)
         write_box(self.geo("air.brep"), *box)
         air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 8.0}
-        bar = swept_chain("sweep_1_1.brep", self.BEND_PIECES, skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0})
+        skin_ = {"depth": 1.0, "per_depth": 2.0, "layer": 3.0}
+        bar = swept_chain("sweep_1_1.brep", self.BEND_PIECES, skin=skin_, section=GRID)
         r = self.run_job([self.vol(1, "Bend", "vol_1.brep", size=2.0)], air=air, extra={"swept": [bar]})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.open_msh()
@@ -1782,7 +1812,7 @@ class MesherTest(unittest.TestCase):
         write_box(self.geo("air.brep"), *box)
         air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 8.0}
         skin = {"depth": 0.5, "per_depth": 2.0, "layer": 2.0}
-        track = swept_chain("sweep_1_1.brep", self.RACETRACK_PIECES, "Track", 4.0, 1.0, skin, closed=True)
+        track = swept_chain("sweep_1_1.brep", self.RACETRACK_PIECES, "Track", 4.0, 1.0, skin, closed=True, section=GRID)
         r = self.run_job([self.vol(1, "Track", "vol_1.brep", size=1.0)], air=air, extra={"swept": [track]})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.open_msh()
@@ -1868,14 +1898,15 @@ class MesherTest(unittest.TestCase):
 
     def sector_cell(self):
         """The 2 x 4 sector r 19..21, z -2..2, 0..45° (MAT_ID 1, size 1) swept about Z, its skin 0.66 deep (10 kHz in
-        copper, 2 per depth, 3 deep); its faces toward the free side: all but the two cuts in the planes 0° and 45°."""
+        copper, 2 per depth, 3 deep), its section a grid (GRID); its faces toward the free side: all but the two cuts in
+        the planes 0° and 45°."""
         write_revolved_rect(self.geo("cell_1.brep"), self.geo("sweep_1_1.brep"), 19, 21, -2, 2, 45)
 
         def free(c):
             return abs(c[1]) > 1e-6 and abs(c[0] - c[1]) > 1e-6
 
         files = write_faces(self.geo("cell_1.brep"), os.path.join(self.dir, "geometry"), "swept_free_1", free)
-        entry = swept_turn("sweep_1_1.brep", 45, name="Sector", path_size=1.0, section_size=1.0)
+        entry = swept_turn("sweep_1_1.brep", 45, name="Sector", path_size=1.0, section_size=1.0, section=GRID)
         entry["skin"] = {"depth": 0.66, "per_depth": 2.0, "layer": 3.0}
         entry["free_faces"] = ["geometry/" + f for f in files]
         return {"volume": self.vol(1, "Sector", "cell_1.brep", size=1.0), "swept": entry}
@@ -1913,14 +1944,15 @@ class MesherTest(unittest.TestCase):
 
     def strand_cell(self):
         """litz1's strand as a cell (MAT_ID 1): r 0.45 along 1.5 turns of a helix r 1.2, pitch 10, path size 0.4,
-        section 0.2, skin 0.2 deep, all its faces toward the free side. Also writes its far end face, end.brep."""
+        section 0.2, skin 0.2 deep with quad rows, all its faces toward the free side. Also writes its far end face,
+        end.brep."""
         write_helix_pipe(
             self.geo("cell_1.brep"), self.geo("sweep_1_1.brep"), 1.2, 10.0, 1.5, ("disc", 0.45), self.geo("end.brep")
         )
         files = write_faces(self.geo("cell_1.brep"), os.path.join(self.dir, "geometry"), "swept_free_1")
         piece = {**self.HELIX, "angle": 540.0, "advance": 15.0}
         entry = swept_chain("sweep_1_1.brep", [piece], name="Strand", path_size=0.4, section_size=0.2)
-        entry["skin"] = {"depth": 0.2, "per_depth": 2.0, "layer": 2.0}
+        entry["skin"] = {"depth": 0.2, "per_depth": 2.0, "layer": 2.0, "quads": True}  # quad rows asked for
         entry["free_faces"] = ["geometry/" + f for f in files]
         return {"volume": self.vol(1, "Strand", "cell_1.brep", size=0.15), "swept": entry}
 
@@ -1988,13 +2020,13 @@ class MesherTest(unittest.TestCase):
         return gmsh.model.mesh.getNodesForPhysicalGroup(3, 5)[1].reshape(-1, 3)
 
     def test_swept_side_seam_is_conformal(self):
-        p = self.side_seam_bar()
+        p = self.side_seam_bar(section=GRID)
         x = sorted({round(float(v), 6) for v in p[:, 0]})
         for a, b in zip(x, x[1:]):  # section size 0.25 across the row: 12 equal steps
             self.assertAlmostEqual(b - a, 0.25, delta=1e-6)
 
     def test_swept_side_seam_with_skin_skins_only_the_free_sides(self):
-        p = self.side_seam_bar({"depth": 0.2, "per_depth": 2.0, "layer": 2.0})
+        p = self.side_seam_bar({"depth": 0.2, "per_depth": 2.0, "layer": 2.0}, section=GRID)
         y = sorted({round(float(v), 6) for v in p[:, 1]})
         self.assertAlmostEqual(y[1] - y[0], 0.1, delta=0.025)  # the free sides y = 0 and y = 1: the skin
         self.assertAlmostEqual(y[-1] - y[-2], 0.1, delta=0.025)
