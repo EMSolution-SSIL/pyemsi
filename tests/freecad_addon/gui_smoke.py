@@ -275,13 +275,14 @@ def main():
     Gui.Selection.clearSelection()
     log.append("skin layer ok")
 
-    # Swept Body: a whole box body, its length along the path from the panel; a start face is a face pick.
+    # Swept Body: a whole box body, its length along the path from the panel; the section face is a face pick.
     Gui.Selection.addSelection(doc.Name, "B")
     Gui.runCommand("EMS_SweptBody")
     assert len(opened) == 1, (warned[-1:], commands.COMMANDS["EMS_SweptBody"].IsActive())
     panel = opened.pop()
     assert panel.new and Gui.Control.activeDialog() and panel.current == [(doc.B, "")], panel.current
     assert panel.path_size.value() == 0 and panel.section_size.value() == 0
+    assert any(w.text() == "Section face" for w in panel.form.findChildren(QtWidgets.QLabel)), "no Section face row"
     panel.path_size.setValue(4)
     sweep_tag = labels.tag_text(panel.obj, panel.unsaved())
     assert sweep_tag == "along 4 mm", sweep_tag
@@ -294,6 +295,13 @@ def main():
     (swept,) = objects.swept_bodies(study)
     assert swept.PathSize.Value == 4 and swept.SectionSize.Value == 0, swept.PathSize.Value
     assert swept.References == [(doc.B, ("",))] and swept.StartFace == [(doc.B, ("Face1",))], swept.StartFace
+    # without its section face the body is refused, with it nothing is
+    swept.StartFace = []
+    doc.recompute()
+    needs = f"Swept Body {swept.Label}: select the section face of B (a flat end face of it)."
+    assert needs in [p.text for p in validation.errors(validation.validate(study))], "no section face error"
+    swept.StartFace = [(doc.B, ("Face1",))]
+    doc.recompute()
     # (an earlier step's Mesh Size on B's end face gets a warning that names the Swept Body)
     swept_errors = [p.text for p in validation.errors(validation.validate(study)) if p.text.startswith("Swept Body")]
     assert not swept_errors, swept_errors

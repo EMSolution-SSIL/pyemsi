@@ -406,7 +406,7 @@ class SweptBody(_Proxy):
             "App::PropertyLinkSubListGlobal",
             "StartFace",
             "EMSolution",
-            "Optional: the flat end face to start from, one per solid",
+            "The section face of each solid: the flat end face the sweep starts from",
         )
         obj.addProperty(
             "App::PropertyLength", "PathSize", "EMSolution", "Element length along the path; 0 = the body's size"

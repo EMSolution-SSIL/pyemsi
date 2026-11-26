@@ -1273,13 +1273,13 @@ class StudyTest(unittest.TestCase):
             if kind in ("Mesh Size", "Refine Near", "Transfinite Edges"):
                 text = (
                     f"{kind} {item.Label}: Bar.{end} is the end of the sweep, so the {kind} does nothing there; its"
-                    f" section is Bar.{start}. Pick that, or set {end} as the Start face of Swept Body {w.Label}."
+                    f" section is Bar.{start}. Pick that, or set {end} as the Section face of Swept Body {w.Label}."
                 )
                 severity = "warning"
             else:
                 text = (
                     f"{kind} {item.Label}: Bar.{end} is the end of the sweep; its section is Bar.{start}. Pick that,"
-                    f" or set {end} as the Start face of Swept Body {w.Label}."
+                    f" or set {end} as the Section face of Swept Body {w.Label}."
                 )
                 severity = "error"
             mine = [p for p in problems if p.text.startswith(f"{kind} {item.Label}:")]
@@ -1292,7 +1292,7 @@ class StudyTest(unittest.TestCase):
             item = self.make_pick("Mesh Size", bar, sub)
             text = (
                 f"Mesh Size {item.Label}: Bar.{sub} is on the end of the sweep, so the Mesh Size does nothing there;"
-                f" its section is Bar.{start}. Pick that, or set {end} as the Start face of Swept Body {w.Label}."
+                f" its section is Bar.{start}. Pick that, or set {end} as the Section face of Swept Body {w.Label}."
             )
             self.assertIn(text, self.problems("warning"))
             self.assertEqual([t for t in self.problems("error") if "end of the sweep" in t], [])
@@ -1305,7 +1305,7 @@ class StudyTest(unittest.TestCase):
         self.doc.recompute()
         text = (
             f"Mesh Size {item.Label}: Bar.{start} is the end of the sweep, so the Mesh Size does nothing there; its"
-            f" section is Bar.{end}. Pick that, or set {start} as the Start face of Swept Body {w.Label}."
+            f" section is Bar.{end}. Pick that, or set {start} as the Section face of Swept Body {w.Label}."
         )
         self.assertIn(text, self.problems("warning"))
 
@@ -2867,6 +2867,36 @@ class StudyTest(unittest.TestCase):
     def block(self, name, size, base=(0, 0, 0)):
         return self.shape_body(name, Part.makeBox(*size, App.Vector(*base)))
 
+    def test_swept_body_needs_its_section_face(self):
+        a = self.box("A")
+        objects.make_air_region(self.study)
+        item = objects.make_swept_body(self.study, [(a, "")])
+        text = f"Swept Body {item.Label}: select the section face of A (a flat end face of it)."
+        self.assertIn(text, self.problems("error"))
+        (section,) = validation.swept_sections(self.study)[a.Name]
+        item.StartFace = [(a, (section.start,))]
+        self.assertFalse(self.swept_texts(item, "error"))
+
+    def test_swept_ring_needs_no_section_face(self):
+        ring = self.shape_body("Ring", self.tube())
+        objects.make_air_region(self.study)
+        item = objects.make_swept_body(self.study, [(ring, "")])
+        self.assertFalse(self.swept_texts(item))
+
+    def test_swept_body_of_two_solids_with_one_section_face(self):
+        shape = Part.makeCompound([Part.makeBox(2, 2, 20), Part.makeBox(2, 2, 20, App.Vector(10, 0, 0))])
+        both = self.shape_body("Both", shape)
+        objects.make_air_region(self.study)
+        item = cases.swept(self.study, [(both, "")])
+        faces = [s for _, subs in item.StartFace for s in subs]  # FreeCAD may list both under one entry
+        self.assertEqual(len(faces), 2)
+        item.StartFace = [(both, (faces[0],))]
+        text = (
+            f"Swept Body {item.Label}: select the section face of each solid of Both (a flat end face); 1 of 2 have"
+            " none."
+        )
+        self.assertIn(text, self.problems("error"))
+
     def test_swept_body_on_a_face_is_refused(self):
         a = self.box("A")
         objects.make_air_region(self.study)
@@ -3058,7 +3088,7 @@ class StudyTest(unittest.TestCase):
         item = objects.make_swept_body(self.study, [(a, "")])
         item.StartFace = [(b, ("Face1",))]
         self.assertIn(
-            f"Swept Body {item.Label}: the start face B.Face1 is not on one of its bodies.", self.problems("error")
+            f"Swept Body {item.Label}: the section face B.Face1 is not on one of its bodies.", self.problems("error")
         )
 
     def test_swept_stale_start_face_is_refused(self):
@@ -3067,7 +3097,7 @@ class StudyTest(unittest.TestCase):
         item = objects.make_swept_body(self.study, [(a, "")])
         item.StartFace = [(a, ("Face99",))]
         texts = self.problems("error")  # no IndexError from recognise_body
-        self.assertIn(f"Swept Body {item.Label}: A has no Face99. Reselect the start face.", texts)
+        self.assertIn(f"Swept Body {item.Label}: A has no Face99. Reselect the section face.", texts)
         self.assertFalse([t for t in texts if "is not a sweep" in t])
 
     def test_swept_ring_start_face_is_refused(self):
@@ -3076,7 +3106,7 @@ class StudyTest(unittest.TestCase):
         item = objects.make_swept_body(self.study, [(ring, "")])
         item.StartFace = [(ring, ("Face1",))]
         self.assertIn(
-            f"Swept Body {item.Label}: Ring is a closed ring; it has no start face. Remove the start face.",
+            f"Swept Body {item.Label}: Ring is a closed ring; it has no section face to select. Remove the section face.",
             self.problems("error"),
         )
 

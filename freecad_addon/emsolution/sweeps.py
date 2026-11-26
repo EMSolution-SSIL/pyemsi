@@ -35,11 +35,11 @@ Piece = namedtuple("Piece", "origin axis angle advance")
 Sweep = namedtuple("Sweep", "profile end pieces closed face rebuild", defaults=(False,))
 
 NO_END = "it has no flat end face that matches another end face moved"
-NOT_AN_END = "the start face {face} is not a flat end face of it"
+NOT_AN_END = "the section face {face} is not a flat end face of it"
 PATH = "its path is not made of straight, arc and helical pieces"
 TWISTS = "the profile twists along the path; make the pipe with Frenet mode"
 SIDE_FACE = "a side face does not run straight from one end to the other"
-VOLUME = "its volume is not the start face swept to the end face"
+VOLUME = "its volume is not the section face swept to the end face"
 NO_AXIS = "its faces do not all turn about one axis"
 
 FRACTIONS = (0.25, 0.5, 0.75)  # of a piece's motion, by which _invariant moves its samples

@@ -1243,8 +1243,11 @@ ITEM_PICKS[objects.AirGrading] = (picked_bodies, "Air", ("Body",), True, AIR_HIN
 SKIN_HINT = "Select the conductors (whole bodies) in the 3D view or the tree."
 SKIN_HINT_3D = "Select the conductors (whole bodies), or the section face of a swept body, in the 3D view or the tree."
 ITEM_PICKS[objects.SkinLayer] = (picked_sections, "Conductors", ("Face",), True, SKIN_HINT_3D, SKIN_HINT)
-SWEPT_HINT = "Select the bodies to sweep (whole bodies) in the 3D view or the tree."
-ITEM_PICKS[objects.SweptBody] = (picked_bodies, "Bodies", ("Face",), True, SWEPT_HINT, SWEPT_HINT)  # faces: Start face
+SWEPT_HINT = (
+    "Select the bodies to sweep (whole bodies) in the 3D view or the tree. Then pick the section face of each (a flat"
+    " end face) and add it under Section face."
+)
+ITEM_PICKS[objects.SweptBody] = (picked_bodies, "Bodies", ("Face",), True, SWEPT_HINT, SWEPT_HINT)
 # in a 2D Study: (pick, list label, gate kinds, hint) replacing those of ITEM_PICKS
 ITEM_PICKS_2D = {
     objects.SkinLayer: (picked_bodies, "Conductors", ("Body",), SKIN_HINT),
@@ -1320,7 +1323,7 @@ class ItemPanel:
             layout.addRow("Section size", self.section_size)
             self.start_list = QtWidgets.QListWidget()
             self.start_list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-            layout.addRow("Start face", self.start_list)
+            layout.addRow("Section face", self.start_list)
             add_start = QtWidgets.QPushButton("Add selection")
             remove_start = QtWidgets.QPushButton("Remove")
             add_start.clicked.connect(self.add_start)

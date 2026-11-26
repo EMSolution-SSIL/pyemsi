@@ -258,14 +258,14 @@ def _links(study, included, r, known=None, sections=None):
             for b, subs in item.StartFace:
                 if b.Name not in refs:
                     r.error(
-                        f"Swept Body {item.Label}: the start face {b.Label}.{subs[0]} is not on one of its bodies.",
+                        f"Swept Body {item.Label}: the section face {b.Label}.{subs[0]} is not on one of its bodies.",
                         item,
                     )
                 elif b.Name in included:
                     for sub in subs:
                         if sub and not _has(b, sub):
                             r.error(
-                                f"Swept Body {item.Label}: {b.Label} has no {sub}. Reselect the start face.",
+                                f"Swept Body {item.Label}: {b.Label} has no {sub}. Reselect the section face.",
                                 item,
                                 [(b, "")],
                             )
@@ -497,6 +497,12 @@ def _deeper_than_half(r, s, b, name, shape, three, layer):
 SectionOf = namedtuple("SectionOf", "item solid start end")
 
 
+def _held_solids(shape, faces):
+    """The indices of the solids of shape that hold one of faces (names of shape's faces)."""
+    given = [shape.getElement(s) for s in faces]
+    return {k for k, solid in enumerate(shape.Solids) if any(f.isSame(g) for f in solid.Faces for g in given)}
+
+
 def swept_sections(study, found=None, meshed=None):
     """{body Name: [SectionOf per solid]} for the whole bodies a Swept Body recognises, each from the first item that
     has it: the item, the solid's index, and the names of its start and end face (None for a closed ring), in the
@@ -642,7 +648,7 @@ def _section_subs(study, included, sections, r):
                     continue
                 is_on = "is" if sub == x.end else "is on"
                 where = (
-                    f"its section is {b.Label}.{x.start}. Pick that, or set {x.end} as the Start face of Swept Body"
+                    f"its section is {b.Label}.{x.start}. Pick that, or set {x.end} as the Section face of Swept Body"
                     f" {x.item.Label}."
                 )
                 if kind in ("Mesh Size", "Refine Near", "Transfinite Edges"):
@@ -731,19 +737,29 @@ def _swept_bodies(study, included, bodies, r, sections=None):
             result = sweeps.recognise_body(shape, starts)
             if isinstance(result, str) and starts:
                 alone = sweeps.recognise_body(shape)  # a start face a closed ring cannot have
-                faces = [shape.getElement(s) for s in starts]
-                held = {
-                    k for k, solid in enumerate(shape.Solids) if any(f.isSame(g) for f in solid.Faces for g in faces)
-                }
+                held = _held_solids(shape, starts)
                 if not isinstance(alone, str) and any(alone[k].closed for k in held):
                     r.error(
-                        f"Swept Body {w.Label}: {name} is a closed ring; it has no start face. Remove the start face.",
+                        f"Swept Body {w.Label}: {name} is a closed ring; it has no section face to select. Remove the section"
+                        " face.",
                         w,
                         [(b, "")],
                     )
                     continue
             if isinstance(result, str):
                 r.error(f"Swept Body {w.Label}: {name} is not a sweep: {result}.", w, [(b, "")])
+                continue
+            held = _held_solids(shape, starts)
+            missing = sum(1 for k, s in enumerate(result) if not s.closed and k not in held)
+            if missing:
+                if len(result) == 1:
+                    text = f"select the section face of {name} (a flat end face of it)."
+                else:
+                    text = (
+                        f"select the section face of each solid of {name} (a flat end face); {missing} of"
+                        f" {len(result)} have none."
+                    )
+                r.error(f"Swept Body {w.Label}: {text}", w, [(b, "")])
                 continue
             # a seam that twists is meshed on the solid rebuilt in Frenet mode, which must be this one
             if any(s.rebuild and sweeps.rebuilt(solid, s) is None for solid, s in zip(shape.Solids, result)):

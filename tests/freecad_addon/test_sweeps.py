@@ -82,7 +82,7 @@ class StraightSweepTest(unittest.TestCase):
             sweeps.recognise(bar),
             (
                 "a side face does not run straight from one end to the other",
-                "its volume is not the start face swept to the end face",
+                "its volume is not the section face swept to the end face",
             ),
         )
 
@@ -106,9 +106,11 @@ class StraightSweepTest(unittest.TestCase):
     def test_start_face_not_an_end(self):
         wire = Part.makeCylinder(0.45, 20)
         side = next(f"Face{k}" for k, f in enumerate(wire.Faces, 1) if not isinstance(f.Surface, Part.Plane))
-        self.assertEqual(sweeps.recognise(wire, start_face=side), f"the start face {side} is not a flat end face of it")
         self.assertEqual(
-            sweeps.recognise_body(wire, start_faces=[side]), f"the start face {side} is not a flat end face of it"
+            sweeps.recognise(wire, start_face=side), f"the section face {side} is not a flat end face of it"
+        )
+        self.assertEqual(
+            sweeps.recognise_body(wire, start_faces=[side]), f"the section face {side} is not a flat end face of it"
         )
 
     def test_volume_tolerance_stays_tight_without_free_form_faces(self):
@@ -467,7 +469,7 @@ class HelixAndChainTest(unittest.TestCase):
         rect = Part.makePolygon([p0 + u * x + w * y for x, y in ((-1, -2), (1, -2), (1, 2), (-1, 2), (-1, -2))])
         coil = helix.makePipeShell([rect], True, True)
         with mock.patch.object(sweeps, "HELIX_VOLUME", 1e-6):  # the straight and revolved tolerance refuses it
-            self.assertEqual(sweeps.recognise(coil), "its volume is not the start face swept to the end face")
+            self.assertEqual(sweeps.recognise(coil), "its volume is not the section face swept to the end face")
         sweep = sweeps.recognise(coil)
         self.assertIsInstance(sweep, sweeps.Sweep)
         self.assertAlmostEqual(sweep.pieces[0].angle, 360, places=3)
