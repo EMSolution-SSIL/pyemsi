@@ -220,9 +220,12 @@ def _links(study, included, r, known=None, sections=None):
             if text:
                 r.warning(text, item, [(b, s) for s in subs])
         if study.Dimension == "3D" and isinstance(item.Proxy, (objects.TransfiniteBody, objects.Recombine)):
-            faces = [  # a pick on a swept body's section is a section pick; one on its end gets _end_picks' error
+            # a pick on a swept body's section is a section pick; one on its end is _section_subs' error. A body the
+            # Study does not mesh is not judged: its picks are unused (the warning above)
+            faces = [
                 (b, s)
                 for b, subs in by_body
+                if b.Name in included
                 for s in subs
                 if s.startswith("Face") and not section_pick(sections or {}, b, s)
             ]
@@ -384,7 +387,7 @@ def _skin_layers(study, included, bodies, r, sections=None):
             start = next((x.start for x in sections.get(b.Name, []) if x.start), None)
             hint = f", or its section ({b.Label}.{start})" if start else ""
             refused = False
-            for sub in parts:  # the section face is a section pick; a pick on the end gets _end_picks' error
+            for sub in parts:  # the section face is a section pick; a pick on the end is _section_subs' error
                 if picks[sub] is None or (picks[sub][0] == "section" and not sub.startswith("Face")):
                     refused = True
                     r.error(f"Skin Layer {s.Label}: pick whole conductors{hint}, not {b.Label}.{sub}.", s, [(b, sub)])
@@ -579,17 +582,18 @@ def section_items(study, sections=None):
 
 def section_selection(study, selection, corners=False):
     """What a 3D Transfinite Body, Recombine or Skin Layer panel stores for selection [(body, sub)] (sub "" for a body
-    selected whole). A face or vertex clicked on a Symmetric Group's drawing is first moved to the cell
-    (objects.to_cells). The section face of a swept body is (body, FaceN); with corners (the Transfinite Body panel,
-    which takes the clicked vertices as corners), a body of which only vertices on its section are selected gives
-    nothing; any other pick gives the whole body."""
+    selected whole). A face clicked on a Symmetric Group's drawing is first moved to the cell (objects.to_cells), and
+    the drawing's other picks then give nothing (a vertex there is a corner the panel moves to the cell itself), as in
+    picked_bodies. The section face of a swept body is (body, FaceN); with corners (the Transfinite Body panel, which
+    takes the clicked vertices as corners), a body of which only vertices on its section are selected gives nothing;
+    any other pick gives the whole body."""
     tops = {g.Name for g in objects.symmetric_groups(study)}
-    moved = ("Face", "Vertex") if corners else ("Face",)
+    clicked = {b.Name for b, sub in selection if b.Name in tops and sub.startswith("Face")}
     picks = []
     for b, sub in selection:
-        if b.Name in tops and sub.startswith(moved):
+        if b.Name in clicked and sub.startswith("Face"):
             picks += objects.to_cells(study, [(b, sub)])  # one no copy explains stays: the drawing, as a whole
-        else:
+        elif b.Name not in clicked:
             picks.append((b, sub))
     by_body = {}
     for b, sub in picks:
@@ -1631,7 +1635,7 @@ def _transfinite(study, bodies, r, sections=None):
     for t in objects.transfinite_bodies(study):
         if study.Dimension == "2D":
             picks = objects.face_picks(t)
-        else:  # a pick of a section face is that face; any other pick is the whole body; the end is _end_picks'
+        else:  # a pick of a section face is that face; any other pick is the whole body; the end is _section_subs'
             picks = []
             for b, subs in objects.subs_by_body(t):
                 kinds = [section_pick(sections, b, sub) for sub in subs]

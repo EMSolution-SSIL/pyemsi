@@ -1447,6 +1447,16 @@ class StudyTest(unittest.TestCase):
         )
         self.assertNotIn(whole.Name, [i.Name for i, *_ in validation.section_items(self.study)])
 
+    def test_section_picks_of_an_excluded_swept_body_are_no_errors(self):
+        """Unticking a swept body leaves its section picks unused (a warning), never an error."""
+        bar, _, start, _, _ = self.section_job()
+        self.box("Other", x=100)  # the Study still has a body
+        for kind in ("Transfinite Body", "Recombine", "Skin Layer"):
+            self.make_pick(kind, bar, start)
+        self.assertEqual(self.problems("error"), [])
+        self.exclude(bar)
+        self.assertEqual(self.problems("error"), [])
+
     def test_swept_body_naming_an_object_without_geometry(self):
         bar, w = self.swept_job()
         empty = self.doc.addObject("Part::Feature", "Empty")  # a null shape
@@ -1654,6 +1664,7 @@ class StudyTest(unittest.TestCase):
         objects.make_refine_near(self.study, [(bar, self.on_face(bar, start, "Edge"))], limit_to=[other])
         (solid,) = self.read_job()["swept"][0]["solids"]
         self.assertEqual(solid.get("section", {}).get("refine", []), [])
+        self.assertNotIn("section", solid)  # a pick that records nothing leaves the solid without a section block
 
     def test_refine_with_the_body_in_limit_to_is_in_the_section(self):
         bar, item, start, end, side = self.section_job()
@@ -3219,6 +3230,28 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(validation.section_selection(self.study, [(ring, face)]), [(cell, s.start)])
         side = next(f"Face{k}" for k, f in enumerate(drawing, 1) if isinstance(f.Surface, Part.Cylinder))
         self.assertEqual(validation.section_selection(self.study, [(ring, side)]), [(cell, "")])
+
+    def test_section_selection_of_a_drawing_face_and_a_shared_vertex(self):
+        """With corners, a vertex clicked on the drawing is a corner (mesh_picks carries it), never a whole cell: a face
+        of one cell and a vertex it shares with the next cell give that one cell, as before the section picks."""
+        a = self.ring_piece("A", 19, 21, -2, 2, angle=22.5)
+        b = self.ring_piece("B", 19, 21, -2, 2, start=22.5, angle=22.5)
+        rotate = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 45, "count": 8}
+        ring = objects.make_symmetric_group(self.study, [a, b], rules=[rotate], name="Ring")
+        objects.make_air_region(self.study, "Box", SizeMode="Padding")
+        self.doc.recompute()
+        drawing = geometry.global_shape(ring)
+        outer = next(
+            f for f in geometry.global_shape(a).Faces if isinstance(f.Surface, Part.Cylinder) and f.Surface.Radius > 20
+        )
+        face = next(
+            f"Face{k}" for k, f in enumerate(drawing.Faces, 1) if (f.CenterOfMass - outer.CenterOfMass).Length < 1e-6
+        )
+        corner = App.Vector(21 * math.cos(math.radians(22.5)), 21 * math.sin(math.radians(22.5)), 2)
+        vertex = next(f"Vertex{k}" for k, v in enumerate(drawing.Vertexes, 1) if (v.Point - corner).Length < 1e-6)
+        self.assertEqual(len(objects.to_cells(self.study, [(ring, vertex)])), 2)  # the vertex is on both cells
+        picks = validation.section_selection(self.study, [(ring, face), (ring, vertex)], corners=True)
+        self.assertEqual([(p.Name, s) for p, s in picks], [(a.Name, "")])
 
     def test_section_selection_of_corner_vertices(self):
         """Corners picked on a section in a second step are no whole-body pick."""
