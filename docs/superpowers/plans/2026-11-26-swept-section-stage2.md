@@ -30,6 +30,10 @@ These are the plan's calls; each is flagged to the user in the hand-over.
 2. **Today's 3D face-pick error stays for other faces.** `validation._links` refuses a Face pick of a Transfinite Body or Recombine in a 3D Study (`pick whole solids in a 3D Study`). A section pick is exempt; any other face keeps that error.
 3. **Section picks of a body with several solids** belong to the solid whose start face they are on.
 
+Changed during execution (2026-11-26; the spec's sections 4.1 and 11 hold the final wording): ruling 1 does not
+apply to a Mesh Size on the section face itself, which keeps the grid at that size; end-face picks of Mesh Size,
+Refine Near and Transfinite Edges are warnings, not errors; section picks an item cannot use are Validate errors.
+
 ## Review Focus
 
 Each line is pinned by a test in the task named.

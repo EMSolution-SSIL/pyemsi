@@ -104,9 +104,21 @@ else on a swept body is as today.
 Picks never choose the sweep (design call, after the builder check). The start face is the one the recogniser gives
 for the Swept Body's Start face, or its own choice when Start face is empty, exactly as today. A body with several
 readings (a box, a plate) is therefore not turned by a Mesh Size on one of its side faces.
-- An item that picks the end face of the sweep (the face opposite the start), or its edges or vertices: Validate
-  error on the item `<Item> <label>: <body>.<FaceB> is the end of the sweep; its section is <body>.<FaceA>. Pick
-  that, or set <FaceB> as the Start face of Swept Body <w>.`
+- An item that picks the end face of the sweep (the face opposite the start), or its edges or vertices, gets a
+  Validate message that names the section (changed in Stage 2, 2026-11-26, after the whole-branch review):
+  - Transfinite Body, Recombine, Skin Layer: an error, `<Item> <label>: <body>.<FaceB> is the end of the sweep; its
+    section is <body>.<FaceA>. Pick that, or set <FaceB> as the Start face of Swept Body <w>.` (They were errors on
+    any face before.)
+  - Mesh Size, Refine Near, Transfinite Edges: a warning, `<Item> <label>: <body>.<FaceB> is the end of the sweep, so
+    the <Item> does nothing there; its section is <body>.<FaceA>. Pick that, or set <FaceB> as the Start face of
+    Swept Body <w>.` (They were warnings before, and a Study that validated must keep validating. Measured: such an
+    item changes nothing in the mesh, before and after this work.)
+- A section pick the item cannot use is a Validate error (Stage 2, 2026-11-26): a Transfinite Body or Recombine on an
+  edge or vertex of the section (`<Item> <label>: pick the section face <body>.<FaceA>, not <body>.<sub>.`), a
+  Transfinite Edges on the section face or a vertex of it (`Transfinite Edges <label>: pick edges of the section of
+  <body>, not <body>.<sub>.`).
+- A Refine Near, or a Mesh Size on vertices only, in a section that a Transfinite Body structures does nothing: a
+  Validate warning and a mesher note say so (Stage 2, 2026-11-26).
 - Any other face, edge or vertex of the swept body: today's warning (4.2).
 
 How a section pick is made in the panels (GUI, Stage 2). The Mesh Size, Refine Near and Transfinite Edges panels
@@ -246,7 +258,7 @@ through:
 - Any other face pick of a Transfinite Body or Recombine in a 3D Study: the panels never store one, and a scripted
   one is handled inconsistently today (`validation._transfinite` reads it as the whole body, `jobwriter` writes only
   the faces). Not changed by this work.
-- The end-face error of 4.1.
+- The end-face messages, the unusable-pick errors and the idle-item warning of 4.1.
 - Symmetric Groups: a swept cell whose section has a cut edge keeps today's behaviour. If the items give two cut
   edges that are images of each other (copies turned about the path) different nodes, the existing seam check of
   `meshgroups` reports it at mesh time; Validate does not predict it. (Design call: rare, and the check exists.)
@@ -441,10 +453,19 @@ Design calls (the user has not ruled on these; say so if any is wrong)
 - Keep exact pieces and add followed pieces (3.2), in four stages (10).
 - On a structured section, curves without Transfinite Edges get automatic counts and skin grading (4.3).
 - An automatic side opposite a side the user fixed copies that side's nodes (4.3).
-- (Stage 2 plan, 2026-11-26) A section with four straight sides keeps its automatic grid when its only section items
-  are a Skin Layer, a Recombine or Transfinite Edges; a Mesh Size or Refine Near inside it makes it a free mesh, as
-  on a 2D face, with a mesher note that a Transfinite Body on the section gives the grid back.
-- Picks never choose the sweep; only the Start face does. A pick on the end face is an error that says so (4.1).
+- (Stage 2, 2026-11-26) A section with four straight sides keeps its automatic grid when its only section items are
+  a Skin Layer, a Recombine, Transfinite Edges or a Mesh Size on the section face itself (that size replaces the
+  Section size, 4.2). A Mesh Size on an edge or vertex of it, or a Refine Near, makes it a free mesh, as on a 2D
+  face, with a mesher note that a Transfinite Body on the section gives the grid back.
+- (Stage 2, 2026-11-26) The automatic grid of a section without items pairs its sides as the code before this work
+  did (each curve with the one two after it in the face's boundary order), so its mesh is unchanged. On a face whose
+  curves are listed out of loop order (a PartDesign Pad's start face) that is not the true opposite side; a
+  structured section (Transfinite Body) pairs the true opposite sides, so its grid can differ slightly there.
+- (Stage 2, 2026-11-26) On a structured section, a Transfinite Edges on part of a side made of several curves is a
+  mesher error that says to count every curve of that side or none. A structured rounded section with a skin has
+  uneven first rows (the nodes are graded along the curved side): the free section with skin rows is the better
+  choice there.
+- Picks never choose the sweep; only the Start face does. A pick on the end face gets a message that says so (4.1).
 - A body that is swept today keeps its direction; following is tried only where today's recognition refuses (6.2).
   So a flat curved band still sweeps through its thickness until the user sets a Start face (section 7, item 4).
 - Mesh Size and Refine Near section picks also keep sizing the air beside the start face, as today (4.4).
