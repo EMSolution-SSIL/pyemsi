@@ -987,3 +987,183 @@ def test_scaled_scales_the_section_sizes():
     out = meshsweep.scaled(e, {"Mesh.MeshSizeFactor": 0.5})
     assert out["solids"][0]["section"]["sizes"][0]["size"] == 0.5
     assert e["solids"][0]["section"]["sizes"][0]["size"] == 1.0
+
+
+def write_rounded(path, x, y, dx, dy, r):
+    """A rectangle in z = 0 with its corners rounded to radius r: four lines and four quarter arcs."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.occ.addRectangle(x, y, 0, dx, dy, roundedRadius=r)
+        gmsh.model.occ.synchronize()
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+
+
+def count_edges(name, nodes, files, distribution="Uniform", coef=1.0):
+    return {"name": name, "nodes": nodes, "distribution": distribution, "coef": coef, "files": files}
+
+
+def tidy(s):
+    """Every node is used by an element and no two nodes have the same coordinates."""
+    used = np.unique(np.concatenate([s.tri.ravel(), s.quad.ravel()]))
+    assert np.array_equal(used, np.arange(len(s.xyz)))
+    assert len(np.unique(s.xyz.round(9), axis=0)) == len(s.xyz)
+
+
+def test_a_pick_partly_off_the_section(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "part.brep"), (-10, -2, 3), (0, -2, 3))
+    sizes = [{"name": "Part", "size": 0.5, "files": ["part.brep"]}]
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
+    tidy(s)
+    assert s.xyz[:, 0].min() == pytest.approx(-5)
+
+
+def test_a_pick_that_splits_the_face(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "across.brep"), (0, -6, 3), (0, 6, 3))
+    sizes = [{"name": "Across", "size": 0.5, "files": ["across.brep"]}]
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
+    tidy(s)
+    assert len(on(s, 0, 0)) >= 8 and np.abs(s.xyz[:, 1]).max() == pytest.approx(2)
+
+
+def test_the_seam_between_grid_and_free(capsys):
+    meshcommon._noted.clear()
+    note = "the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid"
+    rows = {"edges": [count_edges("Nine", 9, ["edge.brep"])], "structured": False, "corner_files": []}
+    block = {"sizes": [], "refine": [], "recombine": False, "transfinite": rows}
+    assert meshsweep._grid(block, "Bar", True)
+    assert note not in capsys.readouterr().err
+    sized = {**block, "sizes": [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]}
+    assert not meshsweep._grid(sized, "Bar", True)
+    assert note in capsys.readouterr().err
+    meshcommon._noted.clear()
+    assert meshsweep._grid({**sized, "transfinite": {**rows, "structured": True}}, "Bar", True)
+    assert note not in capsys.readouterr().err
+
+
+def test_a_free_skinned_bar_has_sharp_corners(tmp_path, capsys):
+    meshcommon._noted.clear()
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
+    note = "NOTE: Swept Body Bar: the cross-section of MAT_ID 7 has sharp corners; graded triangles, so prisms"
+    section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep"), sizes=sizes))
+    assert note in capsys.readouterr().err
+    meshcommon._noted.clear()
+    section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep"), sizes=sizes, recombine=True))
+    assert "so prisms" not in capsys.readouterr().err
+
+
+def test_structured_bar_is_todays_grid(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    e = with_section(entry("bar.brep", skin=SKIN), transfinite={"structured": True})
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+    grid = section("bar.brep", [0, 1, 2, 3], tmp_path)
+    assert s.xyz.shape == grid.xyz.shape and np.allclose(s.xyz, grid.xyz, rtol=0, atol=1e-9)
+    assert np.array_equal(s.quad, grid.quad) and len(s.tri) == 0
+
+
+def nine_on_the_bottom(tmp_path, skin=None, **row):
+    """The bar's section with a Transfinite Edges row of 9 nodes on its side y = -2."""
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
+    edges = [count_edges("Nine", 9, ["edge.brep"], **row)]
+    e = with_section(entry("bar.brep", skin=skin), transfinite={"edges": edges})
+    return section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+
+
+def test_fixed_side_is_copied_by_the_opposite_side(tmp_path):
+    s = nine_on_the_bottom(tmp_path)
+    bottom, top = (np.sort(s.xyz[on(s, 1, y), 0]) for y in (-2, 2))
+    assert len(bottom) == len(top) == 9
+    assert np.allclose(bottom, top, rtol=0, atol=1e-9)
+    assert len(s.tri) == 0
+
+
+def test_fixed_side_with_a_skin(tmp_path):
+    s = nine_on_the_bottom(tmp_path, skin=SKIN)
+    for y in (-2, 2):
+        x = np.sort(s.xyz[on(s, 1, y), 0])
+        assert len(x) == 9 and np.allclose(np.diff(x), 1.25)
+    for x in (-5, 5):  # the short sides, graded toward y = -2 and y = 2; their layers meet
+        d = np.diff(np.sort(s.xyz[on(s, 0, x), 1]))
+        assert d[0] == pytest.approx(0.5, rel=0.25) and d[-1] == pytest.approx(d[0])
+        assert d[0] < d.max()
+
+
+def test_bump_on_a_section_edge(tmp_path):
+    s = nine_on_the_bottom(tmp_path, distribution="Bump", coef=0.25)
+    bottom, top = (np.sort(s.xyz[on(s, 1, y), 0]) for y in (-2, 2))
+    d = np.diff(bottom)
+    assert len(bottom) == 9 and d[0] == pytest.approx(d.min()) and d[-1] == pytest.approx(d.min())
+    assert d[0] < d[len(d) // 2]
+    assert np.allclose(bottom, top, rtol=0, atol=1e-9)
+
+
+def test_two_fixed_sides_that_differ(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "bottom.brep"), (-5, -2, 3), (5, -2, 3))
+    write_line(str(tmp_path / "top.brep"), (-5, 2, 3), (5, 2, 3))
+    edges = [count_edges("Nine", 9, ["bottom.brep"]), count_edges("Seven", 7, ["top.brep"])]
+    e = with_section(entry("bar.brep", skin=None), transfinite={"edges": edges})
+    with pytest.raises(meshcommon.JobError) as err:
+        section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+    assert "they must match" in str(err.value)
+
+
+ROUNDED_CORNERS = [(-4, -2), (4, -2), (4, 2), (-4, 2)]  # the ends of the bottom and top lines
+ROUNDED_JOINTS = ROUNDED_CORNERS + [(5, -1), (5, 1), (-5, 1), (-5, -1)]
+
+
+def rounded(tmp_path, skin=None):
+    """The section of a rounded rectangle 10 x 4 (r 1) structured with the ROUNDED_CORNERS."""
+    write_rounded(tmp_path / "round.brep", -5, -2, 10, 4, 1)
+    files = []
+    for k, (x, y) in enumerate(ROUNDED_CORNERS):
+        write_point(str(tmp_path / f"corner{k}.brep"), (x, y, 0))
+        files.append(f"corner{k}.brep")
+    e = with_section(entry("round.brep", skin=skin), transfinite={"structured": True, "corner_files": files})
+    return section("round.brep", list(range(8)), tmp_path, e=e)
+
+
+def test_rounded_rectangle_with_corners(tmp_path):
+    s = rounded(tmp_path)
+    assert len(s.tri) == 0 and len(s.quad) > 0
+    for x, y in ROUNDED_JOINTS:
+        assert np.linalg.norm(s.xyz - [x, y, 0], axis=1).min() < 1e-9
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="measured 0.1125 at the middle of y = -2 and y = 2, 0.625 at x = -5 and x = 5: the side chains' first step"
+    " of 0.5 runs along the arcs, so the transfinite rows inside are not 0.5 from the lines; awaiting a ruling",
+)
+def test_rounded_rectangle_with_corners_and_a_skin(tmp_path):
+    s = rounded(tmp_path, skin=SKIN)
+    assert len(s.tri) == 0
+    for axis, value in ((1, -2), (1, 2), (0, -5), (0, 5)):  # the first row of cells at the middle of each line
+        h, _ = min(beside(s, axis, value), key=lambda row: abs(row[1][1 - axis]))
+        assert h == pytest.approx(0.5, rel=0.25)
+
+
+def test_structured_l_without_corners(tmp_path):
+    write_polygons(str(tmp_path / "l.brep"), [L_LOOP])
+    e = with_section(entry("l.brep", skin=None), transfinite={"structured": True})
+    with pytest.raises(meshcommon.JobError) as err:
+        section("l.brep", list(range(6)), tmp_path, e=e)
+    assert "it needs 3 or 4" in str(err.value)
+
+
+def test_four_sided_block_with_a_mesh_size_is_free(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
+    free = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
+    assert len(free.tri) > 0
+    e = with_section(entry("bar.brep", skin=None), sizes=sizes, transfinite={"structured": True})
+    grid = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+    assert len(grid.tri) == 0

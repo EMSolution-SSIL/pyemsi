@@ -418,6 +418,16 @@ def transfinite_files(job, folder):
     return out
 
 
+def on_faces(dim, tag, faces):
+    """True when the entity is one of faces, or lies on one: an edge of a face, a point of such an edge."""
+    if dim == 2:
+        return tag in faces
+    above = gmsh.model.getAdjacencies(dim, tag)[0]
+    if dim == 1:
+        return any(t in faces for t in above)
+    return any(on_faces(1, t, faces) for t in above)
+
+
 def _picked(label, name, dimtags, body):
     """The final faces of a picked face file; each must be one of body (the body's final 2D tags)."""
     tags = [t for d, t in dimtags if d == 2]
@@ -476,12 +486,15 @@ def _loop(face, curves, ends, at, start, label):
     return loop
 
 
-def _set_face(face, chosen, curve_set, label):
-    """Check one face of a structured body (R4, R6) and make it transfinite. curve_set: curve -> (nodes, ...).
-    label: who owns the face, for the messages: "structured body Core", or "structured body Core Face2"."""
-    curves = [c for c in _boundary(2, face) if gmsh.model.occ.getMass(1, c) > 1e-9]  # not the pole of a sphere
-    if any(c not in curve_set for c in curves):
-        raise JobError(f"{label}: face at {_at(2, face)} has edges without Transfinite Edges")
+def _face_curves(face):
+    return [c for c in _boundary(2, face) if gmsh.model.occ.getMass(1, c) > 1e-9]  # not the pole of a sphere
+
+
+def face_corners(face, chosen, label):
+    """The corners of one face of a structured body (R4): (its curves, curve -> its two points, point -> its curves,
+    the corners). chosen: the picked corner points. label: as _set_face's. Raises _set_face's errors for a closed
+    edge, a hole and a wrong number of corners."""
+    curves = _face_curves(face)
     ends = {c: _boundary(1, c) for c in curves}
     if any(len(e) != 2 for e in ends.values()):
         raise JobError(f"{label}: face at {_at(2, face)} has a closed edge (circle?); it cannot be structured")
@@ -505,6 +518,15 @@ def _set_face(face, chosen, curve_set, label):
             f"{label}: face at {_at(2, face)} has {len(points)} boundary points and {len(corners)} corners"
             " on it; it needs 3 or 4 (choose Corners in the Transfinite Body)"
         )
+    return curves, ends, at, corners
+
+
+def _set_face(face, chosen, curve_set, label):
+    """Check one face of a structured body (R4, R6) and make it transfinite. curve_set: curve -> (nodes, ...).
+    label: who owns the face, for the messages: "structured body Core", or "structured body Core Face2"."""
+    if any(c not in curve_set for c in _face_curves(face)):
+        raise JobError(f"{label}: face at {_at(2, face)} has edges without Transfinite Edges")
+    curves, ends, at, corners = face_corners(face, chosen, label)
     for start in sorted(corners):  # 3 corners: Gmsh collapses the first one; its two sides must match
         loop = _loop(face, curves, ends, at, start, label)
         sides = []

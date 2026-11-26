@@ -29,6 +29,7 @@ from meshcommon import (
     apply_periodic,
     slide_report,
     import_brep,
+    on_faces,
     slide_split,
     orient_faces,
     apply_refinements,
@@ -39,16 +40,6 @@ from meshcommon import (
     apply_quad_layers,
 )
 import meshgroups
-
-
-def _on_bodies(dim, tag, faces):
-    """True when the entity is a body face, or lies on one: an edge of a face, a point of such an edge."""
-    if dim == 2:
-        return tag in faces
-    above = gmsh.model.getAdjacencies(dim, tag)[0]
-    if dim == 1:
-        return any(t in faces for t in above)
-    return any(_on_bodies(1, t, faces) for t in above)
 
 
 def build(job, folder):
@@ -153,7 +144,7 @@ def build(job, folder):
     for (z, path), (start, end) in zip(size_files, size_spans):
         for dimtags in out_map[start:end]:
             for d, t in dimtags:
-                if not _on_bodies(d, t, placed):
+                if not on_faces(d, t, placed):
                     raise JobError(f"mesh size {z['name']}: {os.path.basename(path)} did not merge with the bodies")
                 by_size.setdefault(float(z["size"]), {}).setdefault(d, []).append(t)
     sliding_air = [[a["mat_id"] for a in airs]] if air and "sides" in air else []  # its two sides are one body
@@ -169,14 +160,14 @@ def build(job, folder):
         e, picked = picks[k]
         for dimtags in out_map[start:end]:
             for d, t in dimtags:
-                if not _on_bodies(d, t, placed):
+                if not on_faces(d, t, placed):
                     raise JobError(f"refine near {e['name']}: {os.path.basename(path)} did not merge with the bodies")
                 picked.setdefault(d, []).append(t)
     skin_faces = {}  # (skin entry index, MAT_ID) -> {dim: [final tags]}
     for (k, m, path), (start, end) in zip(skin_files, skin_spans):
         for dimtags in out_map[start:end]:
             for d, t in dimtags:
-                if not _on_bodies(d, t, placed):
+                if not on_faces(d, t, placed):
                     name = job["skin"][k]["name"]
                     raise JobError(f"skin layer {name}: {os.path.basename(path)} did not merge with the bodies")
                 skin_faces.setdefault((k, m), {}).setdefault(d, []).append(t)
