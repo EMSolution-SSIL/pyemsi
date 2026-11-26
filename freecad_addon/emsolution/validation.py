@@ -104,8 +104,10 @@ def validate(study):
     _old_items(study, r)
     _body_overlaps(bodies, study.Dimension, r)
     known = {"bodies": bodies}  # what geometry.not_meshed needs, worked out once
-    _links(study, with_air, r, known)
-    _settings(study, with_air, r, bodies + objects.cell_bodies(study))
+    sections = swept_sections(study) if study.Dimension == "3D" else {}  # recognised once, for every item
+    _links(study, with_air, r, known, sections)
+    _end_picks(study, with_air, sections, r)
+    _settings(study, with_air, r, bodies + objects.cell_bodies(study), sections)
     if grouped:
         _groups(study, bodies, r)
     else:
@@ -113,7 +115,7 @@ def validate(study):
         _slides(study, bodies, r)
     meshed_bodies = bodies + objects.cell_bodies(study)  # with groups, the cells come besides the free objects
     _coarse(study, meshed_bodies, r)
-    _transfinite(study, meshed_bodies, r)
+    _transfinite(study, meshed_bodies, r, sections)
     _names(study, bodies, included, r)
     _materials(study, r, known)
     _links_not_bodies(study, bodies + objects.cell_bodies(study), r)
@@ -179,7 +181,7 @@ def _kind(item):
     }[type(item.Proxy)]
 
 
-def _links(study, included, r, known=None):
+def _links(study, included, r, known=None, sections=None):
     """Items left empty by a deleted body, bodies the Study does not mesh, sub-elements a body no longer has."""
     items = objects.excitations(study) if study.Dimension == "3D" else []  # 2D: no excitations yet
     items += [
@@ -202,7 +204,12 @@ def _links(study, included, r, known=None):
             if text:
                 r.warning(text, item, [(b, s) for s in subs])
         if study.Dimension == "3D" and isinstance(item.Proxy, (objects.TransfiniteBody, objects.Recombine)):
-            faces = [(b, s) for b, subs in by_body for s in subs if s.startswith("Face")]
+            faces = [  # a pick on a swept body's section is a section pick; one on its end gets _end_picks' error
+                (b, s)
+                for b, subs in by_body
+                for s in subs
+                if s.startswith("Face") and not section_pick(sections or {}, b, s)
+            ]
             if faces:
                 picked = ", ".join(f"{b.Label}.{s}" for b, s in faces)
                 r.error(f"{kind} {item.Label}: pick whole solids in a 3D Study ({picked}).", item, faces)
@@ -249,7 +256,7 @@ def _links(study, included, r, known=None):
             r.warning(f"Material assignment {m.Label} has no body (was it deleted?). Delete the assignment.", m)
 
 
-def _settings(study, included, r, bodies=()):
+def _settings(study, included, r, bodies=(), sections=None):
     """bodies: what the mesh holds besides the Air Region, for the Skin Layer's layer edges."""
     settings = study.MeshSizesGroup
     if settings.DefaultMeshSize.Value <= 0:
@@ -320,15 +327,21 @@ def _settings(study, included, r, bodies=()):
             if b.Name in included and b.Name not in lost and any(p.startswith("free") for p in parts[b.Name])
         ]
         _free_picks_on_copies(study, n, free, r)
-    _skin_layers(study, included, bodies, r)
-    _swept_bodies(study, included, bodies, r)
+    _skin_layers(study, included, bodies, r, sections or {})
+    _swept_bodies(study, included, bodies, r, sections or {})
     _air_gradings(study, included, r)
 
 
-def _skin_layers(study, included, bodies, r):
-    """Skin Layer items: whole conductors, positive settings, and warnings where the layer does not do what it says.
-    The air is refused in _links."""
-    structured = {b.Name for t in objects.transfinite_bodies(study) for b, _ in objects.subs_by_body(t)}
+def _skin_layers(study, included, bodies, r, sections=None):
+    """Skin Layer items: whole conductors, or the section of a swept body, positive settings, and warnings where the
+    layer does not do what it says. The air is refused in _links."""
+    sections = sections or {}
+    structured = {  # a Transfinite Body on a section structures the section only, not the body
+        b.Name
+        for t in objects.transfinite_bodies(study)
+        for b, subs in objects.subs_by_body(t)
+        if not subs or any(not section_pick(sections, b, sub) for sub in subs)
+    }
     recombined = {b.Name for t in objects.recombine_items(study) for b, _ in objects.subs_by_body(t)}
     three = study.Dimension == "3D"
     swept = {b.Name for w in objects.swept_bodies(study) for b, _ in objects.subs_by_body(w)}
@@ -351,9 +364,30 @@ def _skin_layers(study, included, bodies, r):
         for b, subs in picked:
             name = objects.display_name(b)
             parts = [sub for sub in subs if sub]
-            for sub in parts:
-                r.error(f"Skin Layer {s.Label}: pick whole conductors, not {b.Label}.{sub}.", s, [(b, sub)])
-            if parts:
+            picks = {sub: section_pick(sections, b, sub) for sub in parts}
+            start = next((x.start for x in sections.get(b.Name, []) if x.start), None)
+            hint = f", or its section ({b.Label}.{start})" if start else ""
+            refused = False
+            for sub in parts:  # the section face is a section pick; a pick on the end gets _end_picks' error
+                if picks[sub] is None or (picks[sub][0] == "section" and not sub.startswith("Face")):
+                    refused = True
+                    r.error(f"Skin Layer {s.Label}: pick whole conductors{hint}, not {b.Label}.{sub}.", s, [(b, sub)])
+            if refused:
+                continue
+            whole = not parts or "" in subs
+            for k in sorted(
+                {picks[sub][1] for sub in parts if picks[sub] and picks[sub][0] == "section" and sub.startswith("Face")}
+            ):
+                if owners.setdefault((b.Name, k), s) is not s:  # two Skin Layers on one section
+                    r.warning(
+                        f"Skin Layer {s.Label}: {name} already has Skin Layer {owners[(b.Name, k)].Label}; the smallest"
+                        " size wins, and only the first makes quad layers.",
+                        s,
+                        [(b, "")],
+                    )
+                if not (bad or whole):  # a whole-body pick of the body says it below
+                    _deeper_than_half(r, s, b, name, geometry.global_shape(b), three, layer)
+            if not whole:
                 continue
             first = owners.setdefault(b.Name, s)
             if first is not s:
@@ -381,15 +415,7 @@ def _skin_layers(study, included, bodies, r):
             if bad:
                 continue
             shape = geometry.global_shape(b)
-            t = thickness(shape) if three else thickness_2d(shape)
-            if 0 < t < 2 * layer:
-                r.warning(
-                    f"Skin Layer {s.Label}: the layer ({layer:g} mm) is deeper than half of {name} (about {t:.2g} mm"
-                    f" thick); the whole body is skin, so a Mesh Size of {depth / s.ElementsPerDepth:g} mm on it does"
-                    " the same.",
-                    s,
-                    [(b, "")],
-                )
+            _deeper_than_half(r, s, b, name, shape, three, layer)
             if not quads or b.Name in recombined:
                 continue
             if objects.is_grouped(study) and _is_free(study, b):
@@ -435,6 +461,20 @@ def _skin_layers(study, included, bodies, r):
                 )
 
 
+def _deeper_than_half(r, s, b, name, shape, three, layer):
+    """Warn when the Skin Layer's layer is deeper than half of the body: the whole body is skin."""
+    t = thickness(shape) if three else thickness_2d(shape)
+    if 0 < t < 2 * layer:
+        depth = s.SkinDepth.Value
+        r.warning(
+            f"Skin Layer {s.Label}: the layer ({layer:g} mm) is deeper than half of {name} (about {t:.2g} mm"
+            f" thick); the whole body is skin, so a Mesh Size of {depth / s.ElementsPerDepth:g} mm on it does"
+            " the same.",
+            s,
+            [(b, "")],
+        )
+
+
 SectionOf = namedtuple("SectionOf", "item solid start end")
 
 
@@ -463,8 +503,8 @@ def swept_sections(study, found=None):
 
 def section_pick(sections, body, sub):
     """("section", k) when sub of body is solid k's start face, or an edge or vertex of it; ("end", k) when it is on
-    the end face and not on the start face; else None."""
-    if sub == "" or body.Name not in sections:
+    the end face and not on the start face; else None, also for a name the body no longer has."""
+    if sub == "" or body.Name not in sections or not _has(body, sub):
         return None
     shape = geometry.global_shape(body)
     for s in sections[body.Name]:
@@ -475,18 +515,70 @@ def section_pick(sections, body, sub):
     return None
 
 
-def _swept_bodies(study, included, bodies, r):
+def _section_refs(study):
+    """[(item, kind)] of the items that can pick a swept body's section, in the order of the job."""
+    return (
+        [(m, "Mesh Size") for m in objects.mesh_sizes(study)]
+        + [(n, "Refine Near") for n in objects.refine_items(study)]
+        + [(e, "Transfinite Edges") for e in objects.transfinite_edges(study)]
+        + [(t, "Transfinite Body") for t in objects.transfinite_bodies(study)]
+        + [(c, "Recombine") for c in objects.recombine_items(study)]
+        + [(s, "Skin Layer") for s in objects.skin_layers(study)]
+    )
+
+
+def section_items(study, sections=None):
+    """[(item, body, solid index, [sub])]: every item with picks on the section of a swept body (its start face, or an
+    edge or vertex of it), the subs of one solid together. Also a Refine Near whose Limit to leaves the body out; the
+    job writer drops that one. sections: swept_sections(study), when the caller has it."""
+    sections = swept_sections(study) if sections is None else sections
+    out = []
+    for item, _ in _section_refs(study):
+        for body, subs in objects.subs_by_body(item):
+            by_solid = {}
+            for sub in subs:
+                pick = section_pick(sections, body, sub)
+                if pick and pick[0] == "section":
+                    by_solid.setdefault(pick[1], []).append(sub)
+            out += [(item, body, k, by_solid[k]) for k in sorted(by_solid)]
+    return out
+
+
+def _end_picks(study, included, sections, r):
+    """A pick on the end face of a sweep, or on an edge or vertex of it, is no section pick: the error says which face
+    is the section."""
+    for item, kind in _section_refs(study):
+        for b, subs in objects.subs_by_body(item):
+            if b.Name not in included:
+                continue
+            for sub in subs:
+                pick = section_pick(sections, b, sub)
+                if not pick or pick[0] != "end":
+                    continue
+                x = next(x for x in sections[b.Name] if x.solid == pick[1])
+                is_on = "is" if sub == x.end else "is on"
+                r.error(
+                    f"{kind} {item.Label}: {b.Label}.{sub} {is_on} the end of the sweep; its section is"
+                    f" {b.Label}.{x.start}. Pick that, or set {x.end} as the Start face of Swept Body {x.item.Label}.",
+                    item,
+                    [(b, sub)],
+                )
+
+
+def _swept_bodies(study, included, bodies, r, sections=None):
     """Swept Body items: whole bodies that are sweeps, in a 3D Study (cell objects only, with Symmetric Groups), each in
     one item, not structured, and touching only the air and unstructured bodies by whole faces; a cell's faces toward
     the copies of its own group are seams, which meshgroups checks. The air is refused in _links."""
     items = [w for w in objects.swept_bodies(study) if any(b.Name in included for b, _ in w.References)]
     if not items:
         return
+    sections = sections or {}
     three, grouped = study.Dimension == "3D", objects.is_grouped(study)
     structured = {}  # body Name -> the first Transfinite Body that has it
     for t in objects.transfinite_bodies(study):
-        for b, _ in objects.subs_by_body(t):
-            structured.setdefault(b.Name, t)
+        for b, subs in objects.subs_by_body(t):
+            if not subs or any(not section_pick(sections, b, sub) for sub in subs):  # not only its section
+                structured.setdefault(b.Name, t)
     recombined = {b.Name for t in objects.recombine_items(study) for b, _ in objects.subs_by_body(t)}
     owners = {}  # body Name -> the first Swept Body that has it
     found = []  # (item, body, shape): the sweeps, for the checks of their contacts
@@ -547,7 +639,7 @@ def _swept_bodies(study, included, bodies, r):
                 continue
             found.append((w, b, shape))
     swept = {b.Name for _, b, _ in found}
-    _swept_win(study, included, swept, r)
+    _swept_win(study, included, swept, r, sections)
     others = [(o, geometry.global_shape(o)) for o in bodies if o.Name in included and not objects.is_air(o)]
     order = {b.Name: i for i, (_, b, _) in enumerate(found)}
     for i, (w, b, shape) in enumerate(found):
@@ -654,25 +746,38 @@ def _shared_area(face, shape):
         return 0.0
 
 
-def _swept_win(study, included, swept, r):
-    """A Mesh Size, Refine Near or Transfinite Edges that picks a swept body does nothing inside it: the sweep sets
-    its own sizes."""
-    for item, kind in (
-        [(m, "Mesh Size") for m in objects.mesh_sizes(study)]
-        + [(n, "Refine Near") for n in objects.refine_items(study)]
-        + [(e, "Transfinite Edges") for e in objects.transfinite_edges(study)]
-    ):
+def _swept_win(study, included, swept, r, sections=None):
+    """A Mesh Size, Refine Near or Transfinite Edges that picks a swept body, but not its section, does nothing inside
+    it: the sweep sets its own sizes. A Refine Near on the section that leaves the body out of Limit to does nothing
+    there either."""
+    sections = sections or {}
+    for item, kind in _section_refs(study):
+        if kind not in ("Mesh Size", "Refine Near", "Transfinite Edges"):
+            continue
         for b, subs in objects.subs_by_body(item):
-            # a whole-body Mesh Size is the size a sweep falls back to, so only its sub-element picks are lost
-            if kind == "Mesh Size" and "" in subs and not any(subs):
+            if b.Name not in swept or b.Name not in included:
                 continue
-            if b.Name in swept and b.Name in included:
-                r.warning(
-                    f"{kind} {item.Label}: {objects.display_name(b)} is swept, and that wins; the {kind} does nothing"
-                    " inside it.",
-                    item,
-                    [(b, "")],
-                )
+            name = objects.display_name(b)
+            picks = {sub: section_pick(sections, b, sub) for sub in subs}
+            if kind == "Refine Near" and item.LimitTo and b.Name not in {x.Name for x in item.LimitTo}:
+                if any(p and p[0] == "section" for p in picks.values()):
+                    r.warning(
+                        f"Refine Near {item.Label}: {name} is not in its Limit to list; it does nothing in the section"
+                        f" of {name}.",
+                        item,
+                        [(b, "")],
+                    )
+            lost = [sub for sub in subs if not picks[sub]]  # the end picks are errors of their own
+            # a whole-body Mesh Size is the size a sweep falls back to, so only its sub-element picks are lost
+            if not lost or (kind == "Mesh Size" and not any(lost)):
+                continue
+            start = next((x.start for x in sections.get(b.Name, []) if x.start), None)
+            hint = f" Pick its section ({name}.{start}) instead." if start else ""
+            r.warning(
+                f"{kind} {item.Label}: {name} is swept, and that wins; the {kind} does nothing inside it.{hint}",
+                item,
+                [(b, "")],
+            )
 
 
 def _swept_clear_of_sliding(study, found, r):
@@ -1407,14 +1512,28 @@ def _marked(iface, surface, plane):
     return plane == "3D" or surface.distToShape(marker)[0] < airshapes.TOL
 
 
-def _transfinite(study, bodies, r):
-    """R1 to R3: a face (a whole body in 3D) in one Transfinite Body, an edge in one Transfinite Edges, every edge of
-    a structured face counted, no loose compound pieces, corners on a structured face."""
+def _transfinite(study, bodies, r, sections=None):
+    """R1 to R3: a face (a whole body in 3D, or the section of a swept body) in one Transfinite Body, an edge in one
+    Transfinite Edges, every edge of a structured face counted (not on a section: the add-on counts the rest), no loose
+    compound pieces, corners on a structured face."""
+    sections = sections or {}
     included = {b.Name for b in bodies}
     owner = {}  # (body name, face) -> Transfinite Body
     entries = []  # (t, b, whole body, the faces of b that t owns)
     for t in objects.transfinite_bodies(study):
-        picks = objects.face_picks(t) if study.Dimension == "2D" else [(b, []) for b, _ in objects.subs_by_body(t)]
+        if study.Dimension == "2D":
+            picks = objects.face_picks(t)
+        else:  # a pick of a section face is that face; any other pick is the whole body; the end is _end_picks'
+            picks = []
+            for b, subs in objects.subs_by_body(t):
+                kinds = [section_pick(sections, b, sub) for sub in subs]
+                faces = sorted(
+                    {sub for sub, k in zip(subs, kinds) if k and k[0] == "section" and sub.startswith("Face")}
+                )
+                if not subs or None in kinds:
+                    picks.append((b, []))
+                if faces:
+                    picks.append((b, faces))
         for b, faces in picks:
             if b.Name not in included:
                 continue
@@ -1453,7 +1572,7 @@ def _transfinite(study, bodies, r):
                 seen.setdefault((b.Name, s), e)
     pieces, shared = ("faces", "edges") if study.Dimension == "2D" else ("solids", "faces")
     for b in bodies:
-        mine = [e for e in entries if e[1].Name == b.Name]
+        mine = [e for e in entries if e[1].Name == b.Name and (e[2] or study.Dimension == "2D")]
         if not mine:
             continue
         if loose_pieces(geometry.body_shape(b)):

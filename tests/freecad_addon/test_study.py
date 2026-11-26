@@ -1220,6 +1220,217 @@ class StudyTest(unittest.TestCase):
         self.box("A")
         self.assertEqual(validation.swept_sections(self.study), {})
 
+    def section_job(self):
+        """(bar, swept item, S, E, side): a swept bar whose start face S is at z = 0, its end face E, and a side face."""
+        bar, item = self.swept_job()
+        shape = geometry.global_shape(bar)
+        start = next(f"Face{k}" for k, f in enumerate(shape.Faces, 1) if abs(f.CenterOfMass.z) < 1e-9)
+        item.StartFace = [(bar, (start,))]
+        self.doc.recompute()
+        (s,) = validation.swept_sections(self.study)[bar.Name]
+        side = next(f"Face{k}" for k in range(1, 7) if f"Face{k}" not in (s.start, s.end))
+        return bar, item, s.start, s.end, side
+
+    def on_face(self, bar, face, kind):
+        """The name of the first Edge or Vertex of the face of bar."""
+        shape = geometry.global_shape(bar)
+        pool = shape.Edges if kind == "Edge" else shape.Vertexes
+        part = shape.getElement(face).Edges[0] if kind == "Edge" else shape.getElement(face).Vertexes[0]
+        return f"{kind}{next(k for k, p in enumerate(pool, 1) if p.isSame(part))}"
+
+    def make_pick(self, kind, bar, sub):
+        """An item of the named kind with the one pick (bar, sub)."""
+        if kind == "Mesh Size":
+            return objects.make_mesh_size(self.study, 2.0, [(bar, sub)])
+        if kind == "Refine Near":
+            return objects.make_refine_near(self.study, [(bar, sub)])
+        if kind == "Transfinite Edges":
+            return objects.make_transfinite_edges(self.study, 4, [(bar, sub)])
+        if kind == "Skin Layer":
+            item = objects.make_skin_layer(self.study, [(bar, "")])
+        elif kind == "Recombine":
+            item = objects.make_recombine(self.study, [bar])
+        else:
+            item = objects.make_transfinite_body(self.study, [bar])
+        item.References = [(bar, sub)]
+        return item
+
+    SIX = ("Mesh Size", "Refine Near", "Transfinite Edges", "Transfinite Body", "Recombine", "Skin Layer")
+
+    def test_section_face_is_no_whole_solid_error(self):
+        bar, _, start, _, _ = self.section_job()
+        for kind in ("Transfinite Body", "Recombine", "Skin Layer"):
+            self.make_pick(kind, bar, start)
+        self.assertEqual([t for t in self.problems("error") if "pick whole" in t], [])
+
+    def test_end_face_pick_is_an_error(self):
+        bar, w, start, end, _ = self.section_job()
+        for kind in self.SIX:
+            item = self.make_pick(kind, bar, end)
+            text = (
+                f"{kind} {item.Label}: Bar.{end} is the end of the sweep; its section is Bar.{start}. Pick that, or"
+                f" set {end} as the Start face of Swept Body {w.Label}."
+            )
+            errors = self.problems("error")
+            self.assertIn(text, errors, kind)
+            self.assertEqual([t for t in errors if "pick whole" in t], [], kind)  # the end-face error only
+
+    def test_end_edge_and_vertex_pick_is_an_error(self):
+        bar, w, start, end, _ = self.section_job()
+        for sub in (self.on_face(bar, end, "Edge"), self.on_face(bar, end, "Vertex")):
+            item = self.make_pick("Mesh Size", bar, sub)
+            text = (
+                f"Mesh Size {item.Label}: Bar.{sub} is on the end of the sweep; its section is Bar.{start}. Pick"
+                f" that, or set {end} as the Start face of Swept Body {w.Label}."
+            )
+            self.assertIn(text, self.problems("error"))
+
+    def test_start_face_changed_after_a_pick(self):
+        bar, w, start, end, _ = self.section_job()
+        item = self.make_pick("Mesh Size", bar, start)
+        self.assertEqual([t for t in self.problems("error") if "end of the sweep" in t], [])
+        w.StartFace = [(bar, (end,))]
+        self.doc.recompute()
+        text = (
+            f"Mesh Size {item.Label}: Bar.{start} is the end of the sweep; its section is Bar.{end}. Pick that, or"
+            f" set {start} as the Start face of Swept Body {w.Label}."
+        )
+        self.assertIn(text, self.problems("error"))
+
+    def test_section_pick_of_a_stale_name_is_a_missing_element(self):
+        bar, _, _, _, _ = self.section_job()
+        item = self.make_pick("Mesh Size", bar, "Face99")
+        sections = validation.swept_sections(self.study)
+        self.assertIsNone(validation.section_pick(sections, bar, "Face99"))
+        errors = self.problems("error")
+        self.assertIn(f"Mesh Size {item.Label}: body Bar has no Face99. Reselect it.", errors)
+        self.assertEqual([t for t in errors if "end of the sweep" in t], [])
+
+    def test_sizes_on_the_section_are_not_swept_wins(self):
+        bar, _, start, _, _ = self.section_job()
+        for kind in ("Mesh Size", "Refine Near", "Transfinite Edges"):
+            for sub in (start, self.on_face(bar, start, "Edge")):
+                self.make_pick(kind, bar, sub)
+        self.assertEqual([t for t in self.problems("warning") if "swept, and that wins" in t], [])
+
+    def test_sizes_elsewhere_get_the_hint(self):
+        bar, _, start, _, side = self.section_job()
+        for kind in ("Mesh Size", "Refine Near", "Transfinite Edges"):
+            item = self.make_pick(kind, bar, side if kind != "Transfinite Edges" else self.on_face(bar, side, "Edge"))
+            text = f"{kind} {item.Label}: Bar is swept, and that wins; the {kind} does nothing inside it."
+            self.assertIn(f"{text} Pick its section (Bar.{start}) instead.", self.problems("warning"))
+
+    def test_closed_sweep_gets_no_hint(self):
+        bar, _ = self.swept_job(self.tube())
+        item = objects.make_mesh_size(self.study, 2.0, [(bar, "Face1")])
+        self.assertIn(
+            f"Mesh Size {item.Label}: Bar is swept, and that wins; the Mesh Size does nothing inside it.",
+            self.problems("warning"),
+        )
+
+    def test_structured_pick_on_another_face_is_refused_as_today(self):
+        bar, _, _, _, side = self.section_job()
+        for kind in ("Transfinite Body", "Recombine"):
+            item = self.make_pick(kind, bar, side)
+            self.assertIn(f"{kind} {item.Label}: pick whole solids in a 3D Study (Bar.{side}).", self.problems("error"))
+
+    def test_skin_layer_on_another_sub_element_names_the_section(self):
+        bar, _, start, end, side = self.section_job()
+        for sub in (side, self.on_face(bar, start, "Edge"), self.on_face(bar, start, "Vertex")):
+            item = self.make_pick("Skin Layer", bar, sub)
+            text = f"Skin Layer {item.Label}: pick whole conductors, or its section (Bar.{start}), not Bar.{sub}."
+            self.assertIn(text, self.problems("error"))
+
+    def test_skin_layer_on_a_body_that_is_not_swept_keeps_its_text(self):
+        a = self.box("A")
+        item = objects.make_skin_layer(self.study, [(a, "Face1")])
+        self.assertIn(f"Skin Layer {item.Label}: pick whole conductors, not A.Face1.", self.problems("error"))
+
+    def test_structured_section_is_not_a_structured_swept_body(self):
+        bar, w, start, _, _ = self.section_job()
+        self.make_pick("Transfinite Body", bar, start)
+        self.assertEqual([t for t in self.problems("error") if "swept or structured" in t], [])
+        whole = objects.make_transfinite_body(self.study, [bar])
+        text = f"Swept Body {w.Label}: Bar also has Transfinite Body {whole.Label}; a body is swept or structured, not both."
+        self.assertIn(text, self.problems("error"))
+
+    def test_two_structured_sections_clash(self):
+        bar, _, start, _, _ = self.section_job()
+        a = self.make_pick("Transfinite Body", bar, start)
+        b = self.make_pick("Transfinite Body", bar, start)
+        self.assertIn(f"Bar.{start} is in Transfinite Body {a.Label} and {b.Label}.", self.problems("error"))
+
+    def test_one_section_edge_in_two_transfinite_edges(self):
+        bar, _, start, _, _ = self.section_job()
+        edge = self.on_face(bar, start, "Edge")
+        a = self.make_pick("Transfinite Edges", bar, edge)
+        b = self.make_pick("Transfinite Edges", bar, edge)
+        self.assertIn(f"Bar.{edge} is in Transfinite Edges {a.Label} and {b.Label}.", self.problems("error"))
+
+    def test_corner_off_the_section_is_refused(self):
+        bar, _, start, end, _ = self.section_job()
+        item = self.make_pick("Transfinite Body", bar, start)
+        corner = self.on_face(bar, end, "Vertex")
+        item.Corners = [(bar, corner)]
+        self.assertIn(
+            f"Transfinite Body {item.Label}: corner Bar.{corner} is on none of its structured faces.",
+            self.problems("error"),
+        )
+
+    def test_structured_section_needs_no_transfinite_edges(self):
+        bar, _, start, _, _ = self.section_job()
+        self.make_pick("Transfinite Body", bar, start)
+        self.assertEqual([t for t in self.problems("error") if "without Transfinite Edges" in t], [])
+
+    def test_refine_near_on_the_section_outside_its_limit(self):
+        bar, _, start, _, _ = self.section_job()
+        other = self.box("Other", x=100)
+        near = objects.make_refine_near(self.study, [(bar, self.on_face(bar, start, "Edge"))], limit_to=[other])
+        self.assertIn(
+            f"Refine Near {near.Label}: Bar is not in its Limit to list; it does nothing in the section of Bar.",
+            self.problems("warning"),
+        )
+        near.LimitTo = [bar]
+        self.assertEqual([t for t in self.problems("warning") if "Limit to list" in t], [])
+
+    def test_second_skin_layer_on_the_section_warns(self):
+        bar, _, start, _, _ = self.section_job()
+        a = self.make_pick("Skin Layer", bar, start)
+        b = self.make_pick("Skin Layer", bar, start)
+        texts = self.problems("warning")
+        self.assertTrue(
+            any(t.startswith(f"Skin Layer {b.Label}: Bar already has Skin Layer {a.Label};") for t in texts)
+        )
+        self.assertFalse(any(t.startswith(f"Skin Layer {a.Label}: Bar already") for t in texts))
+
+    def test_skin_layer_combines_with_a_structured_or_recombined_section(self):
+        bar, _, start, _, _ = self.section_job()
+        self.make_pick("Skin Layer", bar, start)
+        self.make_pick("Transfinite Body", bar, start)
+        self.make_pick("Recombine", bar, start)
+        texts = self.problems("warning")
+        self.assertEqual([t for t in texts if "is structured, and that wins" in t or "is recombined" in t], [])
+
+    def test_skin_layer_on_the_section_deeper_than_half(self):
+        bar, _, start, _, _ = self.section_job()
+        item = objects.make_skin_layer(self.study, [(bar, start)], 10)
+        self.assertTrue(any(t.startswith(f"Skin Layer {item.Label}: the layer (") for t in self.problems("warning")))
+
+    def test_section_items_lists_every_section_pick(self):
+        bar, _, start, end, side = self.section_job()
+        edge = self.on_face(bar, start, "Edge")
+        other = self.box("Other", x=100)
+        size = self.make_pick("Mesh Size", bar, start)
+        near = objects.make_refine_near(self.study, [(bar, edge)], limit_to=[other])
+        self.make_pick("Mesh Size", bar, side)  # not a section pick
+        self.make_pick("Recombine", bar, end)  # the end is an error, not a section pick
+        whole = self.make_pick("Skin Layer", bar, "")
+        self.assertEqual(
+            [(i.Name, b.Name, k, subs) for i, b, k, subs in validation.section_items(self.study)],
+            [(size.Name, bar.Name, 0, [start]), (near.Name, bar.Name, 0, [edge])],
+        )
+        self.assertNotIn(whole.Name, [i.Name for i, *_ in validation.section_items(self.study)])
+
     def test_swept_takes_the_skin(self):
         bar, _ = self.swept_job()
         objects.make_skin_layer(self.study, [(bar, "")], 1)
@@ -2603,27 +2814,37 @@ class StudyTest(unittest.TestCase):
         )
         self.assertEqual([t for t in self.problems("error") if "sliding interface" in t], [text])
 
+    def side_of(self, body):
+        """(the start face of the sweep of body, a face that is neither its start nor its end, an edge of that face)."""
+        (s,) = validation.swept_sections(self.study)[body.Name]
+        side = next(f"Face{k}" for k in range(1, 7) if f"Face{k}" not in (s.start, s.end))
+        return s.start, side, self.on_face(body, side, "Edge")
+
     def test_swept_body_wins_over_mesh_size(self):
         a = self.box("A")
         objects.make_air_region(self.study)
         objects.make_swept_body(self.study, [(a, "")])
-        size = objects.make_mesh_size(self.study, 2.0, [(a, "Face1")])
-        near = objects.make_refine_near(self.study, [(a, "Face1")])
+        start, side, _ = self.side_of(a)  # the cube's Face1 may be its start face, which is a section pick
+        size = objects.make_mesh_size(self.study, 2.0, [(a, side)])
+        near = objects.make_refine_near(self.study, [(a, side)])
         texts = self.problems("warning")
+        hint = f" Pick its section (A.{start}) instead."
         self.assertIn(
-            f"Mesh Size {size.Label}: A is swept, and that wins; the Mesh Size does nothing inside it.", texts
+            f"Mesh Size {size.Label}: A is swept, and that wins; the Mesh Size does nothing inside it.{hint}", texts
         )
         self.assertIn(
-            f"Refine Near {near.Label}: A is swept, and that wins; the Refine Near does nothing inside it.", texts
+            f"Refine Near {near.Label}: A is swept, and that wins; the Refine Near does nothing inside it.{hint}", texts
         )
 
     def test_swept_body_wins_over_transfinite_edges(self):
         a = self.box("A")
         objects.make_air_region(self.study)
         objects.make_swept_body(self.study, [(a, "")])
-        edges = objects.make_transfinite_edges(self.study, 4, [(a, "Edge1")])
+        start, _, edge = self.side_of(a)
+        edges = objects.make_transfinite_edges(self.study, 4, [(a, edge)])
         self.assertIn(
-            f"Transfinite Edges {edges.Label}: A is swept, and that wins; the Transfinite Edges does nothing inside it.",
+            f"Transfinite Edges {edges.Label}: A is swept, and that wins; the Transfinite Edges does nothing inside it."
+            f" Pick its section (A.{start}) instead.",
             self.problems("warning"),
         )
 
