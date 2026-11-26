@@ -2567,3 +2567,165 @@ CASES += [
     ),
 ]
 AFTER.update({"PL-01": pl01_after, "PL-02": pl02_after, "PL-03": pl03_after, "PL-04": pl04_after, "PL-S1": pls1_after})
+
+
+# --- Section items (swept section mesh, Stage 2) -----------------------------------------------------------------------
+# A Swept Body whose start face (its section) carries mesh items: Skin Layer, Transfinite Body, Transfinite Edges,
+# Recombine, Mesh Size, Refine Near. Today's copy (build_catalogue) deletes those items and keeps the Swept Body, so the
+# left picture is the automatic section, the right one the section the items ask for.
+
+
+def section_study(then, path_size=0.0):
+    """items(study, body) of bar_study: a Swept Body, then then(study, body, start) with the name of its section face."""
+
+    def items(study, body):
+        objects.make_swept_body(study, [(body, "")], path_size=path_size)
+        study.Document.recompute()
+        (section,) = validation.swept_sections(study)[body.Name]
+        then(study, body, section.start)
+
+    return items
+
+
+def section_skin(study, body, face, f):
+    """A copper Skin Layer at f Hz on the section face of body."""
+    item = objects.make_skin_layer(study, [(body, face)])
+    item.Frequency, item.Conductivity, item.RelativePermeability = f, COPPER, 1.0
+    item.SkinDepth = objects.skin_depth(f, COPPER, 1.0)
+    study.Document.recompute()
+    return item
+
+
+def whole_pick(item, body, face):
+    """item (a Transfinite Body or Recombine of the whole body) picking only face of body."""
+    item.References = [(body, face)]
+    item.Document.recompute()
+    return item
+
+
+def section_subs(body, face, kind):
+    """The names of the Edges or Vertexes of face of body, in the face's order."""
+    shape = geometry.global_shape(body)
+    pool = shape.Edges if kind == "Edge" else shape.Vertexes
+    parts = shape.getElement(face).Edges if kind == "Edge" else shape.getElement(face).Vertexes
+    return [f"{kind}{next(k for k, p in enumerate(pool, 1) if p.isSame(part))}" for part in parts]
+
+
+def ss_bar(name, then):
+    return bar_study(name, section_study(then, 4.0), size=2, pad=30, air_size=8, label="Body")
+
+
+def ss_wire(name, then):
+    shape = Part.makeCylinder(3, 100)
+    return bar_study(name, section_study(then, 5.0), size=2, pad=20, shape=shape, air_size=8, label="Body")
+
+
+def ss01():
+    return ss_bar("SS-01", lambda study, body, start: section_skin(study, body, start, 1000))
+
+
+def ss02():
+    def then(study, body, start):
+        whole_pick(objects.make_transfinite_body(study, [body]), body, start)
+        shape = geometry.global_shape(body)
+        long_edge = next(n for n in section_subs(body, start, "Edge") if abs(shape.getElement(n).Length - 10) < 1e-6)
+        objects.make_transfinite_edges(study, 9, [(body, long_edge)])
+
+    return ss_bar("SS-02", then)
+
+
+def ss03():
+    def then(study, body, start):
+        whole_pick(objects.make_transfinite_body(study, [body]), body, start)
+        section_skin(study, body, start, 100000)
+
+    return catalogue_study("SS-03", "bend", "rect", size=0.75, items=section_study(then))
+
+
+def ss04():
+    return ss_wire("SS-04", lambda study, body, start: whole_pick(objects.make_recombine(study, [body]), body, start))
+
+
+def ss05():
+    def then(study, body, start):
+        objects.make_mesh_size(study, 0.3, [(body, section_subs(body, start, "Edge")[0])])
+
+    return ss_wire("SS-05", then)
+
+
+def ss06():
+    def then(study, body, start):
+        objects.make_mesh_size(study, 0.3, [(body, section_subs(body, start, "Edge")[0])])
+        corner = section_subs(body, start, "Vertex")[2]  # a corner away from that edge
+        objects.make_refine_near(study, [(body, corner)], fine=0.2, coarse=0.75, growth=2.0)
+
+    return catalogue_study("SS-06", "bend", "rect", size=0.75, items=section_study(then))
+
+
+SS_BAR_CUT = {**SW_CUT, "across": {"clip": "z", "at": 50.0, "zoom": (-8, -5, 8, 5)}}
+SS_WIRE_CUT = {
+    "clip": "y",
+    "at": 0.0,
+    "zoom": (-8, -4, 8, 104),
+    "across": {"clip": "z", "at": 50.0, "zoom": (-6, -6, 6, 6)},
+}
+SS_BEND_CUT = {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-5, -4, 5, 4)}}
+CASES += [
+    (
+        "SS-01",
+        "3D copper busbar 10 x 4 x 100 (size 2, path 4) in a Padding Box Air Region: Swept Body and a Skin Layer 1 kHz"
+        " (δ 2.09) picking its start face: the skin grades the section only, the steps along z stay equal; cut at"
+        " y = 0 and across at z = 50",
+        ss01,
+        "meshes",
+        SS_BAR_CUT,
+    ),
+    (
+        "SS-02",
+        "SS-01's busbar: Transfinite Body on the start face and Transfinite Edges 9 elements on one long edge of it: a"
+        " grid of 9 across; cut at y = 0 and across at z = 50",
+        ss02,
+        "meshes",
+        SS_BAR_CUT,
+    ),
+    (
+        "SS-03",
+        f"An open Part Sweep of a 6 x 3 rectangle along {BEND} (size 0.75): Transfinite Body and a copper Skin Layer at"
+        " 100 kHz (δ 0.21) on the start face: a structured, skinned section round the bend; cut at y = 0",
+        ss03,
+        "meshes",
+        SS_BEND_CUT,
+    ),
+    (
+        "SS-04",
+        "3D round wire r 3 x 100 (size 2, path 5): Recombine on the start face: hexahedra, not prisms; cut at y = 0",
+        ss04,
+        "meshes",
+        SS_WIRE_CUT,
+    ),
+    (
+        "SS-05",
+        "SS-04's wire: Mesh Size 0.3 on the circle of the start face: a fine rim, graded in; cut at y = 0",
+        ss05,
+        "meshes",
+        SS_WIRE_CUT,
+    ),
+    (
+        "SS-06",
+        f"SW-18's bend ({BEND}, size 0.75): Mesh Size 0.3 on one edge of the start face and Refine Near (fine 0.2) on a"
+        " corner of it: a free section, fine near both; cut at y = 0",
+        ss06,
+        "meshes",
+        SS_BEND_CUT,
+    ),
+]
+AFTER.update(
+    {
+        "SS-01": catalogue_after(HEXAHEDRA),
+        "SS-02": catalogue_after(HEXAHEDRA),
+        "SS-03": catalogue_after(HEXAHEDRA),
+        "SS-04": catalogue_after(HEXAHEDRA),
+        "SS-05": catalogue_after(SWEPT_CELLS),
+        "SS-06": catalogue_after(SWEPT_CELLS),
+    }
+)

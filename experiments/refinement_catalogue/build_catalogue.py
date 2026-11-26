@@ -1,6 +1,7 @@
 r"""The refinement catalogue (spec 9): each row of rows.CASES is built as a Study, its set-up saved, meshed with
 its Refine Near, Air Grading, Skin Layer and Swept Body items ("new") and again with them deleted ("today"), and its pictures drawn.
 An SW row's today copy deletes only its Swept Body items, so it keeps the graded Skin Layer the sweep replaces.
+An SS row's today copy deletes the items that pick on the section and keeps the Swept Body.
 A PL row's today copy keeps its Skin Layers with Prism layers off.
 
 Run: pixi run -e addon python experiments/refinement_catalogue/build_catalogue.py [--only ID ...]
@@ -103,11 +104,15 @@ def run(row):
             items = objects.refine_items(study) + objects.air_gradings(study) + objects.skin_layers(study)
             if name.startswith("SW-"):  # today for a swept body: the graded Skin Layer (or the plain mesh) it replaces
                 items = []
+            swept = objects.swept_bodies(study)
+            if name.startswith("SS-"):  # today for section items: the Swept Body alone, its section automatic
+                items = list({i.Name: i for i, *_ in validation.section_items(study)}.values())
+                swept = []
             if name.startswith("PL-"):  # today for prism layers: the same Skin Layers, graded
                 items = []
                 for skin in objects.skin_layers(study):
                     skin.QuadLayers = False
-            for item in items + objects.swept_bodies(study):
+            for item in items + swept:
                 study.Document.removeObject(item.Name)
             study.Document.recompute()
             today, out["today"] = mesh_into(study, os.path.join(OUT, name, "today"), name, picture)

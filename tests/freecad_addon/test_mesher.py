@@ -1961,9 +1961,10 @@ class MesherTest(unittest.TestCase):
 
     SIDE_BOX = (0, -3, -3, 3, 7, 10)  # the row of 3 bars, its ends x = 0 and x = 3 on the box: cuts of the domain
 
-    def side_seam_bar(self, skin=None):
+    def side_seam_bar(self, skin=None, section=None):
         """The bar x 0..1, y 0..1 swept along z 0..4 (MAT_ID 1), copied by x + 1 and x + 2: its side x = 1 meets the
-        copy's side x = 0. Its faces toward the free side: y = 0, y = 1 and both ends."""
+        copy's side x = 0. Its faces toward the free side: y = 0, y = 1 and both ends. section: the "section" block of
+        its solid."""
         write_box(self.geo("cell_1.brep"), 0, 0, 0, 1, 1, 4)
         write_rect(self.geo("sweep_1_1.brep"), 0, 0, 0, 1, 1)
 
@@ -1973,6 +1974,8 @@ class MesherTest(unittest.TestCase):
         files = write_faces(self.geo("cell_1.brep"), os.path.join(self.dir, "geometry"), "swept_free_1", free)
         bar = swept("sweep_1_1.brep", name="Bar", path_size=1.0, section_size=0.25, recombine=False, advance=4.0)
         bar["skin"] = skin
+        if section:
+            bar["solids"][0]["section"] = section
         bar["free_faces"] = ["geometry/" + f for f in files]
         cell = {"volume": self.vol(1, "Bar", "cell_1.brep", size=0.25), "swept": bar}
         shifts = [[1, 0, 0, k, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] for k in range(3)]
@@ -1998,6 +2001,22 @@ class MesherTest(unittest.TestCase):
         x = sorted({round(float(v), 6) for v in p[:, 0]})
         steps = [b - a for a, b in zip(x, x[1:])]
         self.assertGreater(min(steps), 0.2)  # the cut sides x = 0, 1, 2, 3: no skin
+
+    def test_swept_cell_with_a_section_skin(self):
+        section = {
+            "sizes": [],
+            "refine": [],
+            "transfinite": {"structured": False, "corner_files": [], "edges": []},
+            "recombine": False,
+            "skin": {"depth": 0.2, "per_depth": 2.0, "layer": 2.0},
+        }
+        p = self.side_seam_bar(section=section)  # the section's skin, the body has none; asserts conformal, hexahedra
+        y = sorted({round(float(v), 6) for v in p[:, 1]})
+        self.assertAlmostEqual(y[1] - y[0], 0.1, delta=0.025)  # the free sides y = 0 and y = 1: the skin
+        self.assertAlmostEqual(y[-1] - y[-2], 0.1, delta=0.025)
+        x = sorted({round(float(v), 6) for v in p[:, 0]})
+        steps = [b - a for a, b in zip(x, x[1:])]
+        self.assertGreater(min(steps), 0.2)  # the cut curves x = 0, 1, 2, 3 of the section: no skin rows
 
     def test_swept_free_face_split_in_the_cell_model_keeps_its_skin(self):
         # the bar x 0..1, y 0..1, z 0..4 and a block x 0..0.5, y 1..2, z 0..4 as a second cell object, one copy: the
