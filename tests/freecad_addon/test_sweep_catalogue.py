@@ -25,6 +25,36 @@ def test_recognised(case):
         assert [pieces_text(s) for s in result] == [case.expect] * len(result)
 
 
+OPEN = [c for c in CASES if c.expect not in REFUSALS and "closed" not in c.expect]
+
+
+def _pieces(sweep):
+    return [
+        (
+            tuple(round(x, 6) for x in p.origin),
+            tuple(round(x, 6) for x in p.axis),
+            round(p.angle, 6),
+            round(p.advance, 6),
+        )
+        for p in sweep.pieces
+    ]
+
+
+@pytest.mark.parametrize("case", OPEN, ids=case_id)
+def test_recognised_from_its_section_face(case):
+    """A Study passes the section face the user selected: the start face of the recogniser's own choice gives the
+    same pieces, and the other end face is a section face too, the start and the end swapped."""
+    shape = build(case)
+    first = sweeps.recognise_body(shape)
+    names = sweeps.section_names(shape, first)
+    given = sweeps.recognise_body(shape, [start for start, _ in names])
+    assert not isinstance(given, str), given
+    assert [(s.profile, s.end, _pieces(s)) for s in given] == [(s.profile, s.end, _pieces(s)) for s in first]
+    back = sweeps.recognise_body(shape, [end for _, end in names])
+    assert not isinstance(back, str), back
+    assert [(s.profile, s.end) for s in back] == [(s.end, s.profile) for s in first]
+
+
 def test_two_bars_are_two_sweeps():
     assert len(sweeps.recognise_body(build(Case("two_bars", "rect", 1.0, "straight", False)))) == 2
 

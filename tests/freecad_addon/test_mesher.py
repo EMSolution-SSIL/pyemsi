@@ -1768,14 +1768,18 @@ class MesherTest(unittest.TestCase):
         {"origin": [0.0, 20.0, 0.0], "axis": [-1.0, 0.0, 0.0], "angle": 0.0, "advance": 30.0},
     ]
 
-    def bent_busbar(self, box):
+    def bent_busbar(self, box, section_skin=False):
         """The bent busbar 10 x 4 along line 30 + arc r 20 90 degrees + line 30, with a skin, its section a grid, in the
-        air box at 8."""
+        air box at 8. section_skin: the skin in the solid's "section" block (a Skin Layer on the section face), not in
+        the entry."""
         write_bent_busbar(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 15, 25, -2, 2, 30)
         write_box(self.geo("air.brep"), *box)
         air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 8.0}
         skin_ = {"depth": 1.0, "per_depth": 2.0, "layer": 3.0}
-        bar = swept_chain("sweep_1_1.brep", self.BEND_PIECES, skin=skin_, section=GRID)
+        if section_skin:
+            bar = swept_chain("sweep_1_1.brep", self.BEND_PIECES, section={**GRID, "skin": skin_})
+        else:
+            bar = swept_chain("sweep_1_1.brep", self.BEND_PIECES, skin=skin_, section=GRID)
         r = self.run_job([self.vol(1, "Bend", "vol_1.brep", size=2.0)], air=air, extra={"swept": [bar]})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.open_msh()
@@ -1798,6 +1802,11 @@ class MesherTest(unittest.TestCase):
         self.assertIn("Swept Body Bend: a side of MAT_ID 1 is a cut in one piece and real in another", r.stderr)
         x = sorted({round(float(p[0]), 6) for p in self.bar_nodes() if p[1] < -1e-6})  # leg 1
         self.assertAlmostEqual(x[-1] - x[-2], 0.5, delta=0.125)  # the outer curve is skinned though cut in leg 1
+
+    def test_swept_chain_mixed_real_sides_with_a_section_skin(self):
+        """As above, the skin on the section face: the same note."""
+        r = self.bent_busbar((-40, -40, -12, 65, 75, 24), section_skin=True)
+        self.assertIn("Swept Body Bend: a side of MAT_ID 1 is a cut in one piece and real in another", r.stderr)
 
     RACETRACK_PIECES = [  # as sweeps.recognise gives them for the racetrack (test_sweeps)
         {"origin": [0.0, -10.0, 0.0], "axis": [1.0, 0.0, 0.0], "angle": 0.0, "advance": 30.0},
@@ -1994,10 +2003,10 @@ class MesherTest(unittest.TestCase):
 
     SIDE_BOX = (0, -3, -3, 3, 7, 10)  # the row of 3 bars, its ends x = 0 and x = 3 on the box: cuts of the domain
 
-    def side_seam_bar(self, skin=None, section=None):
+    def side_seam_bar(self, skin=None, section=None, types=("Hexahedron 8",)):
         """The bar x 0..1, y 0..1 swept along z 0..4 (MAT_ID 1), copied by x + 1 and x + 2: its side x = 1 meets the
         copy's side x = 0. Its faces toward the free side: y = 0, y = 1 and both ends. section: the "section" block of
-        its solid."""
+        its solid; types: the bar's element types."""
         write_box(self.geo("cell_1.brep"), 0, 0, 0, 1, 1, 4)
         write_rect(self.geo("sweep_1_1.brep"), 0, 0, 0, 1, 1)
 
@@ -2015,7 +2024,7 @@ class MesherTest(unittest.TestCase):
         r = self.group_job(cell, shifts, self.SIDE_BOX, air_size=1.0)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.open_msh()
-        self.assertEqual(set(self.element_counts(5)), {"Hexahedron 8"})
+        self.assertEqual(set(self.element_counts(5)), set(types))
         self.assertEqual(inner_free_faces(self.SIDE_BOX), [])
         self.assertGreater(self.min_sicn(), 0)
         return gmsh.model.mesh.getNodesForPhysicalGroup(3, 5)[1].reshape(-1, 3)
@@ -2025,6 +2034,11 @@ class MesherTest(unittest.TestCase):
         x = sorted({round(float(v), 6) for v in p[:, 0]})
         for a, b in zip(x, x[1:]):  # section size 0.25 across the row: 12 equal steps
             self.assertAlmostEqual(b - a, 0.25, delta=1e-6)
+
+    def test_swept_side_seam_without_section_items_is_conformal(self):
+        """The default cell: no items on its section face, so free triangles swept to prisms; the opposite seam sides,
+        meshed freely, still meet the copies' node for node."""
+        self.side_seam_bar(types=("Prism 6",))
 
     def test_swept_side_seam_with_skin_skins_only_the_free_sides(self):
         p = self.side_seam_bar({"depth": 0.2, "per_depth": 2.0, "layer": 2.0}, section=GRID)

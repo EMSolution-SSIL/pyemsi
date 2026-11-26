@@ -2257,6 +2257,34 @@ def main():
     App.closeDocument(pick3_doc.Name)
     App.setActiveDocument(doc.Name)
     log.append("picking on the drawing ok")
+    # A swept cell: its section face clicked on the group's drawing is added as the cell's own face.
+    sweep_doc = App.newDocument("SweptCell")
+    sweep_study = objects.make_study(sweep_doc, "3D")
+    App.setActiveDocument(sweep_doc.Name)
+    corners = [App.Vector(19, 0, -2), App.Vector(21, 0, -2), App.Vector(21, 0, 2), App.Vector(19, 0, 2)]
+    sector = sweep_doc.addObject("Part::Feature", "Sector")  # 2 × 4 at rc 20, 0° to 45°
+    sector.Shape = Part.Face(Part.makePolygon(corners + corners[:1])).revolve(App.Vector(), App.Vector(0, 0, 1), 45)
+    rotate = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 45, "count": 8}
+    ring = objects.make_symmetric_group(sweep_study, [sector], rules=[rotate], name="Ring")
+    swept_cell = objects.make_swept_body(sweep_study, [(sector, "")])
+    sweep_doc.recompute()
+    (cell_section,) = validation.swept_sections(sweep_study)[sector.Name]
+    start_face = geometry.global_shape(sector).getElement(cell_section.start)
+    on_drawing = next(
+        f"Face{k}"
+        for k, f in enumerate(geometry.global_shape(ring).Faces, 1)
+        if (f.CenterOfMass - start_face.CenterOfMass).Length < 1e-6
+    )
+    panel = taskpanels.ItemPanel(swept_cell)
+    assert opened.pop() is panel
+    click(sweep_doc, ring, on_drawing)
+    panel.add_start()
+    assert panel.start == [(sector, cell_section.start)], (on_drawing, panel.start)
+    panel.close()
+    Gui.Selection.clearSelection()
+    App.closeDocument(sweep_doc.Name)
+    App.setActiveDocument(doc.Name)
+    log.append("swept cell section face ok")
     App.closeDocument(doc.Name)
 
     # A face clicked on a link body arrives as a pick the Mesh Size panel takes, also for a link inside a Part.

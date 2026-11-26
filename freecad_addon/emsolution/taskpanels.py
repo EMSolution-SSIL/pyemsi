@@ -1504,8 +1504,10 @@ class ItemPanel:
         self.start_list.addItems([objects.ref_label(b, f) for b, f in self.start])
 
     def add_start(self):
-        """The faces picked are start faces; one per solid is checked by Validate."""
-        new = [(b, s) for b, s in selected_faces() if (b.Name, s) not in {(x.Name, y) for x, y in self.start}]
+        """The faces picked are section faces, a click on a Symmetric Group's drawing moved to the cell's face. Validate
+        checks that each solid with end faces has one, and no more."""
+        picked = objects.to_cells(objects.owner_study(self.obj), selected_faces())
+        new = [(b, s) for b, s in picked if (b.Name, s) not in {(x.Name, y) for x, y in self.start}]
         if not new:
             warn("Nothing new to add: pick faces of the bodies in the 3D view.")
         self.start += new

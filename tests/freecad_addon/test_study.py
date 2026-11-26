@@ -2850,9 +2850,13 @@ class StudyTest(unittest.TestCase):
                 " prism layers."
             ],
         )
-        cases.swept(self.study, [(body, "")])
+        swept = cases.swept(self.study, [(body, "")])
         self.assertFalse(self.skin_texts(item, "warning"))  # the hint goes; the whole-body pick is an error now
-        self.assertTrue(self.skin_texts(item, "error"))
+        ((_, (face,)),) = swept.StartFace
+        self.assertEqual(
+            self.skin_texts(item, "error"),
+            [f"Skin Layer {item.Label}: Wire is swept; pick its section face Wire.{face} instead of the whole body."],
+        )
 
     def test_prism_layers_cut_by_a_periodic_boundary(self):
         """A wire along X from one end of a Box Air Region with a Linear interface to the other: its ends lie on the
@@ -2964,6 +2968,47 @@ class StudyTest(unittest.TestCase):
             " none."
         )
         self.assertIn(text, self.problems("error"))
+
+    def test_swept_body_of_two_solids_with_both_section_faces(self):
+        shape = Part.makeCompound([Part.makeBox(2, 2, 20), Part.makeBox(2, 2, 20, App.Vector(10, 0, 0))])
+        both = self.shape_body("Both", shape)
+        objects.make_air_region(self.study)
+        item = cases.swept(self.study, [(both, "")])
+        self.assertEqual(len([s for _, subs in item.StartFace for s in subs]), 2)
+        self.assertFalse(self.swept_texts(item, "error"))
+
+    def ring_and_rod(self):
+        """A body of a closed ring (a torus) and an open rod (a cylinder) beside it, in an Air Region."""
+        shape = Part.makeCompound([Part.makeTorus(20, 3), Part.makeCylinder(3, 20, App.Vector(50, 0, 0))])
+        body = self.shape_body("Both", shape)
+        objects.make_air_region(self.study)
+        return body
+
+    def test_swept_ring_and_rod_needs_the_rods_section_face_only(self):
+        """The ring has no end face and is not counted: the rod is the one solid that needs its section face."""
+        both = self.ring_and_rod()
+        item = objects.make_swept_body(self.study, [(both, "")])
+        self.assertEqual(
+            self.swept_texts(item, "error"),
+            [f"Swept Body {item.Label}: select the section face of Both (a flat end face of it)."],
+        )
+        (rod,) = [x for x in validation.swept_sections(self.study)[both.Name] if x.start is not None]
+        item.StartFace = [(both, (rod.start,))]
+        self.assertFalse(self.swept_texts(item, "error"))
+
+    def test_swept_body_with_two_section_faces_on_one_solid(self):
+        """Both end faces of a bar listed: one is its section face."""
+        a = self.box("A")
+        objects.make_air_region(self.study)
+        item = objects.make_swept_body(self.study, [(a, "")])
+        (section,) = validation.swept_sections(self.study)[a.Name]
+        item.StartFace = [(a, (section.start, section.end))]
+        self.assertEqual(
+            self.swept_texts(item, "error"),
+            [f"Swept Body {item.Label}: A has more than one section face on one solid. Keep one."],
+        )
+        item.StartFace = [(a, (section.start,))]
+        self.assertFalse(self.swept_texts(item, "error"))
 
     def test_swept_body_on_a_face_is_refused(self):
         a = self.box("A")
@@ -3174,7 +3219,8 @@ class StudyTest(unittest.TestCase):
         item = objects.make_swept_body(self.study, [(ring, "")])
         item.StartFace = [(ring, ("Face1",))]
         self.assertIn(
-            f"Swept Body {item.Label}: Ring is a closed ring; it has no section face to select. Remove the section face.",
+            f"Swept Body {item.Label}: Ring is a closed ring; it has no section face to select. Remove the section"
+            " face.",
             self.problems("error"),
         )
 

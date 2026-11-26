@@ -445,7 +445,8 @@ def _skin_layers(study, included, bodies, r, sections=None):
                     [(b, "")],
                 )
                 continue
-            quads = s.QuadLayers and not (three and b.Name in swept)  # a swept body's section has quads of its own
+            # a swept closed ring's skin is quad rows in its section (Prism layers ticked), never prism layers
+            quads = s.QuadLayers and not (three and b.Name in swept)
             kind, fill = ("prism", "tetrahedra") if three else ("quad", "triangles")
             if quads and b.Name in recombined:
                 r.warning(
@@ -523,6 +524,11 @@ def _held_solids(shape, faces):
     """The indices of the solids of shape that hold one of faces (names of shape's faces)."""
     given = [shape.getElement(s) for s in faces]
     return {k for k, solid in enumerate(shape.Solids) if any(f.isSame(g) for f in solid.Faces for g in given)}
+
+
+def _faces_on(solid, shape, faces):
+    """How many of faces (names of shape's faces) are faces of solid, one of shape's solids."""
+    return sum(1 for s in faces if any(f.isSame(shape.getElement(s)) for f in solid.Faces))
 
 
 def swept_sections(study, found=None, meshed=None):
@@ -762,24 +768,30 @@ def _swept_bodies(study, included, bodies, r, sections=None):
                 held = _held_solids(shape, starts)
                 if not isinstance(alone, str) and any(alone[k].closed for k in held):
                     r.error(
-                        f"Swept Body {w.Label}: {name} is a closed ring; it has no section face to select. Remove the section"
-                        " face.",
+                        f"Swept Body {w.Label}: {name} is a closed ring; it has no section face to select. Remove the"
+                        " section face.",
                         w,
                         [(b, "")],
                     )
                     continue
+            if any(_faces_on(solid, shape, starts) > 1 for solid in shape.Solids):  # recognise_body takes the first
+                r.error(
+                    f"Swept Body {w.Label}: {name} has more than one section face on one solid. Keep one.", w, [(b, "")]
+                )
+                continue
             if isinstance(result, str):
                 r.error(f"Swept Body {w.Label}: {name} is not a sweep: {result}.", w, [(b, "")])
                 continue
             held = _held_solids(shape, starts)
-            missing = sum(1 for k, s in enumerate(result) if not s.closed and k not in held)
+            ends = [k for k, s in enumerate(result) if not s.closed]  # a closed ring has no section face to select
+            missing = sum(1 for k in ends if k not in held)
             if missing:
-                if len(result) == 1:
+                if len(ends) == 1:
                     text = f"select the section face of {name} (a flat end face of it)."
                 else:
                     text = (
                         f"select the section face of each solid of {name} (a flat end face); {missing} of"
-                        f" {len(result)} have none."
+                        f" {len(ends)} have none."
                     )
                 r.error(f"Swept Body {w.Label}: {text}", w, [(b, "")])
                 continue
