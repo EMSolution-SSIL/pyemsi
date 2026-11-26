@@ -108,8 +108,9 @@ A **section pick** is a reference of an item to the section face itself, or to a
 else on a swept body is as today.
 
 Picks never choose the sweep (design call, after the builder check). The start face is the one the recogniser gives
-for the Swept Body's Start face, or its own choice when Start face is empty, exactly as today. A body with several
-readings (a box, a plate) is therefore not turned by a Mesh Size on one of its side faces.
+for the Swept Body's Start face, or its own choice when Start face is empty, exactly as today. (withdrawn 2026-11-27
+for "its own choice": every swept solid with end faces needs its section face selected; see the 2026-11-27 note
+4.1.) A body with several readings (a box, a plate) is therefore not turned by a Mesh Size on one of its side faces.
 - An item that picks the end face of the sweep (the face opposite the start), or its edges or vertices, gets a
   Validate message that names the section (changed in Stage 2, 2026-11-26, after the whole-branch review):
   - Transfinite Body, Recombine, Skin Layer: an error, `<Item> <label>: <body>.<FaceB> is the end of the sweep; its
@@ -152,8 +153,9 @@ A Skin Layer in the section (amended 2026-11-26; design calls the user saw and a
 - The section face is the only sub-element a Skin Layer accepts. Its edges and vertices are not Skin Layer picks: the
   skin goes on every section curve whose side face is real surface, as it does for a whole-body pick.
 - A body with both a section pick and a whole-body pick: the section pick sets the skin in the section, the
-  whole-body pick still grades the path at the real ends. Two section picks of one section: the first Skin Layer is used and
-  Validate warns on the second, as for two Skin Layers on one swept body today.
+  whole-body pick still grades the path at the real ends (withdrawn 2026-11-27: the whole-body pick is a Validate
+  error and nothing grades the path; see the 2026-11-27 note 4.3). Two section picks of one section: the first Skin
+  Layer is used and Validate warns on the second, as for two Skin Layers on one swept body today.
 - (The user's ruling, 2026-11-26) A Skin Layer that picks the section face makes quad rows in the section only when
   its Prism layers checkbox is ticked (the Quad layers of a 2D Skin Layer), and then where the real curves are
   smooth, as in 2D; unticked, or on sharp corners, graded triangles. The whole-body Skin Layer of a swept body is
@@ -225,7 +227,9 @@ through:
 - `"section"."skin"` (amended 2026-11-26) is there when a Skin Layer picks the section face, with the keys of
   `entry["skin"]`. The section mesh uses it in place of `entry["skin"]`; the stations along the path
   (`meshsweep._path`) and the job's `"skinned_faces"` keep reading `entry["skin"]` alone, so a section pick does not
-  grade the path. A section-face Skin Layer is not written to `job["skin"]`.
+  grade the path. (withdrawn 2026-11-27: no station along the path reads `entry["skin"]` any more and
+  `"skinned_faces"` is gone; nothing grades the path, see the 2026-11-27 note 4.3.) A section-face Skin Layer
+  is not written to `job["skin"]`.
 
 - The files are the picked sub-elements, written by `jobwriter.export_subs` from the body (so a rebuilt sweep's picks
   are mapped by `_on_rebuild`, as today) or from the Section face.

@@ -131,6 +131,11 @@ the body. These two keep the swept mesh on the body and conformal with its neigh
   Prism layers ticked for the rows.
 - A Swept Body with no section face selected fails Validate until one is picked.
 - No grading of the path toward real end faces.
+- A closed ring or racetrack of rectangular section was a graded grid of hexahedra and becomes prisms. Until Stage 3
+  gives a ring a Section to pick on, nothing asks for a grid there: a whole-body Recombine gives unstructured quads, a
+  whole-body Skin Layer graded triangles. (added 2026-11-27 after the build)
+- A closed ring with a whole-body Skin Layer had quad rows and now has graded triangles unless Prism layers is ticked.
+  (added 2026-11-27 after the build)
 
 ## 5. Tests and pictures
 
