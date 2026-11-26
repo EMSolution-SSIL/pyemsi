@@ -335,6 +335,8 @@ def main():
         panel = open_item(command, side)
         assert panel.current == [(doc.B, "")], (command, panel.current)
         assert panel.accept()
+        if command == "EMS_SkinLayer":
+            whole_skin = items(study)[-1]  # the whole body of a swept body: refused below
         panel = open_item(command, section.start)
         assert panel.current == [(doc.B, section.start)], (command, panel.current)
         assert panel.accept()
@@ -350,7 +352,10 @@ def main():
         for p in validation.errors(validation.validate(study))
         if p.text.startswith(("Skin Layer", "Recombine", "Transfinite Body"))
     ]
-    assert not section_errors, section_errors
+    whole_error = (
+        f"Skin Layer {whole_skin.Label}: B is swept; pick its section face B.{section.start} instead of the whole body."
+    )
+    assert section_errors == [whole_error], section_errors  # only the whole-body Skin Layer; the section picks are fine
     # corners added in a second step: the vertices of the section only, not the whole body beside its face
     panel = open_item("EMS_TransfiniteBody", section.start)
     Gui.Selection.clearSelection()

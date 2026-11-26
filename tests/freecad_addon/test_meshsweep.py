@@ -984,6 +984,16 @@ def test_wire_with_a_section_skin(tmp_path, capsys):
     assert "so prisms" not in capsys.readouterr().err  # nothing was asked for that the shape refused
 
 
+def test_entry_skin_quads_key_decides_the_rows(tmp_path):
+    """A closed ring's whole-body skin (the entry's skin, no section block) follows its layers checkbox."""
+    write_disc(tmp_path / "wire.brep", 3)
+    rows = section("wire.brep", [0], tmp_path, skin={**SKIN, "quads": True})
+    assert len(rows.quad) > 0 and len(rows.tri) > 0  # rows along the outline, triangles inside
+    graded = section("wire.brep", [0], tmp_path, skin={**SKIN, "quads": False})
+    bare = section("wire.brep", [0], tmp_path, skin=None)
+    assert len(graded.quad) == 0 and len(graded.tri) > len(bare.tri) > 0
+
+
 def test_section_skin_rows_asked_for_on_sharp_corners(tmp_path, capsys):
     meshcommon._noted.clear()
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
