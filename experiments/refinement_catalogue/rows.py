@@ -1,7 +1,8 @@
 """The rows of the refinement catalogue (spec 9): Stage 1 (RN-01..RN-10), Refine Near in ordinary Studies, and Stage 2
 (RN-S1..RN-S6), Refine Near in Studies with Symmetric Groups, Stage 3 (AG-01..AG-S2), Air Grading, and Stage 4
-(SL-01..SL-10), Skin Layer, Swept Body Stages 1 to 4 (SW-01..SW-14, SW-S1..SW-S3) and 3D prism layers (PL-01..PL-04,
-PL-S1). Each row is (id, title, build, expected, picture): build() makes the Study in a new document and returns it;
+(SL-01..SL-10), Skin Layer, Swept Body Stages 1 to 4 (SW-01..SW-14, SW-S1..SW-S3), the Swept Body catalogue of the
+swept section mesh's Stage 1 (SW-15..SW-25d) and 3D prism layers (PL-01..PL-04, PL-S1). Each row is (id, title, build,
+expected, picture): build() makes the Study in a new document and returns it;
 expected is "meshes" or a phrase of the refusal; picture holds the hints of render.render ({"clip": axis, "at": value}
 cuts a 3D mesh at axis = value, {"zoom": (x0, y0, x1, y1)} shows that box of the drawing's plane). A row may also carry
 after(folder) (see AFTER), a check of its meshes. Sizes in mm, default mesh size 4."""
@@ -19,12 +20,19 @@ sys.path.insert(0, ROOT)
 import FreeCAD as App  # noqa: E402 - after the add-on path
 import Part  # noqa: E402
 
+# Importing FreeCAD puts its Mod folders first on sys.path, with the installed add-on (a junction to whichever checkout
+# last ran install-addon). This checkout's copy goes in front of them again, so the catalogue meshes with this code.
+sys.path.insert(0, os.path.join(ROOT, "freecad_addon"))
+for _name in [n for n in sys.modules if n == "emsolution" or n.startswith("emsolution.")]:
+    del sys.modules[_name]
+
 from emsolution import airshapes, geometry, objects  # noqa: E402
 from emsolution import jobwriter, validation  # noqa: E402
 from emsolution import sweeps  # noqa: E402
 from tests.freecad_addon import cases  # noqa: E402
 from tests.freecad_addon import symcases  # noqa: E402
 from tests.freecad_addon.test_sweeps import helix_pipe  # noqa: E402
+from tests.freecad_addon import sweep_catalogue  # noqa: E402
 
 V = App.Vector
 SIZE = 4.0
@@ -2147,6 +2155,227 @@ CASES += [
     ),
 ]
 AFTER.update({"SW-S1": sws1_after, "SW-S2": sws2_after})
+
+
+# --- Swept Body catalogue (swept section mesh, Stage 1) ---------------------------------------------------------------
+# Bodies of tests/freecad_addon/sweep_catalogue.py (a profile in the XY plane about the origin, extruded, revolved or
+# piped), each alone in a Padding Box Air Region with a Swept Body. SW-15 to SW-23 did not mesh before this stage (a
+# spline-shaped profile was refused, an open pipe bend never finished) or took minutes (the racetrack, the rectangular
+# helix). SW-24a to SW-24f are paths the recogniser does not follow yet, SW-25a to SW-25d are not sweeps of one
+# section. The after-checks print the counts, the air's worst elements and the free faces inside.
+
+HEXAHEDRA = {"Hexahedron 8"}
+SWEPT_CELLS = {"Hexahedron 8", "Prism 6"}
+
+
+def swept_shape(kind, profile, scale=1.0):
+    """The body of the test catalogue: the profile (scaled) made into a body of kind."""
+    return sweep_catalogue.KINDS[kind](sweep_catalogue.PROFILES[profile](scale))
+
+
+def swept_only(study, body):
+    objects.make_swept_body(study, [(body, "")])
+
+
+def catalogue_study(name, kind, profile, scale=1.0, size=1.0, items=swept_only):
+    """The catalogue body of Study size `size` in a Padding Box Air Region (8 sizes wide, air size 4 sizes)."""
+    shape = swept_shape(kind, profile, scale)
+    return bar_study(name, items, size=size, pad=8 * size, shape=shape, air_size=4 * size, label="Body")
+
+
+def catalogue_refusal(name, kind, profile, scale=1.0):
+    shapes = [("Body", swept_shape(kind, profile, scale))]
+    return refusal(name, shapes, lambda s, bodies, air: objects.make_swept_body(s, [(bodies[0], "")]))
+
+
+def catalogue_after(kinds):
+    def after(folder):
+        """(passed, text): the body holds only the element types kinds, no free faces inside."""
+        text, types, _, free = ring_text(folder, "Body")
+        return bool(types) and set(types) <= kinds and not free, text
+
+    return after
+
+
+def helix_path_half(study, body):
+    objects.make_swept_body(study, [(body, "")], path_size=0.5)
+
+
+BEND_CUT = {"clip": "y", "at": 0.0, "zoom": (-8, -4, 34, 38)}
+TURN_CUT = {
+    "clip": "z",
+    "at": 0.0,
+    "zoom": (-17, -17, 17, 17),
+    "across": {"clip": "x", "at": 0.0, "zoom": (4, -5, 16, 5)},
+}
+BEND = "line 20 + arc r 10, 90 deg + line 20"
+CASES += [
+    (
+        "SW-15",
+        "A spline-shaped profile (lobed, 7.5 x 5) extruded 20 (size 0.75): Swept Body; was refused (volume), cut at"
+        " y = 0",
+        lambda: catalogue_study("SW-15", "extrude", "spline", size=0.75),
+        "meshes",
+        {
+            "clip": "y",
+            "at": 0.0,
+            "zoom": (-9, -3, 9, 23),
+            "across": {"clip": "z", "at": 10.0, "zoom": (-6, -4.5, 6, 4.5)},
+        },
+    ),
+    (
+        "SW-16",
+        "The spline-shaped profile revolved 270 deg at radius 10 (size 0.75): Swept Body; was refused (volume), cut"
+        " at z = 0",
+        lambda: catalogue_study("SW-16", "revolve270", "spline", size=0.75),
+        "meshes",
+        TURN_CUT,
+    ),
+    (
+        "SW-17",
+        "The spline-shaped profile as a closed ring of radius 10 (size 0.75): Swept Body; was refused (volume), cut"
+        " at z = 0. Without the Swept Body gmsh does not mesh the ring's periodic surface: no picture of today",
+        lambda: catalogue_study("SW-17", "ring", "spline", size=0.75),
+        "today's copy did not: ERROR: Impossible to mesh periodic surface",
+        TURN_CUT,
+    ),
+    (
+        "SW-18",
+        f"An open Part Sweep of a 6 x 3 rectangle along {BEND} (size 0.75): Swept Body; never finished before, cut"
+        " at y = 0",
+        lambda: catalogue_study("SW-18", "bend", "rect", size=0.75),
+        "meshes",
+        {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-5, -4, 5, 4)}},
+    ),
+    (
+        "SW-19",
+        "SW-18's bend with a copper Skin Layer at 100 kHz (δ 0.21): hexahedra with the skin's layers round the bend,"
+        " cut at y = 0",
+        lambda: catalogue_study("SW-19", "bend", "rect", size=0.75, items=swept_items(100000)),
+        "meshes",
+        {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-5, -4, 5, 4)}},
+    ),
+    (
+        "SW-20",
+        f"An open Part Sweep of a round wire r 1.5 along {BEND} (size 0.5): Swept Body; never finished before, cut"
+        " at y = 0",
+        lambda: catalogue_study("SW-20", "bend", "disc", size=0.5),
+        "meshes",
+        {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-3, -2.4, 3, 2.4)}},
+    ),
+    (
+        "SW-21",
+        f"An open Part Sweep of the spline-shaped profile along {BEND} (size 0.75): Swept Body; was refused (volume),"
+        " cut at y = 0",
+        lambda: catalogue_study("SW-21", "bend", "spline", size=0.75),
+        "meshes",
+        {**BEND_CUT, "across": {"clip": "z", "at": 10.0, "zoom": (-6, -4.5, 6, 4.5)}},
+    ),
+    (
+        "SW-22",
+        "A closed racetrack: a 1.5 x 3 rectangle along two lines 20 and two half circles r 8 (size 0.4): Swept Body;"
+        " took 11 minutes before, cut at y = 0",
+        lambda: catalogue_study("SW-22", "racetrack", "rect", scale=0.5, size=0.4),
+        "meshes",
+        {
+            "clip": "y",
+            "at": 0.0,
+            "zoom": (-6, -12, 22, 32),
+            "across": {"clip": "z", "at": 10.0, "zoom": (-2.5, -2, 2.5, 2)},
+        },
+    ),
+    (
+        "SW-23",
+        "A Part Sweep of a 1.5 x 0.75 rectangle along a helix r 10, pitch 6, 2 turns, Frenet (size 0.25, path 0.5):"
+        " Swept Body; never finished before, cut at z = 6",
+        lambda: catalogue_study("SW-23", "helix", "rect", scale=0.25, size=0.25, items=helix_path_half),
+        "meshes",
+        {
+            "clip": "z",
+            "at": 6.0,
+            "zoom": (4, -6, 14, 6),
+            "across": {"clip": "x", "at": 0.0, "zoom": (8, -1, 12, 9)},
+        },
+    ),
+    (
+        "SW-24a",
+        "A rectangle piped along a planar S-shaped spline: not followed yet (Stage 4), refused",
+        lambda: catalogue_refusal("SW-24a", "spline2d", "rect"),
+        sweeps.SIDE_FACE,
+        {},
+    ),
+    (
+        "SW-24b",
+        "A rectangle piped along a 3D spline: not followed yet (Stage 4), refused",
+        lambda: catalogue_refusal("SW-24b", "spline3d", "rect"),
+        sweeps.NO_END,
+        {},
+    ),
+    (
+        "SW-24c",
+        "A rectangle piped along a flat spiral (a pancake coil): not followed yet (Stage 4), refused",
+        lambda: catalogue_refusal("SW-24c", "spiral", "rect", 0.25),
+        sweeps.NO_END,
+        {},
+    ),
+    (
+        "SW-24d",
+        "A rectangle piped along a conical helix: not followed yet (Stage 4), refused",
+        lambda: catalogue_refusal("SW-24d", "conical_helix", "rect", 0.25),
+        sweeps.NO_END,
+        {},
+    ),
+    (
+        "SW-24e",
+        "A rectangle piped along a helix without Frenet mode (it twists): not followed yet (Stage 4), refused",
+        lambda: catalogue_refusal("SW-24e", "helix_nofrenet", "rect", 0.25),
+        sweeps.TWISTS,
+        {},
+    ),
+    (
+        "SW-24f",
+        "A 6 x 3 rectangle piped along an elliptical arc: taken as an extrusion through its 3 mm thickness, not along"
+        " the arc (the path is not followed yet, Stage 4), cut at z = 0",
+        lambda: catalogue_study("SW-24f", "ellipse_arc", "rect", size=0.75),
+        "meshes",
+        {
+            "clip": "z",
+            "at": 0.0,
+            "zoom": (-6, -14, 20, 6),
+            "across": {"clip": "x", "at": 7.5, "zoom": (-12, -4, -2, 4)},
+        },
+    ),
+    (
+        "SW-25a",
+        "A tapered bar (the section shrinks to 60 %): not a sweep of one section, refused",
+        lambda: catalogue_refusal("SW-25a", "taper", "rect"),
+        sweeps.NO_END,
+        {},
+    ),
+    (
+        "SW-25b",
+        "A loft from a rectangle to a circle: not a sweep of one section, refused",
+        lambda: catalogue_refusal("SW-25b", "loft", "rect"),
+        sweeps.NO_END,
+        {},
+    ),
+    (
+        "SW-25c",
+        "A rectangle piped round a sharp 90 deg corner (right-corner transition): refused",
+        lambda: catalogue_refusal("SW-25c", "corner_right", "rect"),
+        sweeps.SIDE_FACE,
+        {},
+    ),
+    (
+        "SW-25d",
+        "A faceted bar (one flat face per triangle, as an STL gives): refused",
+        lambda: catalogue_refusal("SW-25d", "facets", "rect"),
+        sweeps.SIDE_FACE,
+        {},
+    ),
+]
+AFTER.update({name: catalogue_after(HEXAHEDRA) for name in ("SW-18", "SW-19", "SW-22", "SW-23")})
+AFTER.update({name: catalogue_after(SWEPT_CELLS) for name in ("SW-15", "SW-16", "SW-20", "SW-21", "SW-24f")})
 
 
 # --- 3D prism layers, Stage 5 ---------------------------------------------------------------------------------------
