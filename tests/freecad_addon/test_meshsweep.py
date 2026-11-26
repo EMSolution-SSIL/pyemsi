@@ -622,10 +622,9 @@ def test_helix_end_face_corners_are_no_cuts():
     corners = rim + [end[:3, :3] @ q + end[:3, 3] for q in rim]
     cuts = meshsweep._cuts(piece, rc, length, start, section, corners, 2.5e-5 * 15)
     assert cuts == []
-    skin = {"depth": 0.2, "per_depth": 2.0, "layer": 2.0}
-    at = _moved_all(meshsweep._path(chain, 0.4, skin, (True, True), [cuts]), np.array([1.2, 0, 0]))
+    at = _moved_all(meshsweep._path(chain, 0.4, [cuts]), np.array([1.2, 0, 0]))
     steps = np.linalg.norm(np.diff(at, axis=0), axis=1)
-    assert abs(steps[0] - 0.1) < 1e-3 and abs(steps[-1] - 0.1) < 1e-3
+    assert steps.min() > 0.39 and steps.max() < 0.4  # 38 equal steps: no sliver beside either end
 
 
 def test_helix_cut_near_an_end_is_merged():
@@ -637,7 +636,7 @@ def test_helix_cut_near_an_end_is_merged():
     corner = near[:3, :3] @ (np.array([1.2, 0, 0]) + 0.45 * normal) + near[:3, 3]
     cuts = meshsweep._cuts(piece, rc, length, start, section, [corner], 1e-6)
     assert len(cuts) == 1 and abs(cuts[0] - 0.003) < 1e-9  # found at its station
-    at = _moved_all(meshsweep._path(chain, 0.4, None, (False, False), [cuts]), np.array([1.2, 0, 0]))
+    at = _moved_all(meshsweep._path(chain, 0.4, [cuts]), np.array([1.2, 0, 0]))
     assert np.linalg.norm(np.diff(at, axis=0), axis=1).min() > 0.3  # merged into the end station
 
 

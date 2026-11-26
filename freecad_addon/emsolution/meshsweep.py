@@ -67,11 +67,11 @@ def graded_positions(length, size, first=None, depth=0.0, ratio=RATIO, ends=(Tru
     return p
 
 
-def turned_positions(length, angle, size, cuts=(), first=None, depth=0.0, ends=(False, False)):
-    """The positions (arc lengths, 0 to length) along a turned piece of angle degrees: as graded_positions, with a
-    position at each of cuts (arc lengths inside the piece, where the body has a corner) and the parts between them
-    spaced alike, graded at the piece's ends in ends (with first). At least ceil(angle / MIN_TURN) steps, so no cell is
-    flat: a coarse ring still has 12, a 90 degree bend 3."""
+def turned_positions(length, angle, size, cuts=()):
+    """The positions (arc lengths, 0 to length) along a turned piece of angle degrees: equal steps of about size, with
+    a position at each of cuts (arc lengths inside the piece, where the body has a corner) and the parts between them
+    spaced alike. At least ceil(angle / MIN_TURN) steps, so no cell is flat: a coarse ring still has 12, a 90 degree
+    bend 3."""
     need = max(1, math.ceil(angle / MIN_TURN - 1e-9))
     tol = 1e-9 * length
     marks = [0.0]
@@ -82,13 +82,8 @@ def turned_positions(length, angle, size, cuts=(), first=None, depth=0.0, ends=(
     step = min(size, length / need)
     for _ in range(200):  # each try with smaller steps
         out = [np.zeros(1)]
-        for k, (a, b) in enumerate(zip(marks, marks[1:])):
-            graded = (ends[0] and k == 0, ends[1] and k == len(marks) - 2)
-            if first is not None and any(graded):
-                p = graded_positions(b - a, step, first, depth, RATIO, graded)
-            else:
-                p = graded_positions(b - a, step)
-            out.append(a + p[1:])
+        for a, b in zip(marks, marks[1:]):
+            out.append(a + graded_positions(b - a, step)[1:])
         out = np.concatenate(out)
         out[-1] = length
         if len(out) - 1 >= need:
@@ -870,18 +865,6 @@ def _volume_of(tags, swept, name):
     return tags[int(np.argmin(off))]
 
 
-def _graded_end(face, vol, skinned, real=None):
-    """True when the end face is real surface (not a cut of the domain) that no body with a skin of its own (skinned:
-    their volumes; a Skin Layer marks a conductor) shares: the air and an iron core are graded toward, a terminal with
-    a skin is not. real: the real faces of a swept cell (_real_faces), whose cell model has nothing beyond its faces
-    toward the free side, less those against a free body with a skin ("skinned_faces"); None: a face is real when a
-    volume lies beyond it."""
-    others = [v for v in gmsh.model.getAdjacencies(2, face)[0] if v != vol]
-    if real is not None:
-        return face in real and not any(v in skinned for v in others)
-    return bool(others) and not any(v in skinned for v in others)
-
-
 def _face_shape(tag):
     """(centre of mass + bounding box, area) of an OCC face: how _same_face tells faces apart."""
     occ = gmsh.model.occ
@@ -1023,45 +1006,27 @@ def _flat(V, cells):
     return n
 
 
-def _transforms(entry, section, chain, closed, faces, vol, skinned, tol, real=None):
-    """The stations along the solid's pieces (chain, from _chain), as _path makes them: graded toward a real end face
-    (_graded_end, real: the faces of _real_faces or None) when there is a skin, with a station on each turned piece at
-    each of the volume's corners on it. A closed ring has no ends and no last station (it is the first)."""
-    skin, size = entry["skin"], float(entry["path_size"])
-    graded = (False, False)
-    if not closed:
-        first = section.quad[0] if len(section.quad) else section.tri[0]
-        centre = section.xyz[first].mean(axis=0)
-        piece, rc, length, start = chain[-1]
-        far = _moved([centre], stations(piece, [length], rc)[0] @ start)[0]
-        ends = _nearest(2, faces, [centre, far], tol)[0]
-        graded = tuple(_graded_end(f, vol, skinned, real) for f in ends)
+def _transforms(entry, section, chain, closed, vol, tol):
+    """The stations along the solid's pieces (chain, from _chain), as _path makes them: a station each path size, and
+    on each turned piece at each of the volume's corners on it. A closed ring has no ends and no last station (it is
+    the first)."""
     corners = [gmsh.model.getValue(0, t, []) for _, t in gmsh.model.getBoundary([(3, vol)], False, False, True)]
     cuts = [_cuts(p, rc, n, start, section, corners, tol) if rc else [] for p, rc, n, start in chain]
-    out = _path(chain, size, skin, graded, cuts)
+    out = _path(chain, float(entry["path_size"]), cuts)
     return out[:-1] if closed else out
 
 
-def _path(chain, size, skin=None, graded=(False, False), cuts=None):
-    """The stations along the pieces (chain, from _chain), made per piece: every path size, graded toward the chain's
-    ends in graded when there is a skin; on a turned piece at least one per MIN_TURN and one at each of its cuts (path
-    lengths along it). Each joint is a station, once."""
+def _path(chain, size, cuts=None):
+    """The stations along the pieces (chain, from _chain), made per piece: every path size; on a turned piece at least
+    one per MIN_TURN and one at each of its cuts (path lengths along it). Each joint is a station, once."""
     out = []
-    if skin:
-        first, depth = skin["depth"] / skin["per_depth"], skin["layer"] * skin["depth"]
     for i, (piece, rc, length, start) in enumerate(chain):
-        ends = (graded[0] and i == 0, graded[1] and i == len(chain) - 1)
         angle = float(piece.get("angle", 0.0))
         here = cuts[i] if cuts else []
         if angle and float(piece["advance"]):  # a helix: no sliver beside an end or a cut (revolved pieces as before)
             here = _merged(here, length, min(size, length / max(1, math.ceil(angle / MIN_TURN - 1e-9))))
         if angle:  # a station at each corner of the body on the piece, at least one per MIN_TURN
-            if skin and any(ends):
-                positions = turned_positions(length, angle, size, here, first, depth, ends)
-            else:
-                positions = turned_positions(length, angle, size, here)
-        elif skin and any(ends):
-            positions = graded_positions(length, size, first, depth, RATIO, ends)
+            positions = turned_positions(length, angle, size, here)
         else:
             positions = graded_positions(length, size)
         steps = [t @ start for t in stations(piece, positions, rc)]
@@ -1075,8 +1040,6 @@ def apply_swept(job, folder, body_vols):
     its pieces and classified on the volume's entities. job["swept_tags"] gets the volumes and job["swept_add"] one
     add(dim) per volume, for meshcommon.generate. Returns the volumes. The real surface of a cell of a Symmetric Group
     (an entry with "free_faces") is that of _real_faces; the volumes marked "image" are moved copies of cells."""
-    skins = {m for e in job.get("skin", []) for m in e["mat_ids"]} | {e["mat_id"] for e in job["swept"] if e["skin"]}
-    skinned = {t for m in skins for t in body_vols.get(m, [])}
     cell_vols = {t for v in job.get("volumes", []) if not v.get("image") for t in body_vols.get(v["mat_id"], [])}
     tags, adds = [], []
     options = job.get("options", {})  # applied only in generate, after this: the sizes and the section get them here
@@ -1093,11 +1056,9 @@ def apply_swept(job, folder, body_vols):
             faces = [abs(t) for _, t in gmsh.model.getBoundary([(3, vol)], oriented=False)]
             tol = TOL * float(np.linalg.norm(swept[1] - swept[0]))
             free = "free_faces" in entry
-            ends = None  # the faces an end may be graded toward: real ones not against a skinned free body
             if free:
                 size = float(np.linalg.norm(np.diff(np.reshape(gmsh.model.occ.getBoundingBox(3, vol), (2, 3)), axis=0)))
                 real = _real_faces(entry, folder, faces, cell_vols - {vol}, size)
-                ends = real - _on_files(entry, folder, "skinned_faces", sorted(real), size)
             else:
                 real = set(real_boundary(3, [vol]))
             points = _crossings(vol, centre, normal, tol)
@@ -1117,7 +1078,7 @@ def apply_swept(job, folder, body_vols):
                     " another; it gets the skin everywhere"
                 )
             section = section_mesh(entry, k, [int(i) for i in np.flatnonzero(is_real)], folder, options, points)
-            transforms = _transforms(entry, section, chain, closed, faces, vol, skinned, tol, ends)
+            transforms = _transforms(entry, section, chain, closed, vol, tol)
             V, cells = sweep(section, transforms, closed)
             flat = _flat(V, cells)
             if flat:

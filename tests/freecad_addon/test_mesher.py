@@ -1413,11 +1413,17 @@ class MesherTest(unittest.TestCase):
             steps = self.steps(axis)
             self.assertAlmostEqual(steps[0], 0.5, delta=0.125)
             self.assertAlmostEqual(steps[-1], 0.5, delta=0.125)
-        z = self.steps(2)  # both ends are real surface in the air
-        self.assertAlmostEqual(z[0], 0.5, delta=0.01)
-        self.assertAlmostEqual(z[-1], 0.5, delta=0.01)
-        self.assertLessEqual(max(z), 4.0 + 1e-9)
+        z = self.steps(2)  # both ends are real surface in the air: the steps are the path size, a skin grades none
+        self.assertEqual([round(x, 6) for x in z], [4.0] * 10)
         self.assertEqual(inner_free_faces(self.AIR_BOX), [])
+
+    def test_swept_path_is_not_graded_by_a_skin(self):
+        # a bar in the air, both ends real surface, a skin in its entry: equal steps along z
+        self.swept_bar(swept("sweep_1_1.brep", skin={"depth": 0.2, "per_depth": 2.0, "layer": 2.0, "quads": False}))
+        self.open_msh()
+        z = self.steps(2)
+        self.assertAlmostEqual(max(z), min(z), delta=1e-6)
+        self.assertEqual(len(z), 10)
 
     def test_swept_round_wire_is_conformal(self):
         write_cylinder_and_end(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 0.45, -10, 20)
@@ -1445,9 +1451,7 @@ class MesherTest(unittest.TestCase):
 
     def test_swept_bar_end_on_a_terminal(self):
         z = self.bar_on_block([skin(mat_ids=(3,), depth=1.0)])  # a terminal: a conductor with its own skin
-        self.assertGreater(z[0], 0.8 * 4.0)  # the profile's end lies on the terminal: no grading
-        self.assertLessEqual(z[0], 4.0 + 1e-9)
-        self.assertAlmostEqual(z[-1], 0.5, delta=0.01)  # the free end in the air
+        self.assertEqual([round(x, 6) for x in z], [4.0] * 10)  # the steps are the path size at both ends
         self.assertEqual(set(self.element_counts(3)), {"Tetrahedron 4", "Pyramid 5"})  # pyramids on the quads
         self.assertEqual(inner_free_faces(self.AIR_BOX), [])
 
@@ -1470,10 +1474,9 @@ class MesherTest(unittest.TestCase):
         self.assertEqual(set(self.element_counts(3)), {"Tetrahedron 4", "Pyramid 5"})
         self.assertEqual(inner_free_faces(self.AIR_BOX), [])
 
-    def test_swept_bar_end_on_iron_is_graded(self):
-        z = self.bar_on_block()  # a block without a skin (iron): real surface for the bar's skin
-        self.assertAlmostEqual(z[0], 0.5, delta=0.01)
-        self.assertAlmostEqual(z[-1], 0.5, delta=0.01)
+    def test_swept_bar_end_on_iron_is_conformal(self):
+        z = self.bar_on_block()  # a block without a skin (iron)
+        self.assertEqual([round(x, 6) for x in z], [4.0] * 10)
         self.assertEqual(inner_free_faces(self.AIR_BOX), [])
 
     def test_swept_tight_air_is_meshed_again(self):
@@ -1492,13 +1495,11 @@ class MesherTest(unittest.TestCase):
         self.assertIn("Tetrahedron 4", self.element_counts(2))
         self.assertEqual(inner_free_faces(box), [])
 
-    def test_swept_bar_cut_end_is_not_graded(self):
+    def test_swept_bar_cut_end_is_conformal(self):
         box = (-30, -30, -20, 60, 60, 70)  # the bar's end at z = -20 on the air box's outer face
         self.swept_bar(swept("sweep_1_1.brep", skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0}), box=box)
         self.open_msh()
-        z = self.steps(2)
-        self.assertGreater(z[0], 0.8 * 4.0)
-        self.assertAlmostEqual(z[-1], 0.5, delta=0.01)
+        self.assertEqual([round(x, 6) for x in self.steps(2)], [4.0] * 10)
         self.assertEqual(inner_free_faces(box), [])
 
     def test_swept_ignores_size_fields(self):
@@ -1564,19 +1565,20 @@ class MesherTest(unittest.TestCase):
 
     def test_straight_sweep_unchanged_by_stage2(self):
         # the bar of test_swept_bar_with_skin, its section a grid (a Transfinite Body and a Recombine on it): its node
-        # coordinates as at Stage 1 (7b39a49)
+        # coordinates as at Stage 1 (7b39a49), but equal steps along z (no grading toward the ends)
         self.swept_bar(swept("sweep_1_1.brep", skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0}, section=GRID))
         self.open_msh()
+        self.assertEqual([round(x, 6) for x in self.steps(2)], [4.0] * 10)  # the path is not graded by the skin
         rows = sorted(tuple(round(float(x), 6) + 0.0 for x in p) for p in self.bar_nodes())
         self.assertEqual(
             hashlib.sha256(repr(rows).encode()).hexdigest(),
-            "9c7657b4f37d066c2acbbb8ed32a08f52fff2efbfdb69785144491c26aded40e",
+            "c3bb58c38fa67adef2fc873d765506fec5834379b6c05b9c5295295139a19688",
         )
 
     def test_ordinary_swept_unchanged_by_stage4(self):
         # SW-01's busbar 10 x 4 x 100 (size 4, Skin Layer 1 kHz in copper, path size 4, its section a grid as a
         # Transfinite Body and a Recombine on the section face make it) in its 30 mm Padding Box: its
-        # node coordinates as at b09834a, before Stage 4's mesher
+        # node coordinates as at b09834a, before Stage 4's mesher, but equal steps along z (no grading toward the ends)
         write_box(self.geo("vol_1.brep"), -5, -2, 0, 10, 4, 100)
         write_rect(self.geo("sweep_1_1.brep"), -5, -2, 0, 10, 4)
         box = (-35, -32, -30, 70, 64, 160)
@@ -1589,10 +1591,11 @@ class MesherTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.open_msh()
         self.assertEqual(set(self.element_counts(1)), {"Hexahedron 8"})
+        self.assertEqual([round(x, 6) for x in self.steps(2)], [4.0] * 25)  # the path is not graded by the skin
         rows = sorted(tuple(round(float(x), 6) + 0.0 for x in p) for p in self.bar_nodes())
         self.assertEqual(
             hashlib.sha256(repr(rows).encode()).hexdigest(),
-            "c686b1c71dd0abdd647c96c593cf6efd91906815151de1392dc37d7e55b75c6e",
+            "f3d206e13bcc5518902ced3833df5b323f7fdccda7940fd58ec48dc207aa615a",
         )
 
     # ---- revolved Swept Bodies about Z in an air box 120 x 120 x 60 at size 8 (MAT_ID 2)
@@ -1657,21 +1660,6 @@ class MesherTest(unittest.TestCase):
         self.assertEqual(set(self.element_counts(1)), {"Hexahedron 8", "Prism 6"})
         self.assertEqual(inner_free_faces(self.TURN_BOX), [])
         self.assertIn((23.0, 0.0, 0.0), {tuple(round(float(x), 6) + 0.0 for x in p) for p in self.bar_nodes()})
-
-    def test_swept_bend_grades_both_ends(self):
-        write_revolved_rect(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 20, 30, -2, 2, 90)
-        self.swept_turn_job(swept_turn("sweep_1_1.brep", 90, skin={"depth": 1.0, "per_depth": 2.0, "layer": 3.0}))
-        self.assertEqual(set(self.element_counts(1)), {"Prism 6"})  # no section items: triangles
-        self.assertEqual(inner_free_faces(self.TURN_BOX), [])
-        angles = self.angles()
-        self.assertAlmostEqual(angles[0], 0, places=6)
-        self.assertAlmostEqual(angles[-1], 90, places=6)
-        steps = [math.radians(b - a) * 25 for a, b in zip(angles, angles[1:])]  # at rc 25
-        self.assertAlmostEqual(steps[0], 0.5, delta=0.125)
-        self.assertAlmostEqual(steps[-1], 0.5, delta=0.125)
-        middle = steps[len(steps) // 2]
-        self.assertAlmostEqual(middle, 4.0, delta=0.5)
-        self.assertLessEqual(max(steps), 4.0 + 1e-6)
 
     # ---- helical and chained Swept Bodies
 
@@ -2071,32 +2059,6 @@ class MesherTest(unittest.TestCase):
         p = gmsh.model.mesh.getNodesForPhysicalGroup(3, 5)[1].reshape(-1, 3)
         below = [1 - y for x, y, z in p if 0.75 < x < 0.95 and 1 < z < 3 and y < 1 - 1e-9]  # under the free piece
         self.assertLess(min(below), 0.15)  # the skin (first layer 0.1; section size 0.25 without)
-
-    def test_swept_cell_end_on_a_skinned_free_block_is_not_graded(self):
-        # the bar x 0..1, y 0..1, z 0..4 with a skin, one copy; its end z = 4 on a free terminal z 4..6 with a skin of
-        # its own ("skinned_faces"), its end z = 0 in the air: graded toward z = 0 only, as in an ordinary Study
-        write_box(self.geo("cell_1.brep"), 0, 0, 0, 1, 1, 4)
-        write_rect(self.geo("sweep_1_1.brep"), 0, 0, 0, 1, 1)
-        write_box(self.geo("terminal.brep"), 0, 0, 4, 1, 1, 2)
-        folder = os.path.join(self.dir, "geometry")
-        files = write_faces(self.geo("cell_1.brep"), folder, "swept_free_1")
-        ends = write_faces(self.geo("cell_1.brep"), folder, "swept_skinned_1", lambda c: abs(c[2] - 4) < 1e-6)
-        bar = swept("sweep_1_1.brep", name="Bar", path_size=1.0, section_size=0.25, recombine=False, advance=4.0)
-        bar["skin"] = {"depth": 0.2, "per_depth": 2.0, "layer": 2.0}
-        bar["free_faces"] = ["geometry/" + f for f in files]
-        bar["skinned_faces"] = ["geometry/" + f for f in ends]
-        cell = {"volume": self.vol(1, "Bar", "cell_1.brep", size=0.25), "swept": bar}
-        box = (-3, -3, -3, 7, 7, 12)
-        terminal = self.vol(40, "Terminal", "terminal.brep", size=0.5)
-        free = {"volumes": [terminal], "skin": [skin(mat_ids=(40,), depth=0.2)]}
-        r = self.group_job(cell, [turn_z(0)], box, air_size=1.0, free=free)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.open_msh()
-        self.assertEqual(inner_free_faces(box), [])
-        p = gmsh.model.mesh.getNodesForPhysicalGroup(3, 5)[1].reshape(-1, 3)
-        z = sorted({round(float(v), 6) for v in p[:, 2]})
-        self.assertAlmostEqual(z[1] - z[0], 0.1, delta=0.01)  # the end in the air: the skin's first layer
-        self.assertGreater(z[-1] - z[-2], 0.8 * 1.0)  # the end on the terminal: no grading (path size 1)
 
     def test_swept_cell_seam_with_a_meshed_copy_is_refused(self):
         # the sector beside a tetrahedral cell 45..90°, 4 rotations by 90°: the sector's cut at 0° meets the copy of

@@ -3411,36 +3411,6 @@ class StudyTest(unittest.TestCase):
                 kinds.append(f"r {round(face.Surface.Radius)}")
         self.assertEqual(sorted(kinds), ["r 19", "r 21", "z -2", "z 2"])
 
-    def sector_on_terminal(self):
-        """The 45° sector, cell of 4 rotations by 90°, swept; a free terminal 45°..55° on its end at 45°, the other end
-        (0°) in the air. Returns the terminal."""
-        cell = self.ring_piece("Sector", 19, 21, -2, 2)
-        rotate = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 90, "count": 4}
-        ring = objects.make_symmetric_group(self.study, [cell], rules=[rotate], name="Ring")
-        terminal = self.ring_piece("Terminal", 19, 21, -2, 2, start=45, angle=10)
-        air = objects.make_air_region(self.study, "Box", SizeMode="Padding")
-        for side in objects.SIDES:
-            setattr(air, f"Pad{side}", 6)
-        cases.swept(self.study, [(cell, "")])
-        objects.set_row_material(self.study, ring, 0, self.steel())
-        objects.sync_parts(self.study)
-        self.doc.recompute()
-        return terminal
-
-    def test_swept_cell_job_has_skinned_faces(self):
-        """The sector's end on a terminal with a Skin Layer of its own is listed in "skinned_faces" (not graded)."""
-        terminal = self.sector_on_terminal()
-        (entry,) = self.read_job()["symmetric"]["groups"][0]["job"]["swept"]
-        self.assertEqual(entry["skinned_faces"], [])  # no Skin Layer on the terminal yet
-        objects.make_skin_layer(self.study, [(terminal, "")], 0.5)
-        self.doc.recompute()
-        (entry,) = self.read_job()["symmetric"]["groups"][0]["job"]["swept"]
-        self.assertEqual(entry["skinned_faces"], ["geometry/g1_swept_skinned_1_1.brep"])
-        (face,) = Part.read(os.path.join(jobwriter.scratch_folder(self.study), entry["skinned_faces"][0])).Faces
-        c = face.CenterOfMass
-        self.assertAlmostEqual(math.degrees(math.atan2(c.y, c.x)), 45, delta=1e-6)
-        self.assertEqual(len(entry["free_faces"]), 6)  # the skinned end is still one of the free faces
-
     def test_swept_rebuilt_strand_cell_meshes(self):
         """A Standard-mode strand (rebuilt: its seam twists) as the cell of 6 rotations by 60°: its faces toward the
         free side come from the rebuild, and its copies mesh with the skin on them, conformal in the air."""

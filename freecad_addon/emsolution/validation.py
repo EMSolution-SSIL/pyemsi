@@ -1259,37 +1259,6 @@ def free_faces(study, group, body):
     return found
 
 
-def skinned_faces(study, group, body):
-    """Of free_faces(study, group, body), those against a body with a Skin Layer of its own (picked whole): a free
-    object, or a copy of a cell object of another group. A swept cell's end there is not graded (a terminal with a
-    skin, as in an ordinary Study)."""
-    layered = {b.Name for item in objects.skin_layers(study) for b, sub in objects.item_refs(item) if sub == ""}
-    if not layered:
-        return []
-    cells = {c.Name for c in objects.cell_bodies(study)}
-    skinned = [
-        geometry.global_shape(b)
-        for b in geometry.study_geometry(study)[0]
-        if b.Name in layered and b.Name not in cells and not objects.is_air(b)
-    ]
-    for g in objects.symmetric_groups(study):
-        if g.Name == group.Name:
-            continue
-        for cell in g.Cells:
-            if cell.Name in layered:
-                shape = geometry.global_shape(cell)
-                skinned += [shape.transformed(App.Matrix(*t)) for t in objects.group_transforms(g)]
-    shape = geometry.global_shape(body)
-    size = max(1.0, shape.BoundBox.DiagonalLength)
-    tol, step = 1e-6 * size, 1e-4 * size
-    found = []
-    for name in free_faces(study, group, body):
-        points = _beyond(shape.getElement(name), shape, step, tol)
-        if any(_inside(q, skinned, tol) for q in points):
-            found.append(name)
-    return found
-
-
 def _air_gradings(study, included, r):
     """Air Grading items: each reference is an air (the Air Region, or a free object in a Study with Symmetric
     Groups), picked whole, and an air has one item, the first in the tree."""
