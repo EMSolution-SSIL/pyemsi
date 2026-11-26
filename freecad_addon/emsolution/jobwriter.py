@@ -390,7 +390,8 @@ def swept_entries(study, folder, ids, found, prefix="", group=None):
 def swept_names(study, found=None):
     """The Names of the bodies in a Swept Body item: skin_entries leaves their whole-body Skin Layers out. Only a body
     whose solids are all closed rings takes that skin, in its swept entry; an open solid takes its skin on its section
-    face (a whole-body Skin Layer there is a Validate error). With found (recognised_sweeps), only those that get a swept entry: a body that is no sweep keeps its Skin Layer."""
+    face (a whole-body Skin Layer there is a Validate error). With found (recognised_sweeps), only those that get a
+    swept entry: a body that is no sweep keeps its Skin Layer."""
     names = {body.Name for item in objects.swept_bodies(study) for body, sub in objects.item_refs(item) if sub == ""}
     return names if found is None else names & set(found)
 
