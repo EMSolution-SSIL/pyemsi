@@ -170,7 +170,7 @@ def _snapped(p, joints, tol):
     return np.array(p)
 
 
-def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None):
+def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None, listed=None):
     """A structured section: a transfinite face with corners (chosen: the picked corner points; none needed with four
     vertices), recombined. Each side between two corners is a chain of curves. A curve of fixed ({curve: (nodes, item
     name)}: the Transfinite Edges rows, already set) keeps its count; the others get nodes by length along their side,
@@ -179,7 +179,10 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None):
     curves). Two opposite automatic sides share one count, from their mean length, in steps of
     about the size there (sizes: {curve: size}, else the section size), graded toward the real neighbouring sides
     (real: the real curves, none without a skin). Meshes the curves (generate(1)) and puts the automatic nodes at their
-    positions; meshcommon._set_face checks the counts (opposite sides must match) and sets the corners."""
+    positions; meshcommon._set_face checks the counts (opposite sides must match) and sets the corners. listed: the
+    no-block grid's four curves in getBoundary order: each takes its mean with the curve two after it in that order,
+    as before the section blocks, so a solid without one keeps its nodes (a Pad's profile lists its curves short,
+    short, long, long, which pairs each with a neighbour), and the face gets gmsh's own corners, not _set_face's."""
     fixed, sizes = fixed or {}, sizes or {}
     skin, size = entry["skin"], float(entry["section_size"])
     curves, ends, at, corners = face_corners(face, chosen, label)
@@ -227,13 +230,17 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None):
                     f" {len(positions[a]) - 1}"
                 )
             continue
-        mean = (length[i] + length[j]) / 2
-        p = {k: graded(k, mean, size_of(i, j)) for k in (i, j)}
+        mean = {k: (length[i] + length[j]) / 2 for k in (i, j)}
+        if listed:
+            for k in (i, j):
+                c = sides[k][0][0]
+                mean[k] = (length[k] + arcs[listed[(listed.index(c) + 2) % 4]][0]) / 2
+        p = {k: graded(k, mean[k], size_of(i, j)) for k in (i, j)}
         need = max(len(joints[i]), len(joints[j]))
         if min(len(q) for q in p.values()) - 2 < need:  # too few nodes for the joints
-            p = {k: np.linspace(0, mean, need + 2) for k in (i, j)}
+            p = {k: np.linspace(0, mean[k], need + 2) for k in (i, j)}
         for k in (i, j):
-            positions[k] = p[k] * (length[k] / mean)
+            positions[k] = p[k] * (length[k] / mean[k])
     if n == 3:
         positions[1] = graded(1, length[1], size_of(1))
     counts = {c: k for c, (k, _) in fixed.items()}
@@ -252,7 +259,10 @@ def _structured(face, real, entry, label, fixed=None, chosen=(), sizes=None):
             own[c] = q if forward else arcs[c][0] - q[::-1]
             counts[c] = len(q)
             gmsh.model.mesh.setTransfiniteCurve(c, len(q))
-    _set_face(face, chosen, {c: (k,) for c, k in counts.items()}, label)
+    if listed:  # gmsh's own corners, as before the section blocks: they set the order of the nodes inside
+        gmsh.model.mesh.setTransfiniteSurface(face)
+    else:
+        _set_face(face, chosen, {c: (k,) for c, k in counts.items()}, label)
     gmsh.model.mesh.setRecombine(2, face)
     gmsh.model.mesh.generate(1)
     for c, q in own.items():
@@ -514,9 +524,8 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
                 return _free(entry, block, face, real, folder, options, four)
             apply_size_fields({size: {2: [face]}})
             if four:  # a busbar or plate: a grid, with or without a skin
-                _structured(
-                    face, set(real) if entry["skin"] else set(), entry, f"Swept Body {name}: structured section"
-                )
+                label = f"Swept Body {name}: structured section"
+                _structured(face, set(real) if entry["skin"] else set(), entry, label, listed=curves)
             elif entry["skin"] and real:
                 skin = entry["skin"]
                 if _smooth(real, skin["layer"] * skin["depth"]):

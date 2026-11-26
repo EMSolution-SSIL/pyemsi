@@ -812,6 +812,48 @@ def test_no_block_is_pinned(tmp_path):
         s = section(profile, real, tmp_path)
         assert (len(s.xyz), len(s.quad), len(s.tri)) == (nodes, quads, tris)
         assert np.allclose(s.xyz.sum(axis=0), total, rtol=0, atol=1e-6)
+    # a cut side (y = -2): graded toward y = 2 only, so not symmetric; every node measured on 041db35
+    cut = next(k for k, box in enumerate(curve_boxes(tmp_path / "bar.brep")) if np.isclose(box[4], -2))
+    s = section("bar.brep", [k for k in range(4) if k != cut], tmp_path)
+    xs = [-5, -4.5, -3.9, -3.18, -2.316, -1.2792, 0, 1.2792, 2.316, 3.18, 3.9, 4.5, 5]
+    ys = [-2, -0.885401, 0.043432, 0.817459, 1.462481, 2]
+    assert (len(s.quad), len(s.tri)) == (60, 0)
+    assert_nodes(s, xs, ys, 3)
+
+
+def assert_nodes(s, xs, ys, z):
+    """The section's nodes are exactly the grid of xs by ys in the plane z (to 1e-6)."""
+    grid = sorted((x, y, z) for x in xs for y in ys)
+    assert np.allclose(sorted(map(tuple, s.xyz.round(6))), grid, rtol=0, atol=1e-6)
+
+
+def write_listed_rect(path, x, y, z, dx, dy):
+    """The rectangle of write_rect with the edges of its wire listed bottom, top, right, left: gmsh's getBoundary
+    then lists each curve two before its opposite, as for the profile of a FreeCAD Pad (short, short, long, long)."""
+    write_rect(path, x, y, z, dx, dy)
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    k = lines.index("Wi") + 3  # the wire's edges: "+e 0 +e 0 +e 0 +e 0 *"
+    edges = lines[k].split()
+    assert len(edges) == 9
+    pairs = [edges[i : i + 2] for i in (0, 2, 4, 6)]
+    lines[k] = " ".join(pairs[0] + pairs[2] + pairs[1] + pairs[3] + ["*"])
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
+def test_no_block_grid_of_a_profile_listed_out_of_order(tmp_path):
+    # SW-11 (a bent busbar Pad): before the section blocks each curve took its mean length with the curve two after it
+    # in getBoundary order; every node measured on 041db35
+    write_listed_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    boxes = curve_boxes(tmp_path / "bar.brep")
+    assert [round(max(b[3] - b[0], b[4] - b[1])) for b in boxes] == [10, 10, 4, 4]
+    skin = {"depth": 2.089806784938892, "per_depth": 2.0, "layer": 3.0}
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=entry("bar.brep", skin=skin, section_size=4.0))
+    xs = [-5, -3.626374, -1.978022, 0, 1.978022, 3.626374, 5]
+    ys = [-2, -1.450549, -0.791209, 0, 0.791209, 1.450549, 2]
+    assert (len(s.quad), len(s.tri)) == (36, 0)
+    assert_nodes(s, xs, ys, 3)
 
 
 def with_section(e, **block):
