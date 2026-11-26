@@ -11,6 +11,7 @@ from PySide import QtCore, QtWidgets
 from . import airshapes, geometry, highlight, icon, jobwriter, labels, objects, validation
 from . import symmetry
 from . import sides
+from . import sweeps
 
 
 def active_study():
@@ -1164,6 +1165,29 @@ def picked_bodies(study):
     return list(dict.fromkeys([(b, "") for b in selected_bodies() if b.Name not in clicked] + cells))
 
 
+_section_memo = {}  # sweeps.memo while a pick recognises swept bodies: a click does not recognise the body again
+
+
+def picked_sections(study):
+    """picked_bodies, but a clicked face that is the start face of a swept body is picked as (body, "FaceN")."""
+    out = picked_bodies(study)
+    tops = drawing_names(study)
+    faces = [(b, s) for b, s in selected_subs(("Face",)) if b.Name not in tops]
+    if not faces or not objects.swept_bodies(study):
+        return out
+    kept = sweeps.memo
+    if kept is None:
+        sweeps.memo = _section_memo
+    try:
+        sections = validation.swept_sections(study)
+        starts = [(b, s) for b, s in faces if (validation.section_pick(sections, b, s) or ("",))[0] == "section"]
+    finally:
+        if kept is None:
+            sweeps.memo = None
+    on_section = {b.Name for b, _ in starts}
+    return list(dict.fromkeys([p for p in out if p[0].Name not in on_section] + starts))
+
+
 def mesh_picks(study, kinds):
     """Picked sub-elements named kinds[i]N, those on a Symmetric Group's drawing moved to the cell."""
     return objects.to_cells(study, selected_subs(kinds))
@@ -1181,7 +1205,7 @@ ITEM_PICKS = {
         "3D only",
     ),
     objects.TransfiniteBody: (
-        lambda study: picked_bodies(study) + mesh_picks(study, ("Vertex",)),
+        lambda study: picked_sections(study) + mesh_picks(study, ("Vertex",)),
         "Bodies,\ncorner vertices",
         ANY_SUB,
         True,
@@ -1189,7 +1213,7 @@ ITEM_PICKS = {
         "Click a region to add it. Clicked vertices become its corners.",
     ),
     objects.Recombine: (
-        picked_bodies,
+        picked_sections,
         "Bodies",
         ANY_SUB,
         True,
@@ -1217,11 +1241,13 @@ ITEM_PICKS[objects.RefineNear] = ITEM_PICKS[objects.MeshSize]
 AIR_HINT = "Select the Air Region in the tree (or, in a Study with Symmetric Groups, a free object that is air)."
 ITEM_PICKS[objects.AirGrading] = (picked_bodies, "Air", ("Body",), True, AIR_HINT, AIR_HINT)
 SKIN_HINT = "Select the conductors (whole bodies) in the 3D view or the tree."
-ITEM_PICKS[objects.SkinLayer] = (picked_bodies, "Conductors", ("Body",), True, SKIN_HINT, SKIN_HINT)
+SKIN_HINT_3D = "Select the conductors (whole bodies), or the section face of a swept body, in the 3D view or the tree."
+ITEM_PICKS[objects.SkinLayer] = (picked_sections, "Conductors", ("Face",), True, SKIN_HINT_3D, SKIN_HINT)
 SWEPT_HINT = "Select the bodies to sweep (whole bodies) in the 3D view or the tree."
 ITEM_PICKS[objects.SweptBody] = (picked_bodies, "Bodies", ("Face",), True, SWEPT_HINT, SWEPT_HINT)  # faces: Start face
 # in a 2D Study: (pick, list label, gate kinds, hint) replacing those of ITEM_PICKS
 ITEM_PICKS_2D = {
+    objects.SkinLayer: (picked_bodies, "Conductors", ("Body",), SKIN_HINT),
     objects.TransfiniteBody: (
         lambda study: selected_face_picks(study, True),
         "Bodies, faces,\ncorner vertices",
@@ -1248,10 +1274,12 @@ class ItemPanel:
         self.new = new
         study = objects.owner_study(obj)
         highlight.clear()  # the list's selected rows are highlighted instead
+        _section_memo.clear()
         self.pick, label, kinds, whole, hint3d, hint2d = ITEM_PICKS[type(obj.Proxy)]
         regions = study.Dimension == "2D" and type(obj.Proxy) in ITEM_PICKS_2D
         if regions:
             self.pick, label, kinds, hint2d = ITEM_PICKS_2D[type(obj.Proxy)]
+            regions = not isinstance(obj.Proxy, objects.SkinLayer)  # whole bodies only, as before
         self.takes = label.replace("\n", " ").lower()
         # the air is not recombined, structured or excited
         air = isinstance(obj.Proxy, (objects.MeshSize, objects.RefineNear, objects.AirGrading))

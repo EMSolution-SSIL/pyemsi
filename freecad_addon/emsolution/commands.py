@@ -243,7 +243,8 @@ class AddSkinLayer(_StudyCommand):
         study = assignment_study()
         if study is None:
             return
-        refs = taskpanels.picked_bodies(study)  # whole conductors, as the panel picks them
+        # whole conductors, or a swept body's section face (3D), as the panel picks them
+        refs = taskpanels.picked_bodies(study) if study.Dimension == "2D" else taskpanels.picked_sections(study)
         if gate(study, [b for b, _ in refs], objects.SkinLayer):
             _create_and_edit(study, "Add Skin Layer", lambda: objects.make_skin_layer(study, refs))
 
@@ -335,7 +336,8 @@ class AddTransfiniteBody(_StudyCommand):
         study = assignment_study()
         if study is None:
             return
-        bodies = [b for b, _ in taskpanels.picked_bodies(study)]
+        picks = taskpanels.picked_sections(study)  # a swept body's section face stays a face
+        bodies = [b for b, _ in picks]
         if gate(study, bodies, objects.TransfiniteBody):
             if study.Dimension == "2D":  # clicked faces stay faces
                 refs, corners = objects.split_corners(taskpanels.selected_face_picks(study, True))
@@ -349,7 +351,9 @@ class AddTransfiniteBody(_StudyCommand):
                 corners = taskpanels.mesh_picks(study, ("Vertex",))
 
                 def make():
-                    return objects.make_transfinite_body(study, bodies, corners)
+                    obj = objects.make_transfinite_body(study, [], corners)
+                    obj.References = picks
+                    return obj
 
             _create_and_edit(study, "Add Transfinite Body", make)
 
@@ -401,7 +405,8 @@ class AddRecombine(_StudyCommand):
         study = assignment_study()
         if study is None:
             return
-        bodies = [b for b, _ in taskpanels.picked_bodies(study)]
+        picks = taskpanels.picked_sections(study)  # a swept body's section face stays a face
+        bodies = [b for b, _ in picks]
         if gate(study, bodies, objects.Recombine):
             if study.Dimension == "2D":  # clicked faces stay faces
 
@@ -413,7 +418,9 @@ class AddRecombine(_StudyCommand):
             else:
 
                 def make():
-                    return objects.make_recombine(study, bodies)
+                    obj = objects.make_recombine(study, [])
+                    obj.References = picks
+                    return obj
 
             _create_and_edit(study, "Add Recombine", make)
 

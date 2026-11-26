@@ -294,8 +294,57 @@ def main():
     (swept,) = objects.swept_bodies(study)
     assert swept.PathSize.Value == 4 and swept.SectionSize.Value == 0, swept.PathSize.Value
     assert swept.References == [(doc.B, ("",))] and swept.StartFace == [(doc.B, ("Face1",))], swept.StartFace
-    swept_errors = [p.text for p in validation.errors(validation.validate(study)) if "Swept Body" in p.text]
+    # (an earlier step's Mesh Size on B's end face is refused too, by a message that names the Swept Body)
+    swept_errors = [p.text for p in validation.errors(validation.validate(study)) if p.text.startswith("Swept Body")]
     assert not swept_errors, swept_errors
+
+    # Section picks: a click on the swept body's start face stores that face, any other click the whole body.
+    from emsolution import geometry
+
+    (section,) = validation.swept_sections(study)[doc.B.Name]
+    shape = geometry.global_shape(doc.B)
+    face_names = ["Face%d" % (i + 1) for i in range(len(shape.Faces))]
+    side = next(n for n in face_names if n not in (section.start, section.end))
+    assert section.start == "Face1", section.start
+    corner_names = [
+        "Vertex%d" % (1 + next(i for i, x in enumerate(shape.Vertexes) if x.isSame(v))) for v in shape.Faces[0].Vertexes
+    ][:2]
+
+    kinds = (objects.skin_layers, objects.recombine_items, objects.transfinite_bodies)
+    before = {o.Name for kind in kinds for o in kind(study)}
+
+    def open_item(command, *subs):
+        Gui.Selection.clearSelection()
+        for sub in subs:
+            Gui.Selection.addSelection(doc.Name, "B", sub)
+        Gui.runCommand(command)
+        assert len(opened) == 1, (warned[-1:], command)
+        return opened.pop()
+
+    for command, items in (("EMS_SkinLayer", objects.skin_layers), ("EMS_Recombine", objects.recombine_items)):
+        panel = open_item(command, side)
+        assert panel.current == [(doc.B, "")], (command, panel.current)
+        assert panel.accept()
+        panel = open_item(command, section.start)
+        assert panel.current == [(doc.B, section.start)], (command, panel.current)
+        assert panel.accept()
+        picked = items(study)[-1]
+        assert picked.References == [(doc.B, (section.start,))], (command, picked.References)
+    panel = open_item("EMS_TransfiniteBody", section.start, *corner_names)
+    assert panel.accept()
+    transfinite = objects.transfinite_bodies(study)[-1]
+    assert transfinite.References == [(doc.B, (section.start,))], transfinite.References
+    assert {s for _, subs in transfinite.Corners for s in subs} == set(corner_names), transfinite.Corners
+    section_errors = [
+        p.text
+        for p in validation.errors(validation.validate(study))
+        if p.text.startswith(("Skin Layer", "Recombine", "Transfinite Body"))
+    ]
+    assert not section_errors, section_errors
+    for item in [o for kind in kinds for o in kind(study) if o.Name not in before]:
+        doc.removeObject(item.Name)
+    log.append("section picks ok")
+
     doc.removeObject(swept.Name)
     Gui.Selection.clearSelection()
     log.append("swept body ok")
