@@ -4,14 +4,15 @@ Run from the repo root: pixi run -e addon pytest tests/freecad_addon/test_meshsw
 import json
 import math
 import os
+import subprocess
 import sys
 
 import gmsh
 import numpy as np
 import pytest
 
-from .test_mesher import MESHER, write_box, write_rect
-from .test_mesher2d import write_polygons
+from .test_mesher import MESHER, write_box, write_rect, write_line, write_point
+from .test_mesher2d import MESHER2D, write_polygons
 
 sys.path.insert(0, os.path.dirname(MESHER))  # meshsweep imports its neighbours by bare name, as in the mesher process
 import meshsweep  # noqa: E402 - needs the path above
@@ -33,9 +34,9 @@ def entry(profile, skin=SKIN, section_size=2.0, recombine=False):
     }
 
 
-def section(profile, real, folder, **options):
-    """section_mesh of the profile in a gmsh session with a main model, as in the mesher: the main model is current
-    afterwards and the section's own model is gone."""
+def section(profile, real, folder, e=None, **options):
+    """section_mesh of the profile (or of the entry e) in a gmsh session with a main model, as in the mesher: the main
+    model is current afterwards and the section's own model is gone."""
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
@@ -43,7 +44,7 @@ def section(profile, real, folder, **options):
         gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
         gmsh.model.occ.synchronize()
         models, opts = gmsh.model.list(), [gmsh.option.getNumber(o) for o in meshsweep.SIZE_OPTIONS]
-        s = meshsweep.section_mesh(entry(profile, **options), 0, real, str(folder))
+        s = meshsweep.section_mesh(e if e is not None else entry(profile, **options), 0, real, str(folder))
         assert gmsh.model.getCurrent() == "main"
         assert gmsh.model.list() == models and len(gmsh.model.getEntities(3)) == 1
         assert [gmsh.option.getNumber(o) for o in meshsweep.SIZE_OPTIONS] == opts
@@ -797,3 +798,192 @@ def test_real_faces_of_a_free_face_split_in_the_cell_model(tmp_path):
         assert sorted(round(occ.getCenterOfMass(2, f)[0], 6) for f in real) == [0.25, 0.75]  # both, and nothing else
     finally:
         gmsh.finalize()
+
+
+def test_no_block_is_pinned(tmp_path):
+    # measured on the code before section blocks (f09d194): a swept solid without one is meshed as before
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_disc(tmp_path / "wire.brep", 3)
+    pinned = {
+        "bar.brep": ([0, 1, 2, 3], 91, 72, 0, [0.0, 0.0, 273.0]),
+        "wire.brep": ([0], 191, 152, 38, [0.0, -0.005108438119282, 0.0]),
+    }
+    for profile, (real, nodes, quads, tris, total) in pinned.items():
+        s = section(profile, real, tmp_path)
+        assert (len(s.xyz), len(s.quad), len(s.tri)) == (nodes, quads, tris)
+        assert np.allclose(s.xyz.sum(axis=0), total, rtol=0, atol=1e-6)
+
+
+def with_section(e, **block):
+    """The entry with a "section" block on solid 0, the keys not given empty, as the job writer leaves them."""
+    tf = {"structured": False, "corner_files": [], "edges": [], **block.pop("transfinite", {})}
+    full = {"sizes": [], "refine": [], "recombine": False, **block, "transfinite": tf}
+    return {**e, "solids": [{**e["solids"][0], "section": full}, *e["solids"][1:]]}
+
+
+def on(s, axis, value):
+    """The indexes of the section's nodes with coordinate axis == value."""
+    return np.flatnonzero(np.isclose(s.xyz[:, axis], value))
+
+
+def beside(s, axis, value):
+    """(extent along axis, centre) of each element with an edge on the line where coordinate axis == value."""
+    out = []
+    for cells in (s.tri, s.quad):
+        for c in cells:
+            if np.isclose(s.xyz[c, axis], value).sum() >= 2:
+                out.append((np.abs(s.xyz[c, axis] - value).max(), s.xyz[c].mean(axis=0)))
+    return out
+
+
+def element_edges(s):
+    """The element edges as pairs of node indexes, each once."""
+    pairs = [
+        np.stack([c[:, k], c[:, (k + 1) % c.shape[1]]], axis=1) for c in (s.tri, s.quad) for k in range(c.shape[1])
+    ]
+    return np.unique(np.sort(np.vstack(pairs), axis=1), axis=0)
+
+
+L_LOOP = [(0, 0), (10, 0), (10, 3), (3, 3), (3, 10), (0, 10)]
+
+
+def test_block_with_only_a_skin_is_the_same_grid(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), skin=SKIN))
+    grid = section("bar.brep", [0, 1, 2, 3], tmp_path)
+    assert s.xyz.shape == grid.xyz.shape and np.allclose(s.xyz, grid.xyz, rtol=0, atol=1e-9)
+    assert np.array_equal(s.quad, grid.quad) and len(s.tri) == 0
+
+
+def test_block_skin_wins_in_the_section(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    e = with_section(entry("bar.brep"), skin={**SKIN, "depth": 0.5})
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
+    x = np.sort(s.xyz[on(s, 1, -2), 0])
+    assert x[0] == pytest.approx(-5) and x[1] - x[0] == pytest.approx(0.25)
+
+
+def test_mesh_size_on_the_section_face(tmp_path):
+    write_polygons(str(tmp_path / "l.brep"), [L_LOOP])
+    write_polygons(str(tmp_path / "face.brep"), [L_LOOP])
+    plain = section("l.brep", list(range(6)), tmp_path, skin=None)
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["face.brep"]}]
+    s = section("l.brep", list(range(6)), tmp_path, e=with_section(entry("l.brep", skin=None), sizes=sizes))
+    assert len(s.tri) >= 10 * len(plain.tri) > 0
+
+
+def test_mesh_size_on_a_section_edge(tmp_path, capsys):
+    meshcommon._noted.clear()
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
+    assert len(s.tri) > 0
+    assert len(on(s, 1, -2)) >= 20 and len(on(s, 1, 2)) <= 8
+    assert (
+        "NOTE: Swept Body Bar: the section has a Mesh Size or Refine Near inside it; a free mesh, not a grid. Add a"
+        " Transfinite Body on the section for a grid." in capsys.readouterr().err
+    )
+
+
+def test_refine_near_a_section_vertex(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_point(str(tmp_path / "corner.brep"), (-5, -2, 3))
+    refine = [
+        {
+            "name": "Corner",
+            "files": ["corner.brep"],
+            "whole": [],
+            "fine": 0.25,
+            "fine_distance": 0.0,
+            "coarse": 2.0,
+            "growth": 3.0,
+            "limit_to": [],
+        }
+    ]
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), refine=refine))
+    (corner,) = np.flatnonzero(np.linalg.norm(s.xyz - [-5, -2, 3], axis=1) < 1e-9)
+    pairs = element_edges(s)
+    at = pairs[(pairs == corner).any(axis=1)]
+    assert np.linalg.norm(s.xyz[at[:, 0]] - s.xyz[at[:, 1]], axis=1).min() < 0.4
+    assert len(on(s, 0, 5)) <= 4
+
+
+def test_transfinite_edges_on_a_free_section(tmp_path):
+    write_polygons(str(tmp_path / "l.brep"), [L_LOOP])
+    write_line(str(tmp_path / "edge.brep"), (0, 0, 0), (10, 0, 0))  # one of its longest edges
+    edges = [{"name": "Seven", "nodes": 7, "distribution": "Uniform", "coef": 1.0, "files": ["edge.brep"]}]
+    e = with_section(entry("l.brep", skin=None), transfinite={"edges": edges})
+    s = section("l.brep", list(range(6)), tmp_path, e=e)
+    assert len(on(s, 1, 0)) == 7
+
+
+def test_recombine_on_the_section_face(tmp_path):
+    write_polygons(str(tmp_path / "l.brep"), [L_LOOP])
+    e = with_section(entry("l.brep", skin=None, recombine=False), recombine=True)
+    s = section("l.brep", list(range(6)), tmp_path, e=e)
+    assert len(s.tri) == 0 and len(s.quad) > 0
+
+
+def test_wire_with_a_section_skin(tmp_path):
+    write_disc(tmp_path / "wire.brep", 3)
+    s = section("wire.brep", [0], tmp_path, e=with_section(entry("wire.brep", skin=None), skin=SKIN))
+    plain = section("wire.brep", [0], tmp_path)
+    assert (len(s.quad), len(s.tri)) == (len(plain.quad), len(plain.tri))
+
+
+def test_a_pick_that_splits_a_real_curve(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    long = [k for k, box in enumerate(curve_boxes(tmp_path / "bar.brep")) if np.isclose(box[1], box[4])]  # y = -2, 2
+    write_line(str(tmp_path / "half.brep"), (-5, -2, 3), (0, -2, 3))
+    sizes = [{"name": "Half", "size": 2.0, "files": ["half.brep"]}]
+    s = section("bar.brep", long, tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes, skin=SKIN))
+    for y in (-2, 2):  # the real sides: 0.5 from the side along its whole length, on both halves of y = -2
+        rows = beside(s, 1, y)
+        assert {float(np.sign(c[0])) for _, c in rows} == {-1.0, 1.0}
+        assert all(h == pytest.approx(0.5, rel=0.25) for h, _ in rows)
+    # no skin from the cut sides: with them the skinned outline has corners, which turn the quad rows into graded
+    # triangles (0 quads, measured); the skin's 0.5 steps alone cannot tell, as this bar is fine everywhere
+    assert len(s.quad) > 0
+
+
+def test_a_pick_off_the_section(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    write_line(str(tmp_path / "far.brep"), (-5, -2, 53), (5, -2, 53))
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["far.brep"]}]
+    with pytest.raises(meshcommon.JobError) as err:
+        section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
+    assert "mesh size Fine: " in str(err.value) and "did not merge with the section" in str(err.value)
+
+
+def test_section_is_the_2d_mesh(tmp_path):
+    write_polygons(str(tmp_path / "l.brep"), [L_LOOP])
+    write_line(str(tmp_path / "edge.brep"), (0, 0, 0), (10, 0, 0))
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
+    s = section("l.brep", list(range(6)), tmp_path, e=with_section(entry("l.brep", skin=None), sizes=sizes))
+    job = {
+        "dimension": "2D",
+        "model_name": "Model",
+        "mesh_file": str(tmp_path / "pre_geom2D.msh"),
+        "bodies": [{"mat_id": 7, "name": "Bar", "file": "l.brep", "size": 2.0}],
+        "sizes": sizes,
+    }
+    (tmp_path / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    r = subprocess.run([sys.executable, MESHER2D, str(tmp_path / "job.json")], capture_output=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.open(str(tmp_path / "pre_geom2D.msh"))
+        nodes = len(gmsh.model.mesh.getNodes()[0])
+        tris = len(gmsh.model.mesh.getElementsByType(2)[0])
+    finally:
+        gmsh.finalize()
+    assert (len(s.tri), len(s.xyz)) == (tris, nodes)
+
+
+def test_scaled_scales_the_section_sizes():
+    e = with_section(entry("bar.brep"), sizes=[{"name": "F", "size": 1.0, "files": []}])
+    out = meshsweep.scaled(e, {"Mesh.MeshSizeFactor": 0.5})
+    assert out["solids"][0]["section"]["sizes"][0]["size"] == 0.5
+    assert e["solids"][0]["section"]["sizes"][0]["size"] == 1.0
