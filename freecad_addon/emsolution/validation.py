@@ -420,7 +420,7 @@ def _skin_layers(study, included, bodies, r, sections=None):
                         [(b, "")],
                     )
                 if not (bad or whole):  # a whole-body pick of the body says it below
-                    _deeper_than_half(r, s, b, name, geometry.global_shape(b), three, layer)
+                    _deeper_than_half(r, s, b, name, geometry.global_shape(b), three, layer, "its section face")
             if not whole:
                 continue
             if three and b.Name in swept and (faces := _selected_sections(swept_items, b, sections)):
@@ -503,14 +503,15 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 )
 
 
-def _deeper_than_half(r, s, b, name, shape, three, layer):
-    """Warn when the Skin Layer's layer is deeper than half of the body: the whole body is skin."""
+def _deeper_than_half(r, s, b, name, shape, three, layer, on="it"):
+    """Warn when the Skin Layer's layer is deeper than half of the body: the whole body is skin. on: where a Mesh Size
+    does the same, the section face of a swept body (on the whole of one it does nothing)."""
     t = thickness(shape) if three else thickness_2d(shape)
     if 0 < t < 2 * layer:
         depth = s.SkinDepth.Value
         r.warning(
             f"Skin Layer {s.Label}: the layer ({layer:g} mm) is deeper than half of {name} (about {t:.2g} mm"
-            f" thick); the whole body is skin, so a Mesh Size of {depth / s.ElementsPerDepth:g} mm on it does"
+            f" thick); the whole body is skin, so a Mesh Size of {depth / s.ElementsPerDepth:g} mm on {on} does"
             " the same.",
             s,
             [(b, "")],
@@ -1225,7 +1226,8 @@ def free_faces(study, group, body):
     the points just beyond it lie inside the Air Region, a free object or a copy of another group, and not in another
     cell object of group or a copy of one of its cell objects (the body's own place excluded): those are seams and
     contacts, which the cell job meshes. Beyond a cut of the domain (a side of the Air Region, a symmetry line of a
-    half model) lies nothing."""
+    half model) lies nothing. In a Study without an Air Region nothing lies beyond the surface either, and there a
+    face with nothing beyond it counts."""
     shape = geometry.global_shape(body)
     size = max(1.0, shape.BoundBox.DiagonalLength)
     tol, step = 1e-6 * size, 1e-4 * size
@@ -1251,6 +1253,7 @@ def free_faces(study, group, body):
     beside = near(geometry.global_shape(b) for b in free)
     others = [g for g in objects.symmetric_groups(study) if g.Name != group.Name and not g.Shape.isNull()]
     beside += near(p for g in others for p, _ in _elements(g)[0])
+    bare = not objects.air_regions(study)
     for air in objects.air_regions(study)[:1]:  # validation allows one
         try:
             beside += near([airshapes.air_shape(air, airshapes.study_plane(study))])
@@ -1266,7 +1269,7 @@ def free_faces(study, group, body):
         if sum(element.isSame(w) for w in walls) != 1:  # inside the body, between two of its pieces
             continue
         points = _beyond(element, shape, step, tol)
-        if points and all(not _inside(q, own, tol) and _inside(q, beside, tol) for q in points):
+        if points and all(not _inside(q, own, tol) and (bare or _inside(q, beside, tol)) for q in points):
             found.append(f"{'Face' if three else 'Edge'}{n}")
     return found
 

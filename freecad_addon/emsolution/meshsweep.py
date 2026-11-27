@@ -1129,7 +1129,7 @@ def apply_swept(job, folder, body_vols):
                 size = float(np.linalg.norm(np.diff(np.reshape(gmsh.model.occ.getBoundingBox(3, vol), (2, 3)), axis=0)))
                 real = _real_faces(entry, folder, faces, cell_vols - {vol}, size)
             else:
-                real = set(real_boundary(3, [vol]))
+                real = set(real_boundary(3, [vol], job.get("bare", False)))
             points = _crossings(vol, centre, normal, tol)
             if len(points):  # split the profile where the body's edges cross it: the mids of the split curves
                 _, mids, _, _, points = _profile(path, entry["name"], points, tol)

@@ -314,6 +314,22 @@ def test_free_faces_of_a_cell_conductor(bar_study):
     assert validation.free_faces(study, group, bar) == sorted([outer, line], key=lambda n: int(n[4:]))
 
 
+def test_free_faces_of_a_cell_conductor_without_an_air_region(bar_study):
+    # no Air Region: nothing lies beyond the bar's arc r 30, and it is its surface all the same; its line at 0 degrees
+    # (a seam with its mirror image) and its edges against the iron are not
+    from emsolution import geometry, validation
+
+    study, bar, wire = bar_study
+    (group,) = objects.symmetric_groups(study)
+    (air,) = objects.air_regions(study)
+    study.Document.removeObject(air.Name)
+    study.Document.recompute()
+    edges = geometry.global_shape(bar).Edges
+    (outer,) = [f"Edge{i}" for i, e in enumerate(edges, 1) if getattr(e.Curve, "Radius", 0) == pytest.approx(30)]
+    assert validation.free_faces(study, group, bar) == [outer]
+    assert validation.free_faces(study, group, wire) == []
+
+
 def test_skin_on_a_cell_conductor_lists_its_free_faces(bar_study):
     study, bar, wire = bar_study
     objects.make_skin_layer(study, [(bar, "")], 1.0)

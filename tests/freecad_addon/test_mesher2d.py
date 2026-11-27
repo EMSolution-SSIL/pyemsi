@@ -391,11 +391,28 @@ class Mesher2DTest(unittest.TestCase):
         )
         self.assertEqual(sum(abs(y - 1) < 1e-9 for x, y, z in nodes), 5)
 
-    def test_whole_body_pick_refines_only_shared_curves_2d(self):
+    @staticmethod
+    def mid_edge(nodes, x):
+        """The nodes in the middle of the edge at x of a square 0..1: 0.3 from its ends, beyond the reach of the others."""
+        return sum(abs(a - x) < 1e-6 and 0.3 < y < 0.7 for a, y, z in nodes)
+
+    def test_whole_body_pick_without_air_refines_the_whole_outline_2d(self):
+        # no Air Region: the edges on the edge of the model are the body's surface, as the edge shared with square 2 is
         nodes = self.refined_nodes(self.refine(whole=[1]), rects=((0, 0, 1, 1), (1, 0, 1, 1)))
-        shared = sum(abs(x - 1) < 0.1 for x, y, z in nodes)
-        outer = sum(x < 0.1 for x, y, z in nodes)
-        self.assertGreater(shared, 3 * outer, (shared, outer))
+        shared, outer = self.mid_edge(nodes, 1), self.mid_edge(nodes, 0)
+        self.assertGreater(shared, 5)
+        self.assertGreater(outer, 0.5 * shared, (shared, outer))
+
+    def test_whole_body_pick_leaves_out_a_cut_of_the_air_2d(self):
+        # the air ends at x = 0, flush with the square: that edge is a cut of the domain (a symmetry line), not surface
+        write_rects(self.geo("vol_1.brep"), [(0, 0, 1, 1)])
+        write_rects(self.geo("air.brep"), [(0, -1, 3, 3)])
+        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 0.5}
+        r = self.run_job([self.body(1, "Sq1", "vol_1.brep")], air=air, extra={"refine": [self.refine(whole=[1])]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        nodes = list(read_nodes(os.path.join(self.dir, "pre_geom2D.msh")).values())
+        shared, cut = self.mid_edge(nodes, 1), self.mid_edge(nodes, 0)
+        self.assertGreater(shared, 3 * max(cut, 1), (shared, cut))
 
     def test_whole_sliding_air_pick_leaves_out_the_surface_between_its_sides(self):
         def nodes_by(entries, same_body):
@@ -1127,12 +1144,16 @@ class Mesher2DTest(unittest.TestCase):
         wire = self.skin_wire(skin(), size=2.0, sizes=sizes)
         self.assertLess(depth_edge(wire, self.wire_depth, 0, 1), 0.4)
 
-    def test_skin_with_no_real_surface_notes(self):
+    def test_skin_without_air_grades_the_wire(self):
+        # no Air Region: the wire's outline is the edge of the model, and its surface all the same (as in the air:
+        # test_skin_grades_the_wire_2d)
         write_sectors(self.geo("vol_1.brep"), (0, 5))
         r = self.run_job([self.body(1, "Wire", "vol_1.brep", size=3.0)], extra={"skin": [skin()]})
         self.assertEqual(r.returncode, 0, r.stderr)
-        note = "Skin Layer Skin: MAT_ID 1 has no face shared with another region; it refines nothing"
-        self.assertIn(note, r.stderr)
+        self.assertNotIn("has no face shared", r.stderr)
+        wire = simplices(os.path.join(self.dir, "pre_geom2D.msh"), 2, group=1)
+        self.assertLess(depth_edge(wire, self.wire_depth, 0, 1), 0.6)
+        self.assertGreater(depth_edge(wire, self.wire_depth, 3), 1.5)
 
     # ---- quad layers: the Skin Layer with QuadLayers, a BoundaryLayer on smooth conductors (2D)
 

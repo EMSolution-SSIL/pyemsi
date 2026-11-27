@@ -1431,7 +1431,11 @@ class StudyTest(unittest.TestCase):
     def test_skin_layer_on_the_section_deeper_than_half(self):
         bar, _, start, _, _ = self.section_job()
         item = objects.make_skin_layer(self.study, [(bar, start)], 10)
-        self.assertTrue(any(t.startswith(f"Skin Layer {item.Label}: the layer (") for t in self.problems("warning")))
+        (text,) = [t for t in self.problems("warning") if t.startswith(f"Skin Layer {item.Label}: the layer (")]
+        # a Mesh Size on the whole of a swept body does nothing: the advice names the section face
+        self.assertTrue(
+            text.endswith("the whole body is skin, so a Mesh Size of 5 mm on its section face does the same."), text
+        )
 
     def test_section_items_lists_every_section_pick(self):
         bar, _, start, end, side = self.section_job()

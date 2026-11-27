@@ -840,17 +840,36 @@ class MesherTest(unittest.TestCase):
         nodes = read_nodes(os.path.join(self.dir, "pre_geom.msh"))
         self.assertLess(sum(math.hypot(y, z) < 0.1 for x, y, z in nodes), 10, "no refinement anywhere")
 
-    def test_whole_body_pick_refines_only_shared_faces(self):
-        nodes = self.two_boxes_refined(self.refine(whole=[1]))
-        shared = sum(abs(x - 1) < 0.1 for x, y, z in nodes)
-        outer = sum(x < 0.1 for x, y, z in nodes)
-        self.assertGreater(shared, 5 * outer, (shared, outer))
+    @staticmethod
+    def mid_face(nodes, x):
+        """The nodes in the middle of the face at x of a box 0..1: 0.5 from its edges, beyond the reach of the others."""
+        return sum(abs(a - x) < 1e-6 and 0.3 < y < 0.7 and 0.3 < z < 0.7 for a, y, z in nodes)
 
-    def test_whole_body_pick_with_no_shared_face_notes_and_meshes(self):
+    def test_whole_body_pick_without_air_refines_the_whole_surface(self):
+        # no Air Region: the faces on the edge of the model are the body's surface, as the face shared with box 2 is
+        nodes = self.two_boxes_refined(self.refine(whole=[1]))
+        shared, outer = self.mid_face(nodes, 1), self.mid_face(nodes, 0)
+        self.assertGreater(shared, 20)
+        self.assertGreater(outer, 0.5 * shared, (shared, outer))
+
+    def test_whole_body_pick_leaves_out_a_cut_of_the_air(self):
+        # the air ends at x = 0, flush with box 1: that face is a cut of the domain (a symmetry plane), not surface
+        write_box(self.geo("vol_1.brep"), 0, 0, 0, 1, 1, 1)
+        write_box(self.geo("air.brep"), 0, -1, -1, 3, 3, 3)
+        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 0.5}
+        r = self.run_job([self.vol(1, "Box", "vol_1.brep")], air=air, extra={"refine": [self.refine(whole=[1])]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        nodes = read_nodes(os.path.join(self.dir, "pre_geom.msh"))
+        shared, cut = self.mid_face(nodes, 1), self.mid_face(nodes, 0)
+        self.assertGreater(shared, 5 * max(cut, 1), (shared, cut))
+
+    def test_whole_body_pick_of_a_body_alone_refines_its_surface(self):
         write_box(self.geo("vol_1.brep"), 0, 0, 0, 1, 1, 1)
         r = self.run_job([self.vol(1, "Box", "vol_1.brep")], extra={"refine": [self.refine(whole=[1])]})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("has no face shared with another region", r.stderr)
+        self.assertNotIn("has no face shared", r.stderr)
+        nodes = read_nodes(os.path.join(self.dir, "pre_geom.msh"))
+        self.assertGreater(self.mid_face(nodes, 0), 20)
 
     def test_refine_file_off_the_bodies_fails(self):
         write_box(self.geo("vol_1.brep"), 0, 0, 0, 1, 1, 1)
@@ -1392,6 +1411,28 @@ class MesherTest(unittest.TestCase):
         self.assertEqual(set(self.element_counts(1)), {"Prism 6"})
         self.assertEqual(len(self.steps(2)), 10)
         self.assertEqual(inner_free_faces(self.AIR_BOX), [])
+
+    def test_swept_section_skin_without_air(self):
+        # no Air Region: the bar's sides are the edge of the model, and its surface all the same. The section has 21
+        # nodes without the skin and over four times as many with it (δ 1, 4 per depth), as the same bar in the air has
+        def section_nodes(skin_, air=None):
+            section = {"sizes": [], "refine": [], "transfinite": {"structured": False, "corner_files": [], "edges": []}}
+            section.update(recombine=False, **({"skin": skin_} if skin_ else {}))
+            write_box(self.geo("vol_1.brep"), -5, -2, -20, 10, 4, 40)
+            write_rect(self.geo("sweep_1_1.brep"), -5, -2, -20, 10, 4)
+            bar = swept("sweep_1_1.brep", recombine=False, section=section)
+            r = self.run_job([self.vol(1, "Bar", "vol_1.brep", size=2.0)], air=air, extra={"swept": [bar]})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("NOTE", r.stderr)
+            nodes = read_nodes(os.path.join(self.dir, "pre_geom.msh"))
+            return sum(abs(z + 20) < 1e-6 and abs(x) < 5 + 1e-6 and abs(y) < 2 + 1e-6 for x, y, z in nodes)
+
+        skin_ = {"depth": 1.0, "per_depth": 4.0, "layer": 1.0, "quads": False}
+        plain, skinned = section_nodes(None), section_nodes(skin_)
+        self.assertGreater(skinned, 4 * plain, (plain, skinned))
+        write_box(self.geo("air.brep"), *self.AIR_BOX)
+        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 6.0}
+        self.assertEqual(section_nodes(skin_, air), skinned)
 
     def test_swept_size_factor_halves_the_steps(self):
         self.swept_bar(swept("sweep_1_1.brep", recombine=False), recombine=(), options={"Mesh.MeshSizeFactor": 0.5})
@@ -2665,6 +2706,16 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(inner_free_faces(self.BOX), [])
         self.assertGreater(self.air_min_sicn(), 0.9 * graded)
         self.assertIn("Prism layers    Sphere", r.stdout)
+
+    def test_layered_sphere_without_air(self):
+        # no Air Region: the sphere's face is the edge of the model, and its surface all the same
+        write_occ(self.geo("vol_1.brep"), lambda occ: occ.addSphere(0, 0, 0, 5))
+        r = self.run_job([self.vol(1, "Sphere", "vol_1.brep", size=2.0)], extra={"skin": [layer_skin()]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("has no face shared", r.stderr)
+        self.assertIn("Prism layers    Sphere", r.stdout)
+        self.open_msh()
+        self.assertEqual(set(self.element_counts(1)), {"Prism 6", "Tetrahedron 4"})
 
     def test_layered_sets_delaunay(self):
         write_occ(self.geo("vol_1.brep"), lambda occ: occ.addSphere(0, 0, 0, 3))

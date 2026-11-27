@@ -39,11 +39,15 @@ def add_to_background(fields):
     field.setNumbers(fmin, "FieldsList", [int(f) for f in field.getNumbers(fmin, "FieldsList")] + list(fields))
 
 
-def real_boundary(dim, tags):
-    """The (dim-1) boundary entities of tags that touch a dim-entity outside them: faces shared with the air or other
-    bodies. Faces on the domain boundary and between pieces of the same body are left out."""
+def real_boundary(dim, tags, bare=False):
+    """The surface of the bodies tags: their (dim-1) boundary entities that touch a dim-entity outside them (faces
+    shared with the air or other bodies) and, in a model without an air (bare: job["bare"], set by run), those on the
+    edge of the model too. In an air a face on the edge of the model is a cut of the domain (a symmetry plane) and is
+    left out. Faces between pieces of the same body are never surface."""
     inside = set(tags)
     faces = dict.fromkeys(abs(t) for _, t in gmsh.model.getBoundary([(dim, t) for t in tags], oriented=False))
+    if bare:
+        return list(faces)
     return [b for b in faces if any(t not in inside for t in gmsh.model.getAdjacencies(dim - 1, b)[0])]
 
 
@@ -57,12 +61,13 @@ def _sampling(picked, fine):
     return min(max(n, low), high)
 
 
-def apply_refinements(items, body_tags, dim, same_body=(), copies_apart=False):
+def apply_refinements(items, body_tags, dim, same_body=(), copies_apart=False, bare=False):
     """items: one (refine entry, {entity dim: [final tags]}) per job["refine"] entry. Each adds a size that grows from
     fine at its picks to coarse at fine_distance + growth, and stops there; limit_to keeps it inside those bodies.
     same_body: collections of MAT_IDs that a whole-body pick treats as one body (the two sides of a sliding air), so
     the surface between them is not a pick. copies_apart: the model is a free job of a symmetric Study, whose copies
-    are meshed apart (only the notes say so). Returns [(entry, its Distance field)], one per field made."""
+    are meshed apart (only the notes say so). bare: the model has no air (see real_boundary). Returns [(entry, its
+    Distance field)], one per field made."""
     joined = {m: list(group) for group in same_body for m in group}
     fields = []
     made = []
@@ -71,7 +76,7 @@ def apply_refinements(items, body_tags, dim, same_body=(), copies_apart=False):
         picked = {d: list(tags) for d, tags in picked.items()}
         for body in dict.fromkeys(tuple(joined.get(m, [m])) for m in entry["whole"]):
             tags = [t for m in body for t in body_tags.get(m, [])]
-            faces = real_boundary(dim, tags)
+            faces = real_boundary(dim, tags, bare)
             own = {abs(t) for _, t in gmsh.model.getBoundary([(dim, t) for t in tags], combined=False, oriented=False)}
             if not faces and not own & set(picked.get(dim - 1, [])):  # its picked faces (a cell's toward the free side)
                 other = "free object; the copies are meshed apart" if copies_apart else "region"
@@ -174,13 +179,13 @@ def _smooth(curves, radius):
     return True
 
 
-def apply_quad_layers(entries, body_tags, recombined=(), faces=None):
+def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False):
     """2D: quad layers in the skins with "quads" (job["skin"] entries), after apply_refinements made their graded
     fields: one BoundaryLayer field per smooth body, growing from its real surface into the body only. A body with a
     sharp corner on that surface, or structured or recombined (recombined: those MAT_IDs), keeps the graded triangles.
     One BoundaryLayer per MAT_ID, the first skin's in job order: two on the same curves leave the body's core unmeshed.
-    faces: the faces toward the free side that skin_refinements takes; their curves are part of the surface. Returns
-    the BoundaryLayer fields."""
+    faces: the faces toward the free side that skin_refinements takes; their curves are part of the surface. bare: the
+    model has no air (see real_boundary). Returns the BoundaryLayer fields."""
     field = gmsh.model.mesh.field
     surfaces = [t for _, t in gmsh.model.getEntities(2)]
     made = []
@@ -192,7 +197,7 @@ def apply_quad_layers(entries, body_tags, recombined=(), faces=None):
         for m in e["mat_ids"]:
             tags = body_tags.get(m, [])
             free = (faces or {}).get((k, m), {}).get(1, [])
-            curves = list(dict.fromkeys(real_boundary(2, tags) + free))
+            curves = list(dict.fromkeys(real_boundary(2, tags, bare) + free))
             if not curves:  # apply_refinements said so
                 continue
             if m in layered:
@@ -1271,6 +1276,8 @@ def run(job_path, build, dim):
     msh = os.path.join(folder, "mesh.msh")
     outputs = [(msh, job["mesh_file"])]
     _noted.clear()
+    # no Air Region: nothing surrounds the bodies, so their faces on the edge of the model are their surface
+    job["bare"] = not job.get("air")
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 1)

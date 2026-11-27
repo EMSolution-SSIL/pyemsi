@@ -228,7 +228,8 @@ def build(job, folder):
             skin_faces.setdefault((k, m), {}).setdefault(d, []).append(t)
     picks += skin_refinements(job.get("skin", []), sizes, skin_faces)  # graded skins of conductors
     apart = job.get("copies_apart", False)  # set by meshgroups.mesh_free
-    job["refine_fields"] = apply_refinements(picks, body_vols, 3, sliding_air, apart)  # (entry, Distance field) pairs
+    bare = job.get("bare", False)  # set by meshcommon.run: no air around the bodies
+    job["refine_fields"] = apply_refinements(picks, body_vols, 3, sliding_air, apart, bare)  # (entry, Distance field)
     job["air_grading_fields"] = apply_air_grading(
         job.get("air_grading", []), graded, sizes, 3, apart
     )  # (entry, Extend field) pairs

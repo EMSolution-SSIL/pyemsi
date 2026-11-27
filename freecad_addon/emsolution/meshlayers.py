@@ -406,16 +406,17 @@ def _planar(face):
     return bool((n @ n[0] >= 1 - 1e-9).all())
 
 
-def _layer_faces(vol, cut_against, images, extra):
+def _layer_faces(vol, cut_against, images, extra, bare=False):
     """(real faces, cut faces, signs from _signs) of vol. A face is real when it is in extra (a cell's faces toward the
     free side) or a volume that is no image lies beyond it, unless all such volumes are in cut_against (conductors with
     a skin of their own: terminals); every other face is a cut (on the model boundary, a seam with a copy, against a
-    terminal)."""
+    terminal). bare: the model has no air (job["bare"]), and a face on the model boundary is real too."""
     signs = _signs(vol)
     real = []
     for f in signs:
-        beyond = [v for v in gmsh.model.getAdjacencies(2, f)[0] if v != vol and v not in images]
-        if f in extra or (beyond and not all(v in cut_against for v in beyond)):
+        around = [v for v in gmsh.model.getAdjacencies(2, f)[0] if v != vol]
+        beyond = [v for v in around if v not in images]
+        if f in extra or (beyond and not all(v in cut_against for v in beyond)) or (bare and not around):
             real.append(f)
     return real, [f for f in signs if f not in real], signs
 
@@ -633,7 +634,7 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
             extra = set((skin_faces or {}).get((k, m), {}).get(2, []))
             noted = set()
             for vol in body_vols.get(m, []):
-                faces = _layer_faces(vol, cut_against, images, extra)
+                faces = _layer_faces(vol, cut_against, images, extra, job.get("bare", False))
                 if not faces[0]:  # no real surface: apply_refinements said so
                     continue
                 why, rim_face = _check(*faces)
