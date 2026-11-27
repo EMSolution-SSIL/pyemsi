@@ -264,6 +264,120 @@ def test_nearest_outside_every_box_is_the_nearest(monkeypatch):
         gmsh.finalize()
 
 
+def spline_face():
+    """A B-spline face over the unit square, bulged up to 0.3 (in the current gmsh model)."""
+    occ = gmsh.model.occ
+    points = [occ.addPoint(i / 3, j / 3, 0.3 * math.sin(i) * math.cos(j)) for j in range(4) for i in range(4)]
+    face = occ.addBSplineSurface(points, 4)
+    occ.synchronize()
+    return face
+
+
+def asked_of(monkeypatch, name="getClosestPoint"):
+    """The (dim, tag, number of points) of each call of gmsh.model.<name> from here on."""
+    asked = []
+    real = getattr(gmsh.model, name)
+    monkeypatch.setattr(gmsh.model, name, lambda d, t, x: asked.append((d, t, len(x) // 3)) or real(d, t, x))
+    return asked
+
+
+def test_nearest_finds_points_on_a_spline_face_itself(monkeypatch):
+    # gmsh projects a point onto a B-spline face in about a millisecond: a swept coil's thousands of nodes took 20 s
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        face = spline_face()
+        assert gmsh.model.getType(2, face) not in meshsweep.QUICK
+        uv = np.random.default_rng(1).uniform(0.02, 0.98, (200, 2))
+        points = np.reshape(gmsh.model.getValue(2, face, uv.ravel().tolist()), (-1, 3))
+        exact = np.reshape(gmsh.model.getClosestPoint(2, face, points.ravel().tolist())[0], (-1, 3))
+        asked = asked_of(monkeypatch)
+        tag, dist, xyz, par = meshsweep._nearest(2, [face], points, 1e-6)
+        assert tag.tolist() == [face] * 200 and dist.max() < 1e-9
+        assert np.allclose(xyz, exact, atol=1e-9)
+        assert np.allclose(np.reshape(gmsh.model.getValue(2, face, par.ravel().tolist()), (-1, 3)), points, atol=1e-9)
+        assert asked == []
+    finally:
+        gmsh.finalize()
+
+
+def test_nearest_off_a_spline_face_is_gmsh_own(monkeypatch):
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        face = spline_face()
+        uv = np.random.default_rng(2).uniform(0.1, 0.9, (20, 2))
+        on = np.reshape(gmsh.model.getValue(2, face, uv.ravel().tolist()), (-1, 3))
+        points = np.vstack([on[:10], on[10:] + [0, 0, 0.05]])  # half of them 0.05 above the face
+        exact = np.reshape(gmsh.model.getClosestPoint(2, face, points.ravel().tolist())[0], (-1, 3))
+        asked = asked_of(monkeypatch)
+        tag, dist, xyz, par = meshsweep._nearest(2, [face], points, 1e-6)
+        assert tag.tolist() == [face] * 20
+        assert np.allclose(xyz, exact, atol=1e-9) and (dist[:10] < 1e-9).all() and (dist[10:] > 0.01).all()
+        assert asked == [(2, face, 10)]  # only the points it did not find on the face
+        assert np.allclose(par[10:], 0)
+    finally:
+        gmsh.finalize()
+
+
+def test_nearest_across_the_seam_of_a_turned_spline(monkeypatch):
+    # a face closed around its axis: a point next to the seam is found from the seam's other side, or by gmsh
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        spline = occ.addSpline([occ.addPoint(2 + 0.3 * math.sin(z), 0, z) for z in range(5)])
+        face = [t for d, t in occ.revolve([(1, spline)], 0, 0, 0, 0, 0, 1, 2 * math.pi) if d == 2][0]
+        occ.synchronize()
+        assert gmsh.model.getType(2, face) not in meshsweep.QUICK
+        lo, hi = (np.array(b) for b in gmsh.model.getParametrizationBounds(2, face))
+        uv = lo + np.random.default_rng(3).uniform(0.001, 0.999, (400, 2)) * (hi - lo)
+        points = np.reshape(gmsh.model.getValue(2, face, uv.ravel().tolist()), (-1, 3))
+        asked = asked_of(monkeypatch)
+        tag, dist, xyz, par = meshsweep._nearest(2, [face], points, 1e-6)
+        assert tag.tolist() == [face] * 400 and dist.max() < 1e-9
+        assert np.allclose(np.reshape(gmsh.model.getValue(2, face, par.ravel().tolist()), (-1, 3)), points, atol=1e-9)
+        assert sum(n for _, _, n in asked) < 40  # gmsh is asked for the few it missed, not for all
+    finally:
+        gmsh.finalize()
+
+
+def test_join_does_not_ask_gmsh_for_the_nodes_on_a_spline_side(monkeypatch):
+    # a bar of a spline outline, 10 long: its side is no plane, cylinder, cone, sphere or torus
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        angles = np.linspace(0, 2 * np.pi, 13)[:-1]
+        ring = [occ.addPoint(3 * math.cos(a), (2 + 0.4 * math.cos(3 * a)) * math.sin(a), 0) for a in angles]
+        end = occ.addPlaneSurface([occ.addCurveLoop([occ.addSpline(ring + [ring[0]])])])
+        occ.synchronize()
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 0.5)
+        gmsh.model.mesh.generate(2)
+        tags, xyz, _ = gmsh.model.mesh.getNodes(includeBoundary=True)
+        tags, at = np.unique(tags, return_index=True)
+        tri = np.searchsorted(tags, np.reshape(gmsh.model.mesh.getElementsByType(2)[1], (-1, 3)))
+        section = meshsweep.Section(np.reshape(xyz, (-1, 3))[at], tri, np.zeros((0, 4), int), {})
+        gmsh.model.mesh.clear()
+        vol = [t for d, t in occ.extrude([(2, end)], 0, 0, 10) if d == 3][0]
+        occ.synchronize()
+        sides = [abs(t) for _, t in gmsh.model.getBoundary([(3, vol)], oriented=False)]
+        sides = [t for t in sides if gmsh.model.getType(2, t) not in meshsweep.QUICK]
+        assert len(sides) == 1
+        piece = {"origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 0.0, "advance": 10.0}
+        V, cells = meshsweep.sweep(section, meshsweep.stations(piece, np.linspace(0, 10, 21)))
+        closest, parameters = asked_of(monkeypatch), asked_of(monkeypatch, "getParametrization")
+        add = meshsweep._join(vol, V, cells, "Bar")
+        for d in range(4):
+            add(d)
+        on_side = len(gmsh.model.mesh.getNodes(2, sides[0])[0])
+        assert on_side > 400
+        assert sum(n for d, t, n in closest + parameters if (d, t) == (2, sides[0])) < 0.1 * on_side
+        assert len(gmsh.model.mesh.getElementsByType(6)[0]) == 20 * len(tri)
+    finally:
+        gmsh.finalize()
+
+
 def jacobians(V, cells, a, b, c):
     return np.einsum(
         "ij,ij->i",

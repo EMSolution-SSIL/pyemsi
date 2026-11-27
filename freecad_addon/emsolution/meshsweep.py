@@ -591,6 +591,8 @@ def sweep(section, transforms, closed=False):
 
 
 TOL = 2.5e-5  # how far a node may lie from its point, curve or face, times the body's size (spike 7.1)
+# the faces gmsh projects a point onto at once; onto any other (a B-spline face) it takes about a millisecond a point
+QUICK = ("Plane", "Cylinder", "Cone", "Sphere", "Torus")
 HEX_QUADS = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
 PRISM_TRIS = ((0, 2, 1), (3, 4, 5))
 PRISM_QUADS = ((0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5))
@@ -680,30 +682,90 @@ def _crossings(vol, centre, normal, tol):
     return np.array(out, float).reshape(-1, 3)
 
 
+def _local(t, points, grid=64, steps=10):
+    """points projected onto face t without gmsh's own projection, which takes about a millisecond a point on a face
+    outside QUICK: from the nearest of grid x grid points of the face, Gauss-Newton steps on the face's parameters,
+    kept within its bounds. Returns the points reached on the face, their parameters, and which of them the steps
+    settled on. A point on the face can be missed (a start on the wrong side of a seam): _nearest asks gmsh for
+    those."""
+    pts = np.asarray(points, float).reshape(-1, 3)
+    if not len(pts):
+        return pts, np.zeros((0, 2)), np.zeros(0, bool)
+    lo, hi = (np.asarray(b, float) for b in gmsh.model.getParametrizationBounds(2, t))
+
+    def at(u):
+        return np.reshape(gmsh.model.getValue(2, t, u.ravel().tolist()), (-1, 3))
+
+    g = np.linspace(0.0, 1.0, grid)
+    uv = lo + np.stack(np.meshgrid(g, g, indexing="ij"), axis=-1).reshape(-1, 2) * (hi - lo)
+    S = at(uv)
+    far = (S**2).sum(axis=1)  # |S - p|^2 without |p|^2, in slices of 1000 points
+    u = np.vstack([uv[(far - 2 * pts[a : a + 1000] @ S.T).argmin(axis=1)] for a in range(0, len(pts), 1000)])
+    still = 1e-9 * float(np.linalg.norm(S.max(axis=0) - S.min(axis=0)))  # a step this short has settled
+    settled = np.zeros(len(pts), bool)
+    for _ in range(steps):
+        rows = np.where(~settled)[0]
+        if not len(rows):
+            break
+        D = np.reshape(gmsh.model.getDerivative(2, t, u[rows].ravel().tolist()), (-1, 2, 3))
+        A, b = np.einsum("nij,nkj->nik", D, D), np.einsum("nij,nj->ni", D, pts[rows] - at(u[rows]))
+        det = A[:, 0, 0] * A[:, 1, 1] - A[:, 0, 1] ** 2
+        ok = det > 0
+        step = np.zeros((len(rows), 2))
+        step[ok, 0] = (A[ok, 1, 1] * b[ok, 0] - A[ok, 0, 1] * b[ok, 1]) / det[ok]
+        step[ok, 1] = (A[ok, 0, 0] * b[ok, 1] - A[ok, 0, 1] * b[ok, 0]) / det[ok]
+        new = np.clip(u[rows] + step, lo, hi)
+        moved = np.linalg.norm((new - u[rows])[:, :, None] * D, axis=(1, 2))  # about the distance along the face
+        u[rows] = new
+        settled[rows[moved < still]] = True
+    return at(u), u, settled
+
+
 def _nearest(dim, tags, points, tol):
     """For each point: the nearest of the dim-entities tags, the distance, the point on it and, for the points that lie
     on it within tol, its parameters (0 for the others). An entity whose bounding box holds the point comes first (of
     coplanar faces or collinear curves, about as near, the one the point is on), then the nearest; gmsh's box of an
-    OCC B-spline face can be tighter than the face, so a point outside every box gets the nearest entity."""
+    OCC B-spline face can be tighter than the face, so a point outside every box gets the nearest entity. A face
+    outside QUICK is asked through _local, for the points no entity holds on it yet; gmsh's own projection onto such
+    a face is only for the points left on no entity after that."""
     pts = np.asarray(points, float).reshape(-1, 3)
     best, rank, out = np.full(len(pts), np.inf), np.full(len(pts), np.inf), np.ones(len(pts), bool)
     tag, xyz, par = np.zeros(len(pts), int), pts.copy(), np.zeros((len(pts), 2))
-    for t in tags:
-        if dim == 0:
-            x = np.tile(gmsh.model.getValue(0, t, []), (len(pts), 1))
-        else:
-            x = np.reshape(gmsh.model.getClosestPoint(dim, t, pts.ravel().tolist())[0], (-1, 3))
-        d = np.linalg.norm(x - pts, axis=1)
+    known = np.zeros(len(pts), bool)  # par is the point's, from _local
+    slow = [t for t in tags if dim == 2 and gmsh.model.getType(2, t) not in QUICK]
+
+    def offer(t, rows, x, u=None):
+        d = np.linalg.norm(x - pts[rows], axis=1)
         box = np.reshape(gmsh.model.getBoundingBox(dim, t), (2, 3))
-        inside = np.all((pts >= box[0] - tol) & (pts <= box[1] + tol), axis=1)
+        inside = np.all((pts[rows] >= box[0] - tol) & (pts[rows] <= box[1] + tol), axis=1)
         r = np.maximum(d, tol)
-        better = (inside & out) | ((inside != out) & (r < rank))  # inside before outside, then the nearer
-        rank[better], best[better], tag[better], xyz[better] = r[better], d[better], t, x[better]
-        out[better] = ~inside[better]
-    for t in np.unique(tag[best < tol]) if dim else ():
+        better = (inside & out[rows]) | ((inside != out[rows]) & (r < rank[rows]))  # inside before outside, then nearer
+        k = rows[better]
+        rank[k], best[k], tag[k], xyz[k], out[k], known[k] = r[better], d[better], t, x[better], ~inside[better], False
+        if u is not None:
+            par[k], known[k] = u[better], True
+
+    def loose():  # the points no entity holds: on it, inside its box (nothing after takes such a point)
+        return np.where(out | (best >= tol))[0]
+
+    everything = np.arange(len(pts))
+    for t in tags:
+        if t in slow:
+            rows = loose()
+            x, u, settled = _local(t, pts[rows])
+            hit = settled & (np.linalg.norm(x - pts[rows], axis=1) < tol)
+            offer(t, rows[hit], x[hit], u[hit])
+        elif dim == 0:
+            offer(t, everything, np.tile(gmsh.model.getValue(0, t, []), (len(pts), 1)))
+        else:
+            offer(t, everything, np.reshape(gmsh.model.getClosestPoint(dim, t, pts.ravel().tolist())[0], (-1, 3)))
+    rows = loose() if slow else everything[:0]
+    for t in slow if len(rows) else ():
+        offer(t, rows, np.reshape(gmsh.model.getClosestPoint(2, t, pts[rows].ravel().tolist())[0], (-1, 3)))
+    for t in np.unique(tag[(best < tol) & ~known]) if dim else ():
         # getClosestPoint's parameters are garbage on OCC curves (gmsh 4.15): ask for them at the point found;
         # only on the entity, as a point far off a face makes gmsh's inverse mapping fail slowly
-        on = (tag == t) & (best < tol)
+        on = (tag == t) & (best < tol) & ~known
         par[on, :dim] = np.reshape(gmsh.model.getParametrization(dim, int(t), xyz[on].ravel().tolist()), (-1, dim))
     return tag, best, xyz, par
 
@@ -755,8 +817,15 @@ def _join(vol, V, cells, name):
         for t in np.unique(where):
             rows = np.where(where == t)[0]
             p = X[f[rows]]
-            uv = gmsh.model.getParametrization(2, int(t), p.mean(axis=1).ravel().tolist())
-            n = np.reshape(gmsh.model.getNormal(int(t), uv), (-1, 3))
+            # the normal at a node of the face that lies on t (its parameters are known): projecting the face's
+            # centre, which is off a curved t, is slow on a B-spline face
+            own = (dim[f[rows]] == 2) & (tag[f[rows]] == t)
+            uv = U[f[rows, np.argmax(own, axis=1)]]
+            bare = ~own.any(axis=1)  # every node on t's curves: at the centre after all
+            if bare.any():
+                centres = p[bare].mean(axis=1).ravel().tolist()
+                uv[bare] = np.reshape(gmsh.model.getParametrization(2, int(t), centres), (-1, 2))
+            n = np.reshape(gmsh.model.getNormal(int(t), uv.ravel().tolist()), (-1, 3))
             turned = np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), n) < 0
             f[rows[turned]] = f[rows[turned]][:, ::-1]
         return f
