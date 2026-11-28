@@ -376,6 +376,12 @@ def _skin_layers(study, included, bodies, r, sections=None):
         if not subs or any(not section_pick(sections, b, sub) for sub in subs)
     }
     recombined = {b.Name for t in objects.recombine_items(study) for b, _ in objects.subs_by_body(t)}
+    gridded = {  # a section structured by a Transfinite Body: a grid, where no quad rows are asked for
+        b.Name
+        for t in objects.transfinite_bodies(study)
+        for b, subs in objects.subs_by_body(t)
+        if any(section_pick(sections, b, sub) for sub in subs)
+    }
     three = study.Dimension == "3D"
     swept_items = objects.swept_bodies(study)
     swept = {b.Name for w in swept_items for b, _ in objects.subs_by_body(w)}
@@ -409,9 +415,12 @@ def _skin_layers(study, included, bodies, r, sections=None):
             if refused:
                 continue
             whole = not parts or "" in subs
-            for k in sorted(
-                {picks[sub][1] for sub in parts if picks[sub] and picks[sub][0] == "section" and sub.startswith("Face")}
-            ):
+            on_section = {  # solid -> its section face
+                picks[sub][1]: sub
+                for sub in parts
+                if picks[sub] and picks[sub][0] == "section" and sub.startswith("Face")
+            }
+            for k in sorted(on_section):
                 if owners.setdefault((b.Name, k), s) is not s:  # two Skin Layers on one section
                     r.warning(
                         f"Skin Layer {s.Label}: {name} already has Skin Layer {owners[(b.Name, k)].Label}; the smallest"
@@ -420,7 +429,10 @@ def _skin_layers(study, included, bodies, r, sections=None):
                         [(b, "")],
                     )
                 if not (bad or whole):  # a whole-body pick of the body says it below
-                    _deeper_than_half(r, s, b, name, geometry.global_shape(b), three, layer, "its section face")
+                    shape = geometry.global_shape(b)
+                    _deeper_than_half(r, s, b, name, shape, three, layer, "its section face")
+                    if s.QuadLayers and b.Name not in recombined and b.Name not in gridded:
+                        _rows_too_deep(r, s, b, name, shape.getElement(on_section[k]), layer)
             if not whole:
                 continue
             if three and b.Name in swept and (faces := _selected_sections(swept_items, b, sections)):
@@ -513,6 +525,23 @@ def _deeper_than_half(r, s, b, name, shape, three, layer, on="it"):
             f"Skin Layer {s.Label}: the layer ({layer:g} mm) is deeper than half of {name} (about {t:.2g} mm"
             f" thick); the whole body is skin, so a Mesh Size of {depth / s.ElementsPerDepth:g} mm on {on} does"
             " the same.",
+            s,
+            [(b, "")],
+        )
+
+
+def _rows_too_deep(r, s, b, name, face, layer):
+    """Warn when the quad rows of a Skin Layer on face, the section face of a swept body, do not fit: its outline
+    curves tighter than the layer is deep, where the mesher gives graded triangles (meshsweep._free)."""
+    tight = 0.0
+    for e in face.Edges:
+        u0, u1 = e.FirstParameter, e.LastParameter
+        tight = max(tight, *(e.curvatureAt(u0 + k * (u1 - u0) / 8) for k in range(9)))
+    if tight * layer > 1 + 1e-9:
+        r.warning(
+            f"Skin Layer {s.Label}: the quad rows ({layer:g} mm deep) do not fit the section of {name}, whose outline"
+            f" curves with a radius of about {1 / tight:.3g} mm; it gets graded triangles. A layer shallower than that"
+            " radius gets the quad rows.",
             s,
             [(b, "")],
         )

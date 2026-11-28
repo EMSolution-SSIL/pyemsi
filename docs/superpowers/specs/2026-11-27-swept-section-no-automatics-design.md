@@ -42,7 +42,9 @@ Non-goals
 Anti-goals (a failure even if it runs)
 - Any remaining branch in the section mesher that tests the shape of the section (four sides, straight sides) to
   choose between a grid, quad rows and triangles. The one shape test that stays is "quad rows were asked for, the
-  outline has sharp corners", which a 2D Skin Layer has too; it gives graded triangles and a note.
+  outline has sharp corners", which a 2D Skin Layer has too; it gives graded triangles and a note. (2026-11-28: the
+  same test refuses rows that are deeper than the outline's radius of curvature, as on a round wire with a deep
+  layer. The note then gives the two lengths instead of "sharp corners", and Validate warns of it before meshing.)
 - An item that silently does nothing on a swept body (the spec's anti-goal, kept).
 - A swept mesh that does not fit the body or does not conform with its neighbours (the spec's anti-goal, kept).
 

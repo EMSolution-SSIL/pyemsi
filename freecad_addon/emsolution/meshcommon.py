@@ -152,6 +152,15 @@ def skin_refinements(entries, sizes, faces=None):
     return [(e, {d: list(tags) for d, tags in p.items()}) for e, p in zip(out, picks)]
 
 
+def _tightest(curves):
+    """The smallest radius of curvature along curves, of 20 samples on each; inf when they are all straight."""
+    tight = 0.0
+    for c in curves:
+        lo, hi = (b[0] for b in gmsh.model.getParametrizationBounds(1, c))
+        tight = max(tight, *gmsh.model.getCurvature(1, c, [lo + (hi - lo) * k / 19 for k in range(20)]))
+    return 1 / tight if tight > 0 else math.inf
+
+
 def _smooth(curves, radius):
     """True when the layer curves turn by at most 15 degrees where two of them meet (never where three do) and none
     has a radius of curvature below radius: at a corner a gmsh BoundaryLayer fails ("Edge not recovered") or hangs.
@@ -164,8 +173,7 @@ def _smooth(curves, radius):
             d = gmsh.model.getDerivative(1, c, [u])
             size = math.hypot(*d)
             ends.append((gmsh.model.getValue(1, c, [u]), [sign * x / size for x in d]))
-        samples = [lo + (hi - lo) * k / 19 for k in range(20)]
-        if max(gmsh.model.getCurvature(1, c, samples)) * radius > 1 + 1e-9:
+        if radius > (1 + 1e-9) * _tightest([c]):
             return False
     tol = 1e-6 * max(1.0, *(abs(x) for where, _ in ends for x in where))
     for where, _ in ends:

@@ -1437,6 +1437,27 @@ class StudyTest(unittest.TestCase):
             text.endswith("the whole body is skin, so a Mesh Size of 5 mm on its section face does the same."), text
         )
 
+    def test_skin_layer_rows_deeper_than_the_section_outline_curves(self):
+        """Quad rows asked for in a round wire's section with a layer deeper than its radius: Validate says that they
+        are not made and why. A shallower layer, or no rows asked for, says nothing."""
+        wire, item = self.swept_job(Part.makeCylinder(3, 40))
+        shape = geometry.global_shape(wire)
+        start = next(f"Face{k}" for k, f in enumerate(shape.Faces, 1) if abs(f.CenterOfMass.z) < 1e-9)
+        item.StartFace = [(wire, (start,))]
+        skin = objects.make_skin_layer(self.study, [(wire, start)], 1)
+        skin.LayerDepth, skin.QuadLayers = 4, True  # 4 mm of rows in a wire of radius 3 mm
+        self.doc.recompute()
+        text = (
+            f"Skin Layer {skin.Label}: the quad rows (4 mm deep) do not fit the section of"
+            f" {objects.display_name(wire)}, whose outline curves with a radius of about 3 mm; it gets graded"
+            " triangles. A layer shallower than that radius gets the quad rows."
+        )
+        self.assertIn(text, self.problems("warning"))
+        skin.LayerDepth = 2
+        self.assertEqual([t for t in self.problems("warning") if "quad rows" in t], [])
+        skin.LayerDepth, skin.QuadLayers = 4, False
+        self.assertEqual([t for t in self.problems("warning") if "quad rows" in t], [])
+
     def test_section_items_lists_every_section_pick(self):
         bar, _, start, end, side = self.section_job()
         edge = self.on_face(bar, start, "Edge")

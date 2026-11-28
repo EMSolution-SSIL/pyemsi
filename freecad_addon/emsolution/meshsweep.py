@@ -9,6 +9,7 @@ import gmsh
 import numpy as np
 
 from meshcommon import JobError, apply_size_fields, apply_refinements, skin_refinements, apply_quad_layers, _smooth
+from meshcommon import _tightest
 from meshcommon import _note, import_brep, mesh_with_fallback, real_boundary
 from meshcommon import apply_recombine, apply_transfinite, transfinite_files
 from meshcommon import _loop, _set_face, face_corners, on_faces
@@ -452,7 +453,15 @@ def _free(entry, block, fragmented, options):
     if quads:
         apply_quad_layers(skins, {m: faces}, (), {(0, m): {1: real}})
     elif skins and asked and not entry["recombine"]:
-        _note(f"Swept Body {name}: the cross-section of MAT_ID {m} has sharp corners; graded triangles, so prisms")
+        deep, tight = skin["layer"] * skin["depth"], _tightest(real)
+        if deep > (1 + 1e-9) * tight:  # _smooth's other reason: the rows would fold where the outline curves
+            _note(
+                f"Swept Body {name}: the quad rows of MAT_ID {m} would be {deep:g} mm deep, and the outline of its"
+                f" cross-section curves with a radius of about {tight:.3g} mm; graded triangles, so prisms. A layer"
+                " shallower than that radius gets the quad rows"
+            )
+        else:
+            _note(f"Swept Body {name}: the cross-section of MAT_ID {m} has sharp corners; graded triangles, so prisms")
     mapped = [
         ("edge", item, os.path.basename(path), here)
         for (kind, item, path, _), here in zip(picks, found)

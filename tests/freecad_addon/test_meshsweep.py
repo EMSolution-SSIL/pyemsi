@@ -1106,6 +1106,22 @@ def test_section_skin_rows_asked_for_on_sharp_corners(tmp_path, capsys):
     assert len(s.quad) == 0 and note in capsys.readouterr().err
 
 
+def test_section_skin_rows_deeper_than_the_outline_curves(tmp_path, capsys):
+    """Quad rows asked for on a round wire with a layer deeper than its radius: the note gives that reason and the
+    two lengths, not sharp corners."""
+    meshcommon._noted.clear()
+    write_disc(tmp_path / "wire.brep", 3)
+    e = with_section(entry("wire.brep", skin=None), skin={**SKIN, "layer": 4.0, "quads": True})
+    s = section("wire.brep", [0], tmp_path, e=e)
+    err = capsys.readouterr().err
+    note = (
+        "NOTE: Swept Body Bar: the quad rows of MAT_ID 7 would be 4 mm deep, and the outline of its cross-section"
+        " curves with a radius of about 3 mm; graded triangles, so prisms. A layer shallower than that radius gets"
+        " the quad rows"
+    )
+    assert len(s.quad) == 0 and note in err and "sharp corners" not in err
+
+
 def test_a_pick_that_splits_a_real_curve(tmp_path):
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     long = [k for k, box in enumerate(curve_boxes(tmp_path / "bar.brep")) if np.isclose(box[1], box[4])]  # y = -2, 2
