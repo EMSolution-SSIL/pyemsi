@@ -115,8 +115,9 @@ A whole-body pick of Refine Near uses the same surface. (My call, from the build
 
 Changed 2026-11-27 (the user's ruling: a Skin Layer and a swept mesh must not need an Air Region): in a Study without
 an Air Region nothing surrounds the bodies, so a face on the outer boundary of the meshed domain is real surface there.
-With an Air Region it stays a cut, as above. The same holds for the faces of a cell toward the free side (5.3): without
-an Air Region a cell face with nothing beyond it counts. Not changed: the free objects of a Study with Symmetric Groups.
+With an Air Region it stays a cut, as above (the user confirmed this on 2026-11-28). The same holds for the faces of a
+cell toward the free side (5.3): without an Air Region a cell face with nothing beyond it counts. Not changed: the free
+objects of a Study with Symmetric Groups.
 
 | Property | Type | Default | Meaning |
 |---|---|---|---|
