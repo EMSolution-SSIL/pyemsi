@@ -149,6 +149,9 @@ TURNS = {
     "about_x": App.Rotation(V(1, 0, 0), 90),  # along -y: the rows broke up here
     "core_coil": App.Rotation(0, -90, 270),  # along x, as the PartDesign Core of core_coil.FCStd
     "odd": App.Rotation(30, 40, 50),
+    # a hair off the XY plane, either way up: facing almost -z, the turn onto +z divided by zero and gmsh hung for hours
+    "hair_up": App.Rotation(V(1, 0, 0), 1e-6),
+    "hair_down": App.Rotation(V(1, 0, 0), 180 + 1e-6),
 }
 
 

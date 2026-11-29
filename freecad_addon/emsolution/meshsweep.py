@@ -346,6 +346,8 @@ def _to_xy(face):
     (u0, v0), (u1, v1) = (np.asarray(b) for b in zip(*gmsh.model.getParametrizationBounds(2, face)))
     n = np.asarray(gmsh.model.getNormal(face, [(u0 + u1) / 2, (v0 + v1) / 2]), float)
     n /= np.linalg.norm(n)
+    if n[2] < 0:  # onto +z or -z alike; onto +z from near -z the turn below divides by 1 + n_z = 0
+        n = -n
     axis = np.cross(n, [0.0, 0.0, 1.0])
     if np.linalg.norm(axis) < 1e-12:  # facing up or down: gmsh's layers are right there, and its mesh stays the same
         return np.eye(3), np.zeros(3)
