@@ -1578,7 +1578,9 @@ def mesh_sizes(study):
 
 
 def _bounds(shape):
-    box = shape.BoundBox
+    """The exact box of shape. Not BoundBox: once the 3D view has meshed a shape, OCC builds BoundBox from that mesh
+    (a round face's box comes out smaller than its circle), too rough for comparisons within a tolerance."""
+    box = shape.optimalBoundingBox(False, False)
     return (box.XMin, box.YMin, box.ZMin, box.XMax, box.YMax, box.ZMax)
 
 

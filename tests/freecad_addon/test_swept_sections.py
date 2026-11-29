@@ -123,6 +123,17 @@ def wire(doc):
     return swept_study(doc, Part.makeCylinder(3, 100), size=2, pad=20, air_size=8, path_size=5.0)
 
 
+def test_a_displayed_body_is_still_a_sweep(doc):
+    """The GUI gives every shape a display mesh, and OCC's BoundBox then follows the mesh, not the geometry: a round end
+    face came out smaller than its moved copy, so the body was no sweep and its section picks were refused."""
+    study, body, item, start = wire(doc)
+    skin_on(study, body, start, 1000)
+    body.Shape.tessellate(0.5)  # what the 3D view does; the mesh is kept on the shape's faces
+    assert body.Shape.Faces[1].BoundBox.YMax < 3 - 1e-4  # the mesh's box, not the radius 3 circle's
+    assert validation.errors(validation.validate(study)) == []
+    assert validation.swept_sections(study)[body.Name][0].start == start
+
+
 def test_bar_with_a_section_skin(doc, tmp_path):
     study, body, item, start = bar(doc)
     skin_on(study, body, start, 1000)

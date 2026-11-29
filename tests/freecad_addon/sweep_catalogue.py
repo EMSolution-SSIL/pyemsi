@@ -310,7 +310,7 @@ CASES = (
     + _cases("helix_nofrenet", ["rect"], sweeps.TWISTS, 0.25, True)
     + _cases("two_bars", ["rect"], "straight")
     + _cases("spline2d", ["rect"], sweeps.SIDE_FACE, later=True)
-    + _cases("spline2d", ["disc"], sweeps.NO_END, later=True)
+    + _cases("spline2d", ["disc"], sweeps.PATH, later=True)  # exact face boxes: the ends match, the path is the reason
     + _cases("spline2d_nofrenet", ["rect"], sweeps.SIDE_FACE, later=True)
     + _cases("spline3d", ["rect"], sweeps.NO_END, later=True)
     + _cases("spline3d_nofrenet", ["rect"], sweeps.NO_END, later=True)
