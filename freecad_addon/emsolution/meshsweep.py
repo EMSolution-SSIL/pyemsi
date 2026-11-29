@@ -332,10 +332,36 @@ def _real_again(faces, copies):
     return [c for c, on in zip(boundary, near) if on]
 
 
-def _fragment(entry, block, face, real, folder):
+def _turn(dimtags, turn, centre):
+    """Move dimtags (current model) by x -> turn @ (x - centre)."""
+    shift = -turn @ centre
+    gmsh.model.occ.affineTransform(dimtags, [float(v) for row, s in zip(turn, shift) for v in (*row, s)])
+
+
+def _to_xy(face):
+    """(turn, centre): the rotation (3 x 3) and point that move the profile face (current model) onto the XY plane,
+    x -> turn @ (x - centre), applied to it here; a face already in a plane z = constant stays as it is (identity).
+    gmsh's BoundaryLayer field is 2D: on a face in another plane its quad rows break up where the outline runs along
+    some directions (one row, or triangles, in whole sectors)."""
+    (u0, v0), (u1, v1) = (np.asarray(b) for b in zip(*gmsh.model.getParametrizationBounds(2, face)))
+    n = np.asarray(gmsh.model.getNormal(face, [(u0 + u1) / 2, (v0 + v1) / 2]), float)
+    n /= np.linalg.norm(n)
+    axis = np.cross(n, [0.0, 0.0, 1.0])
+    if np.linalg.norm(axis) < 1e-12:  # facing up or down: gmsh's layers are right there, and its mesh stays the same
+        return np.eye(3), np.zeros(3)
+    centre = np.asarray(gmsh.model.occ.getCenterOfMass(2, face), float)
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    turn = np.eye(3) + k + k @ k / (1 + float(n[2]))  # Rodrigues, n onto z
+    _turn([(2, face)], turn, centre)
+    gmsh.model.occ.synchronize()
+    return turn, centre
+
+
+def _fragment(entry, block, face, real, folder, moved=None):
     """The profile face (current model) fragmented with the pick files of its block, as mesher2d.build does. real: the
-    real curves. Returns (the faces the fragment leaves, the real curves found again, the picks as [(kind, item,
-    path, dims)], per pick its final dimtags on the section); the pieces of picks off the section are removed."""
+    real curves. moved: (turn, centre) of _to_xy, applied to the picks as to the face. Returns (the faces the fragment
+    leaves, the real curves found again, the picks as [(kind, item, path, dims)], per pick its final dimtags on the
+    section); the pieces of picks off the section are removed."""
     occ = gmsh.model.occ
     name = entry["name"]
     copies = occ.copy([(1, c) for c in real])  # the fragment renumbers the real curves, and a pick may split one
@@ -352,6 +378,8 @@ def _fragment(entry, block, face, real, folder):
         start = len(inputs)
         inputs += import_brep(path, *dims)
         spans.append((start, len(inputs)))
+    if moved is not None and len(inputs) > 1 and not np.array_equal(moved[0], np.eye(3)):
+        _turn(inputs[1:], *moved)
     if len(inputs) == 1:  # Gmsh skips a fragment with no tools and returns no map
         out_map = [inputs]
     else:
@@ -497,16 +525,23 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
         face = _split(faces[0][1], points)
         curves = [abs(t) for _, t in gmsh.model.getBoundary([(2, face)], oriented=False)]
         real = [curves[k] for k in real_curves]
+        # the section's own skin and Recombine, else the body's
+        skin, recombine = block.get("skin") or entry["skin"], block["recombine"] or entry["recombine"]
+        entry = {**entry, "skin": skin, "recombine": recombine}
+        turn, centre = np.eye(3), np.zeros(3)
+        if real and skin and skin.get("quads") and not block["transfinite"]["structured"]:
+            # quad rows (gmsh's BoundaryLayer, _free): in the XY plane; the picks are turned too, in _fragment. Other
+            # sections stay where they are, so their meshes do not change
+            turn, centre = _to_xy(face)
         # apply_size_fields sets options, which hold for every model: the main model gets its own back
         user = {o: v for o, v in (options or {}).items() if o in SECTION_OPTIONS}
         with _options({**{o: gmsh.option.getNumber(o) for o in SIZE_OPTIONS}, **user}):
-            # the section's own skin and Recombine, else the body's
-            skin, recombine = block.get("skin") or entry["skin"], block["recombine"] or entry["recombine"]
-            entry = {**entry, "skin": skin, "recombine": recombine}
-            fragmented = _fragment(entry, block, face, real, folder)
+            fragmented = _fragment(entry, block, face, real, folder, (turn, centre))
             if block["transfinite"]["structured"]:  # only a Transfinite Body makes the section a grid
-                return _section_grid(entry, block, fragmented)
-            return _free(entry, block, fragmented, options)
+                section = _section_grid(entry, block, fragmented)
+            else:
+                section = _free(entry, block, fragmented, options)
+            return section._replace(xyz=section.xyz @ turn + centre)  # turned back where the section is
     finally:
         gmsh.model.remove()
         gmsh.model.setCurrent(main)

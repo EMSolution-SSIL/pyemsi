@@ -134,6 +134,38 @@ def test_a_displayed_body_is_still_a_sweep(doc):
     assert validation.swept_sections(study)[body.Name][0].start == start
 
 
+def skinned_wire(doc, path, rotation):
+    """The types of the mesh of a round wire along z, turned by rotation (a placement, as PartDesign leaves it), with a
+    quad skin on its section."""
+    shape = Part.makeCylinder(10, 20)
+    shape.Placement = App.Placement(V(), rotation)
+    study, body, item, start = swept_study(doc, shape, size=4, pad=10, air_size=8, path_size=5.0)
+    skin = skin_on(study, body, start, 1000)  # skin depth 2.1 mm: rows 6.3 mm deep in a 10 mm radius
+    skin.QuadLayers = True
+    return mesh(study, path)[1].types
+
+
+TURNS = {
+    "about_x": App.Rotation(V(1, 0, 0), 90),  # along -y: the rows broke up here
+    "core_coil": App.Rotation(0, -90, 270),  # along x, as the PartDesign Core of core_coil.FCStd
+    "odd": App.Rotation(30, 40, 50),
+}
+
+
+@pytest.mark.parametrize("turn", TURNS)
+def test_a_skinned_section_off_the_xy_plane(doc, tmp_path, turn):
+    """gmsh's BoundaryLayer field is 2D: on a section not in the XY plane its rows broke up (full in some sectors, one
+    row or triangles in others). The section is meshed turned into the XY plane: the same quad rows as a wire along z
+    (the triangles of the core may differ: gmsh's triangulation depends on the orientation)."""
+    doc_z = App.newDocument("SweptSectionZ")
+    try:
+        along_z = skinned_wire(doc_z, str(tmp_path / "z.FCStd"), App.Rotation())
+    finally:
+        App.closeDocument(doc_z.Name)
+    assert along_z["Hexahedron 8"] > 0  # the quad rows, swept
+    assert skinned_wire(doc, str(tmp_path / "d.FCStd"), TURNS[turn])["Hexahedron 8"] == along_z["Hexahedron 8"]
+
+
 def test_bar_with_a_section_skin(doc, tmp_path):
     study, body, item, start = bar(doc)
     skin_on(study, body, start, 1000)

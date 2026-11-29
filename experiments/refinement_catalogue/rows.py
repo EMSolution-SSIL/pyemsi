@@ -2733,6 +2733,29 @@ def ss10():
     return ss_wire("SS-10", then)
 
 
+def ss15():
+    """A round wire r 10 x 20 turned 90 degrees about x (along -y, its section in the plane y = 0), as PartDesign leaves
+    a body by its placement: a Skin Layer 1 kHz on its section face with Prism layers."""
+
+    def then(study, body, start):
+        section_skin(study, body, start, 1000).QuadLayers = True
+
+    shape = Part.makeCylinder(10, 20)
+    shape.Placement = App.Placement(App.Vector(), App.Rotation(App.Vector(1, 0, 0), 90))
+    return bar_study("SS-15", section_study(then, 5.0), size=4, pad=10, shape=shape, air_size=8, label="Body")
+
+
+def ss15_after(folder):
+    """(passed, text): hexahedra and prisms, no free faces inside, and whole quad rows: per path step (4) the hexahedra
+    are 4 rows (δ/2 growing by 1.2 to 3 δ) of the same columns all round, about 2 pi 10 / (δ/2) = 60 of them. With rows
+    broken up in sectors (gmsh's 2D BoundaryLayer on a section off the XY plane) they were not."""
+    text, types, _, free = ring_text(folder, "Body")
+    hexahedra = types.get("Hexahedron 8", 0)
+    columns = hexahedra / (4 * 4)
+    ok = set(types) == SWEPT_CELLS and not free and columns == int(columns) and 55 <= columns <= 66
+    return ok, text + f"; columns of quad rows: {columns:g}"
+
+
 def ss10_after(folder):
     """(passed, text): hexahedra (the quad rows) and prisms, no free faces inside."""
     text, types, _, free = ring_text(folder, "Body")
@@ -2910,6 +2933,20 @@ CASES += [
         "meshes",
         SS_RING_CUT,
     ),
+    (
+        "SS-15",
+        "3D copper round wire r 10 x 20 (size 4, Padding Box 10) turned 90 degrees about x, so along -y as a"
+        " PartDesign body placed by a rotation: Skin Layer 1 kHz (δ 2.1) on the section face with Prism layers: 4 whole"
+        " quad rows all round, so hexahedra and prisms; cut at z = 0 and across at y = -10",
+        ss15,
+        "meshes",
+        {
+            "clip": "z",
+            "at": 0.0,
+            "zoom": (-14, -24, 14, 4),
+            "across": {"clip": "y", "at": -10.0, "zoom": (-12, -12, 12, 12)},
+        },
+    ),
 ]
 AFTER.update(
     {
@@ -2927,5 +2964,6 @@ AFTER.update(
         "SS-12": catalogue_after(PRISMS),
         "SS-13": catalogue_after(PRISMS),
         "SS-14": ss10_after,
+        "SS-15": ss15_after,
     }
 )
