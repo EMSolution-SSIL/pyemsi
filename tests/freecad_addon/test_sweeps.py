@@ -334,6 +334,29 @@ def racetrack(leg=30.0, r=10.0, w=4.0, h=2.0):
     return path.makePipeShell([Part.makePolygon([V(0, -r + y, z) for y, z in corners])], True, True).Solids[0]
 
 
+def coil_with_leads(turns=3, pitch=20.0, radius=32.0, wire=5.0, bend=15.0, lead=40.0):
+    """A round wire piped (makePipeShell, Frenet) along a helix about z with a lead at each end: a quarter circle in
+    the plane of the helix's tangent and normal that turns the path straight out, then a straight line, as a Part
+    Sweep along a Helix and two lead sketches makes it. The joint of one bend and the helix comes out a B-spline."""
+    helix = Part.makeHelix(pitch, pitch * turns, radius)
+    e0, e1 = helix.Edges[0], helix.Edges[-1]
+    leads = []
+    for edge, at, sign in ((e0, e0.FirstParameter, -1), (e1, e1.LastParameter, 1)):
+        p, t = edge.valueAt(at), edge.tangentAt(at).normalize()
+        n = V(p.x, p.y, 0).normalize()  # outward, away from the axis
+        c = p + n * bend
+        knee = c + t * (sign * bend)
+        mid = c + (t * sign - n) * (bend * math.sqrt(0.5))
+        far = knee + n * lead
+        leads.append((Part.Arc(p, mid, knee).toShape(), Part.makeLine(knee, far)))
+    (arc_in, line_in), (arc_out, line_out) = leads
+    path = Part.Wire([line_in.reversed(), arc_in.reversed(), *helix.Edges, arc_out, line_out])
+    start = path.Edges[0]
+    p0, t0 = start.valueAt(start.FirstParameter), start.tangentAt(start.FirstParameter)
+    profile = Part.Wire(Part.makeCircle(wire, p0, t0))
+    return path.makePipeShell([profile], True, True).Solids[0]
+
+
 def end_faces(solid):
     """(start, end) face names: the planar faces, the one nearer the origin first."""
     flat = [(f.CenterOfMass.Length, k) for k, f in enumerate(solid.Faces, 1) if isinstance(f.Surface, Part.Plane)]
@@ -416,6 +439,18 @@ class HelixAndChainTest(unittest.TestCase):
         self.assertScrewsOnto(sweep, bar)
         both = sweeps.recognise(bar)  # without a start face: the same chain, from either end
         self.assertEqual(len(both.pieces), 3)
+
+    def test_coil_with_leads_from_either_end(self):
+        coil = coil_with_leads()
+        self.assertTrue(any(isinstance(e.Curve, Part.BSplineCurve) and e.isClosed() for e in coil.Edges))
+        ends = [k for k, f in enumerate(coil.Faces, 1) if isinstance(f.Surface, Part.Plane)]
+        self.assertEqual(len(ends), 2)
+        for k in ends:
+            with self.subTest(start=f"Face{k}"):
+                sweep = sweeps.recognise(coil, start_face=f"Face{k}")
+                self.assertIsInstance(sweep, sweeps.Sweep)  # the joint's B-spline circle once refused one end
+                self.assertEqual([round(p.angle) for p in sweep.pieces], [0, 90, 1080, 90, 0])
+                self.assertAlmostEqual(sweep.pieces[2].advance, 60, places=4)
 
     def test_spline_path_is_refused(self):
         spline = Part.BSplineCurve()

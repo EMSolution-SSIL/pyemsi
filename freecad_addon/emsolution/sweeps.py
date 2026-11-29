@@ -260,7 +260,7 @@ def _rotation(a, b, others, na, nb, tol, length_tol):
         point, angle = _nearest(point, axis, c), 180.0
     moved = a.copy()
     moved.rotate(point, axis, angle)
-    if not objects.coincident_faces(moved, b, length_tol):
+    if not _lands(moved, b, length_tol):  # b may be bounded by a B-spline circle, whose box is loose
         return None
     if axis.cross(c - point).dot(na) > 0:  # the short turn leaves the body through a: it runs the long way round
         axis, angle = -axis, 360.0 - angle
