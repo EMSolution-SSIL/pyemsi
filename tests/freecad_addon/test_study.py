@@ -1192,6 +1192,21 @@ class StudyTest(unittest.TestCase):
         skin.Proxy.onDocumentRestored(skin)
         self.assertEqual(skin.GrowthRatio, 1.2)
 
+    def test_skin_layer_restored_gets_the_ratio_limits_again(self):
+        """FreeCAD does not save a FloatConstraint's limits: as reopened, the property takes any value."""
+        skin = objects.make_skin_layer(self.study, [(self.box("A"), "")])
+        skin.removeProperty("GrowthRatio")
+        skin.addProperty("App::PropertyFloatConstraint", "GrowthRatio", "EMSolution", "")
+        skin.GrowthRatio = 0.5
+        self.assertEqual(skin.GrowthRatio, 0.5)  # set in the Data tab of a reopened document
+        skin.Proxy.onDocumentRestored(skin)
+        self.assertEqual(skin.GrowthRatio, 1.0)
+        skin.GrowthRatio = 9.0
+        self.assertEqual(skin.GrowthRatio, 5.0)
+        skin.GrowthRatio = 1.5
+        skin.Proxy.onDocumentRestored(skin)
+        self.assertEqual(skin.GrowthRatio, 1.5)  # a value in the range is kept
+
     def test_skin_layer_heights_2d(self):
         h = objects.skin_layer_heights(1.0, 2.0, 3.0, 1.2, "2D")
         self.assertEqual(len(h), 4)  # gmsh stops short of 3
@@ -1200,7 +1215,9 @@ class StudyTest(unittest.TestCase):
         for args, want in [
             ((1.0, 1.0, 3.0, 1.0), [1.0, 2.0, 3.0]),
             ((1.0, 1.0, 3.0, 2.0), [1.0, 3.0]),
-            ((1.0, 0.2, 1.0, 1.2), [5.0]),  # never no layer
+            ((1.1, 2.0, 3.0, 1.0), [0.55, 1.1, 1.65, 2.2, 2.75, 3.3]),  # a sum on the depth counts, rounding aside
+            ((1.0, 0.2, 1.0, 1.2), []),  # the first step is higher than the layer depth: gmsh makes no layer
+            ((2.0, 0.5, 1.0, 1.2), []),
         ]:
             got = objects.skin_layer_heights(*args, "2D")
             self.assertEqual(len(got), len(want))
@@ -1216,6 +1233,24 @@ class StudyTest(unittest.TestCase):
         for g, w in zip(flat, [0.5, 1, 1.5, 2, 2.5, 3]):
             self.assertAlmostEqual(g, w)
 
+    def test_skin_readout_dimension(self):
+        """The 2D rule (gmsh's quad rows) for a 2D Study, a sub-element pick (a swept body's section face) and a
+        whole-body pick of a swept body (a closed ring, quad rows in its section); the 3D rule (prism layers) else."""
+        box = self.box("A")
+        ring = self.shape_body("Ring", Part.makeBox(10, 4, 40))
+        cases.swept(self.study, [(ring, "")])
+        dimension = objects.skin_readout_dimension
+        self.assertEqual(dimension(self.study, [(box, "")]), "3D")
+        self.assertEqual(dimension(self.study, []), "3D")
+        self.assertEqual(dimension(self.study, [(ring, "")]), "2D")
+        self.assertEqual(dimension(self.study, [(ring, "Face1")]), "2D")
+        self.assertEqual(dimension(self.study, [(box, "Face1")]), "2D")
+        self.assertEqual(dimension(self.study, [(ring, ""), (box, "")]), "3D")
+        f = self.face("F")
+        study = self.make_2d_study(f)
+        self.assertEqual(dimension(study, [(f, "")]), "2D")
+        self.assertEqual(dimension(study, []), "2D")
+
     def test_skin_summary_shows_a_ratio_that_is_not_the_default(self):
         skin = objects.make_skin_layer(self.study, [(self.box("A"), "")], 2.69)
         self.assertNotIn("ratio", objects._size_text(skin))
@@ -1224,7 +1259,7 @@ class StudyTest(unittest.TestCase):
         skin.QuadLayers = True
         self.assertTrue(objects._size_text(skin).endswith(", ratio 1.5, quads"))
 
-    def test_growth_ratio_goes_to_every_skin_entry(self):
+    def test_growth_ratio_goes_to_the_whole_body_skin_entry(self):
         a = self.box("A")
         skin = objects.make_skin_layer(self.study, [(a, "")], 2.69)
         skin.GrowthRatio = 1.5
@@ -2792,6 +2827,18 @@ class StudyTest(unittest.TestCase):
         item.ElementsPerDepth = 0.0
         self.assertEqual(item.ElementsPerDepth, 0.01)
         item.SkinDepth = 1.0
+        self.assertFalse(self.skin_texts(item, "error"))
+
+    def test_skin_layer_growth_ratio_below_1_is_refused(self):
+        """FreeCAD does not save a FloatConstraint's limits: a reopened document takes 0.5 until it is restored."""
+        item = objects.make_skin_layer(self.study, [(self.box("A"), "")], 1.0)
+        item.removeProperty("GrowthRatio")
+        item.addProperty("App::PropertyFloatConstraint", "GrowthRatio", "EMSolution", "")
+        item.GrowthRatio = 0.5
+        self.assertEqual(
+            self.skin_texts(item, "error"), [f"Skin Layer {item.Label}: the growth ratio must be at least 1."]
+        )
+        item.GrowthRatio = 1.0
         self.assertFalse(self.skin_texts(item, "error"))
 
     def test_skin_layer_on_a_face_is_refused(self):

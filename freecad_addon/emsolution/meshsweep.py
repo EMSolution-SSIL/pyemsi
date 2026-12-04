@@ -13,6 +13,7 @@ from meshcommon import _tightest
 from meshcommon import _note, import_brep, mesh_with_fallback, real_boundary
 from meshcommon import apply_recombine, apply_transfinite, transfinite_files
 from meshcommon import _loop, _set_face, face_corners, on_faces
+from meshcommon import LAYER_TOL
 from meshfrozen import FLIP, _options
 
 RATIO = 1.2  # the growth of a skin's steps away from the surface
@@ -46,7 +47,7 @@ def graded_positions(length, size, first=None, depth=0.0, ratio=RATIO, ends=(Tru
     graded = []
     for end in ends:
         layer = []
-        while end and sum(layer) < depth:
+        while end and sum(layer) < depth * (1 - LAYER_TOL):  # a sum on the depth stops, as in the readout
             layer.append(min(first * ratio ** len(layer), size))
         graded.append(layer)
     middle = length - sum(graded[0]) - sum(graded[1])

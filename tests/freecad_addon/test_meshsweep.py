@@ -11,6 +11,8 @@ import gmsh
 import numpy as np
 import pytest
 
+from emsolution import objects
+
 from .test_mesher import MESHER, write_box, write_rect, write_line, write_point
 from .test_mesher2d import MESHER2D, write_polygons
 
@@ -97,6 +99,13 @@ def test_graded_positions_one_end():
     assert d[0] == pytest.approx(0.5) and p[-1] == pytest.approx(10)
     assert d[-1] == pytest.approx(d[-2]) and d[-1] > 1.2  # the middle step
     assert d.max() <= 2 + 1e-9
+
+
+def test_graded_positions_stop_on_a_sum_that_lands_on_the_depth():
+    # δ 1.1, 2 per depth, layer 3, ratio 1: six steps of 0.55 make 3.3 give or take the float rounding, as the readout
+    d = np.diff(meshsweep.graded_positions(20, 2, first=1.1 / 2, depth=3 * 1.1, ratio=1.0, ends=(True, False)))
+    assert d[:6] == pytest.approx([0.55] * 6) and d[6] > 1.0
+    assert len(objects.skin_layer_heights(1.1, 2, 3, 1.0, "2D")) == 6
 
 
 def test_graded_positions_layer_fills_the_length():

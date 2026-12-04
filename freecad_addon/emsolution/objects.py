@@ -407,6 +407,8 @@ class SkinLayer(_Proxy):
 
     def onDocumentRestored(self, obj):
         self.add_growth_ratio(obj)
+        # FreeCAD does not save a FloatConstraint's limits; a ratio below 1 would never let the meshers' loops end
+        obj.GrowthRatio = (min(max(obj.GrowthRatio, 1.0), 5.0), 1.0, 5.0, 0.05)
         obj.purgeTouched()
 
 
@@ -1111,10 +1113,11 @@ def skin_depth(frequency, conductivity, mu_r):
 
 
 def skin_layer_heights(depth, per_depth, layer, ratio, dimension):
-    """The cumulative heights in mm of the quad or prism layers of a Skin Layer (at least one), as the mesher makes
-    them. "3D" mirrors meshlayers.heights (copied: this module must not import the mesher): the last one is exactly
-    layer * depth. "2D": gmsh adds steps depth / per_depth * ratio**k while the sum stays within layer * depth, but
-    always makes the first."""
+    """The cumulative heights in mm of the quad or prism layers of a Skin Layer, as the mesher makes them. "3D" mirrors
+    meshlayers.heights (copied: this module must not import the mesher): at least one, the last exactly layer * depth.
+    "2D": gmsh adds steps depth / per_depth * ratio**k while the sum stays within layer * depth; none when the first
+    step is already higher. A sum on layer * depth counts: the mesher gives gmsh a Thickness 1e-9 (meshcommon.LAYER_TOL)
+    above it and the swept steps stop 1e-9 below it, so the same tolerance here keeps the count what gmsh builds."""
     total, step, out = layer * depth, depth / per_depth, []
     if dimension == "3D":
         while not out or out[-1] < total:
@@ -1123,10 +1126,21 @@ def skin_layer_heights(depth, per_depth, layer, ratio, dimension):
         if len(out) > 1 and total - out[-2] <= out[-1] - total:
             out.pop()
         return [h * total / out[-1] for h in out]
-    while not out or out[-1] + step <= total * (1 + 1e-9):
+    while (out[-1] if out else 0.0) + step <= total * (1 + 1e-9):  # 1e-9: meshcommon.LAYER_TOL, see above
         out.append((out[-1] if out else 0.0) + step)
         step *= ratio
     return out
+
+
+def skin_readout_dimension(study, picks):
+    """Which rule of skin_layer_heights the Skin Layer panel's readout uses for the picks [(body, sub-element)]: "2D"
+    (gmsh's quad rows) in a 2D Study, or when there are picks and each is a sub-element (a swept body's section face)
+    or a whole swept body (a closed ring: quad rows in its section); "3D" (prism layers) otherwise."""
+    if study.Dimension == "2D":
+        return "2D"
+    swept = {b.Name for w in swept_bodies(study) for b, _ in subs_by_body(w)}
+    flat = bool(picks) and all(sub or body.Name in swept for body, sub in picks)
+    return "2D" if flat else "3D"
 
 
 def body_mu_r(study, body):

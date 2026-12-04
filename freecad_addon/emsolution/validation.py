@@ -400,6 +400,9 @@ def _skin_layers(study, included, bodies, r, sections=None):
             if not ok:
                 bad = True
                 r.error(f"Skin Layer {s.Label}: {what} must be greater than 0.", s)
+        if s.GrowthRatio < 1:  # FreeCAD does not save the limits; below 1 the meshers' loops never end
+            bad = True
+            r.error(f"Skin Layer {s.Label}: the growth ratio must be at least 1.", s)
         layer = s.LayerDepth * depth
         for b, subs in picked:
             name = objects.display_name(b)

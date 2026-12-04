@@ -2707,6 +2707,19 @@ class LayerTest(unittest.TestCase):
         self.assertGreater(self.air_min_sicn(), 0.9 * graded)
         self.assertIn("Prism layers    Sphere", r.stdout)
 
+    def test_layered_sphere_grows_by_the_skin_ratio(self):
+        # δ 1, 2 per depth, LayerDepth 2: equal steps (ratio 1) make 4 rows of prisms, 1.2 makes 3 (sums 0.5, 1.1,
+        # 1.82 | 2.68: 1.82 is nearer 2)
+        with mock.patch.object(sys, "path", [os.path.dirname(MESHER)] + sys.path):
+            import meshlayers  # a mesher module: it imports its neighbours by bare name
+
+        rows = len(meshlayers.heights(1.0, 2.0, 2.0, 1.0))
+        self.assertEqual((rows, len(meshlayers.heights(1.0, 2.0, 2.0, 1.2))), (4, 3))
+        r = self.layered(lambda occ: occ.addSphere(0, 0, 0, 5), name="Sphere", skins=[dict(layer_skin(), ratio=1.0)])
+        counts = self.element_counts(1)
+        self.assertEqual(counts["Prism 6"], rows * len(self.shared_triangles()))
+        self.assertEqual(self.built(r), [(counts["Prism 6"], counts["Tetrahedron 4"])])
+
     def test_layered_sphere_without_air(self):
         # no Air Region: the sphere's face is the edge of the model, and its surface all the same
         write_occ(self.geo("vol_1.brep"), lambda occ: occ.addSphere(0, 0, 0, 5))

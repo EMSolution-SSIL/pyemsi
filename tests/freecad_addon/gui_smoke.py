@@ -255,6 +255,8 @@ def main():
     assert panel.new and Gui.Control.activeDialog() and panel.current == [(doc.B, "")], panel.current
     assert panel.quads is not None and panel.quads.text() == "Prism layers", "no prism layers in a 3D Study"
     assert panel.ratio.value() == 1.2, panel.ratio.value()
+    assert panel.ratio.toolTip() == panel.obj.getDocumentationOfProperty("GrowthRatio"), panel.ratio.toolTip()
+    assert panel.ratio.toolTip().startswith("Each layer is this many times as high"), panel.ratio.toolTip()
     assert panel.layers.text() == "graded tetrahedra: no layers", panel.layers.text()  # the layers are off by default
     panel.quads.setChecked(True)
     assert panel.layers.text().startswith("4 layers: first "), panel.layers.text()
@@ -343,11 +345,21 @@ def main():
     for command, items in (("EMS_SkinLayer", objects.skin_layers), ("EMS_Recombine", objects.recombine_items)):
         panel = open_item(command, side)
         assert panel.current == [(doc.B, "")], (command, panel.current)
+        if command == "EMS_SkinLayer":  # a whole swept body (a closed ring) is read by the 2D rule, as its section
+            assert panel.layers.text() == "graded triangles: no layers", panel.layers.text()
         assert panel.accept()
         if command == "EMS_SkinLayer":
             whole_skin = items(study)[-1]  # the whole body of a swept body: refused below
         panel = open_item(command, section.start)
         assert panel.current == [(doc.B, section.start)], (command, panel.current)
+        if command == "EMS_SkinLayer":  # the section's quad rows: gmsh makes none when the first is too high
+            assert panel.layers.text() == "graded triangles: no layers", panel.layers.text()
+            panel.quads.setChecked(True)
+            panel.per_depth.setValue(0.2)  # the first step 5 δ, the layer depth 3 δ
+            no_fit = "no layer fits: the first is higher than the layer depth"
+            assert panel.layers.text() == no_fit, panel.layers.text()
+            panel.per_depth.setValue(2.0)
+            panel.quads.setChecked(False)
         assert panel.accept()
         picked = items(study)[-1]
         assert picked.References == [(doc.B, (section.start,))], (command, picked.References)

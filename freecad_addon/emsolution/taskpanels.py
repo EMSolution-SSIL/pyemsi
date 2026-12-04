@@ -1460,7 +1460,7 @@ class ItemPanel:
         self.ratio = _factor_box(obj.GrowthRatio)
         self.ratio.setRange(1.0, 5.0)
         self.ratio.setSingleStep(0.05)
-        self.ratio.setToolTip("Each layer is this many times as thick as the one before it. 1 = equal layers.")
+        self.ratio.setToolTip(obj.getDocumentationOfProperty("GrowthRatio"))
         layout.addRow("Growth ratio", self.ratio)
         self.layers = QtWidgets.QLabel()
         self.layers.setWordWrap(True)
@@ -1474,7 +1474,7 @@ class ItemPanel:
                 " triangles)."
             )
         layout.addRow(self.quads)
-        self.study_2d = study.Dimension == "2D"
+        self.study = study
         for box in (self.depth, self.per_depth, self.layer_depth, self.ratio):
             box.valueChanged.connect(self.update_layers)
         self.quads.toggled.connect(self.update_layers)
@@ -1501,14 +1501,14 @@ class ItemPanel:
     def update_layers(self, *_):
         """The layers the mesher will make with the panel's values, as a line under the ratio."""
         values = (self.depth.value(), self.per_depth.value(), self.layer_depth.value(), self.ratio.value())
-        flat = self.study_2d or (bool(self.current) and all(sub for _body, sub in self.current))
-        dimension = "2D" if flat else "3D"
+        dimension = objects.skin_readout_dimension(self.study, self.current)
         if not all(v > 0 for v in values):
             text = ""
         elif not self.quads.isChecked():
-            text = "graded triangles: no layers" if flat else "graded tetrahedra: no layers"
+            text = "graded triangles: no layers" if dimension == "2D" else "graded tetrahedra: no layers"
+        elif not (h := objects.skin_layer_heights(*values, dimension)):
+            text = "no layer fits: the first is higher than the layer depth"
         else:
-            h = objects.skin_layer_heights(*values, dimension)
             n = len(h)
             last = h[-1] - (h[-2] if n > 1 else 0)
             text = f"{n} layer{'s' if n > 1 else ''}: first {h[0]:.3g} mm, last {last:.3g} mm, reaching {h[-1]:.3g} mm"

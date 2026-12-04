@@ -13,6 +13,10 @@ class JobError(Exception):
 
 
 FIELD_LISTS = {0: "PointsList", 1: "CurvesList", 2: "SurfacesList", 3: "VolumesList"}
+# a skin's steps whose sum lands on its layer depth make the last layer: gmsh gets a Thickness this much (relative)
+# above the depth, and the swept steps stop this much below it, so the float rounding of the sum cannot add or drop a
+# layer. objects.skin_layer_heights ("2D") counts with the same tolerance (measured on gmsh 4.15, 2026-12-04)
+LAYER_TOL = 1e-9
 
 
 def apply_size_fields(by_size):
@@ -231,7 +235,7 @@ def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False)
                 ExcludedSurfacesList=others,
                 Size=depth / e["per_depth"],
                 Ratio=e.get("ratio", 1.2),
-                Thickness=layer * depth,
+                Thickness=layer * depth * (1 + LAYER_TOL),
                 Quads=1,
             )
             field.setAsBoundaryLayer(f)
