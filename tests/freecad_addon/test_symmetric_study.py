@@ -436,6 +436,7 @@ def test_skin_goes_to_the_cell_job(motor):
             "depth": 2.0,
             "per_depth": 2.0,
             "ratio": 1.2,
+            "along": 0.0,
             "layer": 3.0,
             "quads": False,
         }
@@ -458,6 +459,7 @@ def test_skin_on_a_free_object_has_no_quads(motor):
             "depth": 2.0,
             "per_depth": 2.0,
             "ratio": 1.2,
+            "along": 0.0,
             "layer": 3.0,
             "quads": False,
         }

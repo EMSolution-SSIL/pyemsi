@@ -1309,7 +1309,7 @@ class ItemPanel:
         self.fine = self.fine_distance = self.coarse = self.growth = self.limit = None
         self.limit_to = []
         self.far = self.far_hint = None
-        self.depth = self.per_depth = self.layer_depth = self.ratio = self.layers = self.quads = None
+        self.depth = self.per_depth = self.layer_depth = self.ratio = self.along = self.layers = self.quads = None
         self.path_size = self.section_size = self.start_list = None
         self.start = (
             [(b, s) for b, subs in obj.StartFace for s in subs] if isinstance(obj.Proxy, objects.SweptBody) else []
@@ -1407,6 +1407,7 @@ class ItemPanel:
             self.per_depth and self.per_depth.valueChanged,
             self.layer_depth and self.layer_depth.valueChanged,
             self.ratio and self.ratio.valueChanged,
+            self.along and self.along.valueChanged,
             self.quads and self.quads.toggled,
             self.path_size and self.path_size.valueChanged,
             self.section_size and self.section_size.valueChanged,
@@ -1436,6 +1437,7 @@ class ItemPanel:
                 ElementsPerDepth=self.per_depth.value(),
                 LayerDepth=self.layer_depth.value(),
                 GrowthRatio=self.ratio.value(),
+                SurfaceSize=self.along.value(),
                 Frequency=_float_text(self.frequency, self.obj.Frequency),
                 Conductivity=_float_text(self.conductivity, self.obj.Conductivity),
                 RelativePermeability=_float_text(self.mu_r, self.obj.RelativePermeability),
@@ -1462,6 +1464,9 @@ class ItemPanel:
         self.ratio.setSingleStep(0.05)
         self.ratio.setToolTip(obj.getDocumentationOfProperty("GrowthRatio"))
         layout.addRow("Growth ratio", self.ratio)
+        self.along = _length_box(obj.SurfaceSize.Value, minimum=0.0)
+        self.along.setToolTip(obj.getDocumentationOfProperty("SurfaceSize"))
+        layout.addRow("Size along surface", self.along)
         self.layers = QtWidgets.QLabel()
         self.layers.setWordWrap(True)
         layout.addRow(self.layers)
@@ -1475,9 +1480,11 @@ class ItemPanel:
             )
         layout.addRow(self.quads)
         self.study = study
-        for box in (self.depth, self.per_depth, self.layer_depth, self.ratio):
+        for box in (self.depth, self.per_depth, self.layer_depth, self.ratio, self.along):
             box.valueChanged.connect(self.update_layers)
         self.quads.toggled.connect(self.update_layers)
+        self.quads.toggled.connect(self.along.setEnabled)  # the size is for the layers only
+        self.along.setEnabled(self.quads.isChecked())
         self.update_layers()
         mu_r = obj.RelativePermeability
         if self.new and self.current:  # a material's permeability may be missing or not physical
@@ -1512,6 +1519,7 @@ class ItemPanel:
             n = len(h)
             last = h[-1] - (h[-2] if n > 1 else 0)
             text = f"{n} layer{'s' if n > 1 else ''}: first {h[0]:.3g} mm, last {last:.3g} mm, reaching {h[-1]:.3g} mm"
+            text += objects.skin_along_text(h[0], self.along.value())
         self.layers.setText(text)
 
     def calculate_depth(self):

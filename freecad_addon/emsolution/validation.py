@@ -365,6 +365,16 @@ def _selected_sections(items, body, sections):
     return ", ".join(f"{body.Label}.{x.start}" for x in open_solids)
 
 
+def _along_above_size(r, s, b, along, size):
+    if along > size:
+        r.warning(
+            f"Skin Layer {s.Label}: the size along the surface ({along:g} mm) is larger than the mesh size of"
+            f" {objects.display_name(b)} ({size:g} mm); that size is used",
+            s,
+            [(b, "")],
+        )
+
+
 def _skin_layers(study, included, bodies, r, sections=None):
     """Skin Layer items: whole conductors, or the section of a swept body, positive settings, and warnings where the
     layer does not do what it says. The air is refused in _links."""
@@ -404,6 +414,15 @@ def _skin_layers(study, included, bodies, r, sections=None):
             bad = True
             r.error(f"Skin Layer {s.Label}: the growth ratio must be at least 1.", s)
         layer = s.LayerDepth * depth
+        along = s.SurfaceSize.Value if s.QuadLayers and not bad else 0.0  # ignored with the tick off
+        first = depth / s.ElementsPerDepth if not bad else 0.0
+        above = along > first * (1 + 1e-9)  # not above the first layer height: that height is used
+        if 0 < along < first * (1 - 1e-9):
+            r.warning(
+                f"Skin Layer {s.Label}: the size along the surface ({along:g} mm) is smaller than the first layer"
+                f" height ({first:g} mm); the first layer height is used",
+                s,
+            )
         for b, subs in picked:
             name = objects.display_name(b)
             parts = [sub for sub in subs if sub]
@@ -424,6 +443,9 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 if picks[sub] and picks[sub][0] == "section" and sub.startswith("Face")
             }
             for k in sorted(on_section):
+                if above:
+                    x = next(x for x in sections[b.Name] if x.solid == k)
+                    _along_above_size(r, s, b, along, x.item.SectionSize.Value or objects.whole_body_size(study, b))
                 if owners.setdefault((b.Name, k), s) is not s:  # two Skin Layers on one section
                     r.warning(
                         f"Skin Layer {s.Label}: {name} already has Skin Layer {owners[(b.Name, k)].Label}; the smallest"
@@ -471,6 +493,11 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 )
             if bad:
                 continue
+            if above:
+                size = objects.whole_body_size(study, b)
+                if b.Name in swept and sections.get(b.Name):  # a closed ring: quad rows in its section
+                    size = sections[b.Name][0].item.SectionSize.Value or size
+                _along_above_size(r, s, b, along, size)
             shape = geometry.global_shape(b)
             _deeper_than_half(r, s, b, name, shape, three, layer)
             if not quads or b.Name in recombined:

@@ -302,6 +302,7 @@ def _section_blocks(study, folder, mat_id, body, solids, sections, prefix):
                 "depth": item.SkinDepth.Value,
                 "per_depth": item.ElementsPerDepth,
                 "ratio": item.GrowthRatio,
+                "along": item.SurfaceSize.Value,
                 "layer": item.LayerDepth,
                 "quads": bool(item.QuadLayers),  # quad rows in the section, as Quad layers on a 2D face
             }
@@ -353,6 +354,7 @@ def swept_entries(study, folder, ids, found, prefix="", group=None):
                             "depth": layer.SkinDepth.Value,
                             "per_depth": layer.ElementsPerDepth,
                             "ratio": layer.GrowthRatio,
+                            "along": layer.SurfaceSize.Value,
                             "layer": layer.LayerDepth,
                             "quads": bool(layer.QuadLayers),
                         }
@@ -422,6 +424,7 @@ def skin_entries(study, ids, quads=True, folder=None, prefix="", group=None):
                     "depth": item.SkinDepth.Value,
                     "per_depth": item.ElementsPerDepth,
                     "ratio": item.GrowthRatio,
+                    "along": item.SurfaceSize.Value,
                     "layer": item.LayerDepth,
                     "quads": bool(item.QuadLayers and quads),
                 }

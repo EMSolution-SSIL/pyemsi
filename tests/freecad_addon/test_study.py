@@ -1151,6 +1151,7 @@ class StudyTest(unittest.TestCase):
                     "depth": 2.69,
                     "per_depth": 2.0,
                     "ratio": 1.2,
+                    "along": 0.0,
                     "layer": 3.0,
                     "quads": False,
                 }
@@ -1206,6 +1207,31 @@ class StudyTest(unittest.TestCase):
         skin.GrowthRatio = 1.5
         skin.Proxy.onDocumentRestored(skin)
         self.assertEqual(skin.GrowthRatio, 1.5)  # a value in the range is kept
+
+    def test_skin_layer_surface_size_default(self):
+        skin = objects.make_skin_layer(self.study, [(self.box("A"), "")])
+        self.assertEqual(skin.SurfaceSize.Value, 0)
+        self.assertIn("SurfaceSize", skin.PropertiesList)
+
+    def test_skin_layer_saved_before_the_surface_size_gets_it(self):
+        skin = objects.make_skin_layer(self.study, [(self.box("A"), "")])
+        skin.removeProperty("SurfaceSize")
+        skin.Proxy.onDocumentRestored(skin)
+        self.assertEqual(skin.SurfaceSize.Value, 0)
+
+    def test_skin_summary_shows_the_surface_size(self):
+        skin = objects.make_skin_layer(self.study, [(self.box("A"), "")], 2.69)
+        self.assertNotIn("along", objects._size_text(skin))
+        skin.SurfaceSize = 2.0
+        self.assertTrue(objects._size_text(skin).endswith(", along 2 mm"))
+        skin.QuadLayers = True
+        self.assertTrue(objects._size_text(skin).endswith(", along 2 mm, quads"))
+
+    def test_skin_along_text(self):
+        self.assertEqual(objects.skin_along_text(0.5, 2.0), "; 2 mm along the surface (4 : 1)")
+        self.assertEqual(objects.skin_along_text(0.5, 0.0), "")
+        self.assertEqual(objects.skin_along_text(0.5, 0.5), "")  # not above the first layer height
+        self.assertEqual(objects.skin_along_text(0.5, 0.75), "; 0.75 mm along the surface (1.5 : 1)")
 
     def test_skin_layer_heights_2d(self):
         h = objects.skin_layer_heights(1.0, 2.0, 3.0, 1.2, "2D")
@@ -1265,6 +1291,13 @@ class StudyTest(unittest.TestCase):
         skin.GrowthRatio = 1.5
         with open(jobwriter.write_job(self.study), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["skin"][0]["ratio"], 1.5)
+
+    def test_surface_size_goes_to_the_whole_body_skin_entry(self):
+        a = self.box("A")
+        skin = objects.make_skin_layer(self.study, [(a, "")], 2.69)
+        self.assertEqual(self.read_job()["skin"][0]["along"], 0.0)
+        skin.SurfaceSize = 2.0
+        self.assertEqual(self.read_job()["skin"][0]["along"], 2.0)
 
     def test_job_without_swept_has_no_swept_key(self):
         self.box("A")
@@ -1657,11 +1690,19 @@ class StudyTest(unittest.TestCase):
         skin = objects.make_skin_layer(self.study, [(ring, "")], 1)
         job = self.read_job()
         self.assertEqual(
-            job["swept"][0]["skin"], {"depth": 1.0, "per_depth": 2.0, "ratio": 1.2, "layer": 3.0, "quads": False}
+            job["swept"][0]["skin"],
+            {"depth": 1.0, "per_depth": 2.0, "ratio": 1.2, "along": 0.0, "layer": 3.0, "quads": False},
         )
         self.assertNotIn("skin", job)
         skin.GrowthRatio = 1.5
         self.assertEqual(self.read_job()["swept"][0]["skin"]["ratio"], 1.5)
+
+    def test_swept_skin_carries_the_surface_size(self):
+        ring, _ = self.swept_job(self.tube())
+        skin = objects.make_skin_layer(self.study, [(ring, "")], 1)
+        self.assertEqual(self.read_job()["swept"][0]["skin"]["along"], 0.0)
+        skin.SurfaceSize = 2.0
+        self.assertEqual(self.read_job()["swept"][0]["skin"]["along"], 2.0)
 
     def swept_entry(self, body):
         """The entry of body in the job's "swept" list, as the job writer makes it: without Validate, which refuses
@@ -1847,6 +1888,13 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["ratio"], 1.2)
         skin.GrowthRatio = 1.5
         self.assertEqual(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["ratio"], 1.5)
+
+    def test_section_skin_carries_its_surface_size(self):
+        bar, item, start, end, side = self.section_job()
+        skin = objects.make_skin_layer(self.study, [(bar, start)], depth=0.5)
+        self.assertEqual(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["along"], 0.0)
+        skin.SurfaceSize = 2.0
+        self.assertEqual(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["along"], 2.0)
 
     def test_section_block_goes_to_the_picked_solid(self):
         shape = Part.makeCompound([Part.makeBox(10, 4, 40), Part.makeBox(10, 4, 40, App.Vector(30, 0, 0))])
@@ -2855,6 +2903,38 @@ class StudyTest(unittest.TestCase):
             " the item.",
             self.problems("error"),
         )
+
+    def surface_size_skin(self, size, body_size=4.0, quads=True):
+        """A Skin Layer (δ 1, 2/δ, so the first layer is 0.5 mm) on a box of mesh size body_size."""
+        a = self.box("A")
+        self.study.MeshSizesGroup.DefaultMeshSize = body_size
+        item = objects.make_skin_layer(self.study, [(a, "")], 1.0)
+        item.ElementsPerDepth = 2.0
+        item.QuadLayers = quads
+        item.SurfaceSize = size
+        return item
+
+    def test_validate_warns_surface_size_below_first_height(self):
+        item = self.surface_size_skin(0.2)
+        want = (
+            f"Skin Layer {item.Label}: the size along the surface (0.2 mm) is smaller than the first layer height"
+            " (0.5 mm); the first layer height is used"
+        )
+        self.assertEqual([t for t in self.skin_texts(item, "warning") if "along the surface" in t], [want])
+
+    def test_validate_warns_surface_size_above_body_size(self):
+        item = self.surface_size_skin(6.0)
+        want = (
+            f"Skin Layer {item.Label}: the size along the surface (6 mm) is larger than the mesh size of A (4 mm);"
+            " that size is used"
+        )
+        self.assertEqual([t for t in self.skin_texts(item, "warning") if "along the surface" in t], [want])
+
+    def test_validate_surface_size_silent(self):
+        for size, quads in ((0.0, True), (2.0, True), (6.0, False), (0.5, True)):
+            item = self.surface_size_skin(size, quads=quads)
+            self.assertFalse([t for t in self.skin_texts(item) if "along the surface" in t], (size, quads))
+            self.doc.removeObject(item.Name)
 
     def test_skin_layer_quads_in_3d_warns(self):
         a = self.box("A")

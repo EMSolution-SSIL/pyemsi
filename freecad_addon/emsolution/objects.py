@@ -379,6 +379,7 @@ class SkinLayer(_Proxy):
         )
         obj.LayerDepth = (3.0, 0.01, 1000.0, 0.5)
         self.add_growth_ratio(obj)
+        self.add_surface_size(obj)
         obj.addProperty(
             "App::PropertyBool",
             "QuadLayers",
@@ -405,8 +406,20 @@ class SkinLayer(_Proxy):
             )
             obj.GrowthRatio = (1.2, 1.0, 5.0, 0.05)
 
+    @staticmethod
+    def add_surface_size(obj):
+        if not hasattr(obj, "SurfaceSize"):
+            obj.addProperty(
+                "App::PropertyLength",
+                "SurfaceSize",
+                "EMSolution",
+                "Element length along the surface where quad or prism layers are built; 0 = the first layer height",
+            )
+            obj.SurfaceSize = 0
+
     def onDocumentRestored(self, obj):
         self.add_growth_ratio(obj)
+        self.add_surface_size(obj)
         # FreeCAD does not save a FloatConstraint's limits; a ratio below 1 would never let the meshers' loops end
         obj.GrowthRatio = (min(max(obj.GrowthRatio, 1.0), 5.0), 1.0, 5.0, 0.05)
         obj.purgeTouched()
@@ -1130,6 +1143,13 @@ def skin_layer_heights(depth, per_depth, layer, ratio, dimension):
         out.append((out[-1] if out else 0.0) + step)
         step *= ratio
     return out
+
+
+def skin_along_text(first, along):
+    """The readout's note on the size along the surface, when it is above the first layer height; else ""."""
+    if along > first * (1 + 1e-9):
+        return f"; {along:g} mm along the surface ({along / first:.3g} : 1)"
+    return ""
 
 
 def skin_readout_dimension(study, picks):
@@ -1952,6 +1972,8 @@ def _size_text(item, values=None):
         text = f"δ {item.SkinDepth.Value:g} mm, {item.ElementsPerDepth:g}/δ, {item.LayerDepth:g}δ"
         if abs(item.GrowthRatio - 1.2) > 1e-9:
             text += f", ratio {item.GrowthRatio:g}"
+        if item.SurfaceSize.Value > 0:
+            text += f", along {item.SurfaceSize.Value:g} mm"
         return text + ", quads" if item.QuadLayers else text
     if isinstance(item.Proxy, SweptBody):
         values = values or {}

@@ -258,8 +258,15 @@ def main():
     assert panel.ratio.toolTip() == panel.obj.getDocumentationOfProperty("GrowthRatio"), panel.ratio.toolTip()
     assert panel.ratio.toolTip().startswith("Each layer is this many times as high"), panel.ratio.toolTip()
     assert panel.layers.text() == "graded tetrahedra: no layers", panel.layers.text()  # the layers are off by default
+    assert not panel.along.isEnabled(), "the size along the surface is for the layers only"
+    assert panel.along.toolTip() == panel.obj.getDocumentationOfProperty("SurfaceSize"), panel.along.toolTip()
     panel.quads.setChecked(True)
     assert panel.layers.text().startswith("4 layers: first "), panel.layers.text()
+    ratio_values_12 = (panel.depth.value(), panel.per_depth.value(), panel.layer_depth.value(), 1.2)
+    assert panel.along.isEnabled() and panel.along.value() == 0, panel.along.value()
+    panel.along.setValue(2.0)  # prism layers (3D rule): the heights are scaled to end on the layer depth
+    along_text = objects.skin_along_text(objects.skin_layer_heights(*ratio_values_12, "3D")[0], 2.0)
+    assert panel.layers.text().endswith(along_text) and along_text, (along_text, panel.layers.text())
     panel.ratio.setValue(1.0)
     ratio_values = (panel.depth.value(), panel.per_depth.value(), panel.layer_depth.value(), 1.0)
     n_layers = len(objects.skin_layer_heights(*ratio_values, study.Dimension))
@@ -281,6 +288,7 @@ def main():
     (skin,) = objects.skin_layers(study)
     assert abs(skin.SkinDepth.Value - 2.69) < 0.01, skin.SkinDepth.Value
     assert skin.GrowthRatio == 1.0, skin.GrowthRatio
+    assert skin.SurfaceSize.Value == 2.0, skin.SurfaceSize.Value
     assert skin.Frequency == 1000 and skin.Conductivity == 3.5e7 and skin.References == [(doc.B, ("",))]
     skin_errors = [p.text for p in validation.errors(validation.validate(study)) if "Skin Layer" in p.text]
     assert not skin_errors, skin_errors
@@ -359,6 +367,15 @@ def main():
             no_fit = "no layer fits: the first is higher than the layer depth"
             assert panel.layers.text() == no_fit, panel.layers.text()
             panel.per_depth.setValue(2.0)
+            depth, layer_depth = panel.depth.value(), panel.layer_depth.value()
+            panel.depth.setValue(1.0)
+            panel.layer_depth.setValue(3.0)
+            panel.along.setValue(2.0)  # quad rows (2D rule): the size is 4 times the first layer
+            along_text = "4 layers: first 0.5 mm, last 0.864 mm, reaching 2.68 mm; 2 mm along the surface (4 : 1)"
+            assert panel.layers.text() == along_text, panel.layers.text()
+            panel.along.setValue(0.0)
+            panel.depth.setValue(depth)
+            panel.layer_depth.setValue(layer_depth)
             panel.quads.setChecked(False)
         assert panel.accept()
         picked = items(study)[-1]
