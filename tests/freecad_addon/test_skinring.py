@@ -111,7 +111,7 @@ def test_line_into_arc_at_a_corner():
     x = 10 * math.cos(math.radians(30))
     loop = [Seg("line", (-x, 5.0), (x, 5.0)), Seg("arc", (x, 5.0), (-x, 5.0), centre=(0.0, 0.0))]
     ring = skinring.build([loop], 1.0)
-    assert len(ring.pieces) >= 2
+    assert len(ring.pieces) == 2
     q = ring.pieces[0].inner.end
     assert q[1] == approx(6)  # on the offset chord
     assert math.hypot(*q) == approx(9)  # on the offset circle
@@ -199,6 +199,86 @@ def test_refuses_inward_arc_smaller_than_depth():
 def test_refuses_shallow_cut():
     x = 10 / math.tan(math.radians(20))
     assert reason([cut(poly([(0, -5), (40, -5), (40, 5), (x, 5)]), 3)], 1.0) == "cut"
+
+
+def dented_bar(gap):
+    """Bar 40 wide from y = 0 up, its top dented by a clockwise arc of radius 20 sweeping 55 degrees (11 samples of
+    5 degrees: the dent's lowest point is not a sample). With depth 2 the dent's inset (radius 22) clears the bottom's
+    inset y = 2 by gap (negative: crosses it)."""
+    h = math.radians(27.5)
+    rise, w = 20 * math.cos(h), 20 * math.sin(h)
+    top = 2 + gap + 22 - rise
+    cx, cy = 3.0, top + rise
+    return [
+        Seg("line", (-20.0, 0.0), (20.0, 0.0)),
+        Seg("line", (20.0, 0.0), (20.0, top)),
+        Seg("line", (20.0, top), (cx + w, top)),
+        Seg("arc", (cx + w, top), (cx - w, top), centre=(cx, cy), ccw=False),
+        Seg("line", (cx - w, top), (-20.0, top)),
+        Seg("line", (-20.0, top), (-20.0, 0.0)),
+    ]
+
+
+def test_refuses_dent_whose_inset_crosses_between_samples():
+    # crosses by 0.01, less than the inset arc's sagitta between samples (22 (1 - cos 2.5 deg) = 0.021)
+    assert reason([dented_bar(-0.01)], 2.0) == "deep"
+
+
+def test_accepts_dent_just_clear():
+    ring = skinring.build([dented_bar(0.03)], 2.0)
+    assert len(ring.pieces) == 6
+
+
+def test_arc_curving_away_from_the_body():
+    # a rectangle with a clockwise semicircular notch in its top: inset radius r + depth
+    loop = [
+        Seg("line", (0.0, 0.0), (30.0, 0.0)),
+        Seg("line", (30.0, 0.0), (30.0, 10.0)),
+        Seg("line", (30.0, 10.0), (20.0, 10.0)),
+        Seg("arc", (20.0, 10.0), (10.0, 10.0), centre=(15.0, 10.0), ccw=False),
+        Seg("line", (10.0, 10.0), (0.0, 10.0)),
+        Seg("line", (0.0, 10.0), (0.0, 0.0)),
+    ]
+    ring = skinring.build([loop], 1.5)
+    assert len(ring.pieces) == 7  # the 180 degree notch is split in two
+    arcs = [p.inner for p in ring.pieces if p.inner.kind == "arc"]
+    assert len(arcs) == 2 and all(not a.ccw for a in arcs)
+    assert all(math.dist(a.start, a.centre) == approx(6.5) and math.dist(a.end, a.centre) == approx(6.5) for a in arcs)
+    assert all(convex(p.corners) for p in ring.pieces if p.outer.kind == "line")
+
+
+def test_refuses_cut_at_a_reflex_angle():
+    # the cut leaves the bottom side turning right by 90 degrees: the inset cannot end on it
+    loop = cut(poly([(0, 0), (10, 0), (10, -10), (20, -10), (20, 10), (0, 10)]), 1)
+    assert reason([loop], 1.0) == "cut"
+
+
+def test_radius_boundary():
+    r = 4.0
+    below = r - 0.5e-6 * r  # r - depth = 0.5e-6 r: no inset
+    above = r - 2e-6 * r  # r - depth = 2e-6 r: an inset exists (too short to be a piece)
+    assert reason([rounded(40, 12, r)], below) == "radius"
+    try:
+        skinring.build([rounded(40, 12, r)], above)
+    except skinring.RingError as err:
+        assert err.reason != "radius"
+    assert len(skinring.build([rounded(40, 12, r)], 3.9).pieces) == 8
+
+
+def test_refuses_coincident_joints():
+    # two triangles touching at the origin, as one loop: four layer curves meet there
+    assert reason([poly([(0, 0), (10, -5), (10, 5), (0, 0), (-10, 5), (-10, -5)])], 1.0) == "sharp"
+
+
+def test_cut_that_is_an_arc():
+    # a quarter disc of radius 10 whose arc is a cut: the insets of the two radii end on that circle
+    loop = [Seg("line", (0.0, 0.0), (10.0, 0.0)), Seg("arc", (10.0, 0.0), (0.0, 10.0), centre=(0.0, 0.0), layer=False)]
+    loop.append(Seg("line", (0.0, 10.0), (0.0, 0.0)))
+    ring = skinring.build([loop], 1.0)
+    assert len(ring.pieces) == 2 and len(ring.ends) == 1
+    end, start = ring.pieces[0].inner.end, ring.pieces[1].inner.start
+    assert math.hypot(*end) == approx(10) and end[1] == approx(1)
+    assert math.hypot(*start) == approx(10) and start[0] == approx(1)
 
 
 def test_no_layer_segment_gives_empty_ring():

@@ -12,7 +12,7 @@ MAX_SWEEP = math.radians(120)  # longer arcs are split evenly into pieces of at 
 SAMPLE = math.radians(5)  # arcs are sampled at this step for the crossing tests
 TANGENT = 1e-6  # rad: two directions closer than this make a smooth joint
 ANGLE_TOL = 1e-9  # deg: so that exactly 30 degrees passes
-CLEAR = 1e-9  # mm: insets and end lines closer than this to another curve are crossing it
+CLEAR = 1e-6  # times the outline's largest extent: curves closer than this are touching (as gmsh/OCC see them)
 SHARP_TURN = 150.0  # deg: the most the outline may turn at a corner between two layer curves
 CUT_ANGLE = 30.0  # deg: the least angle at which a cut may meet the surface
 
@@ -103,12 +103,7 @@ def _split(seg):
     n = math.ceil(total / MAX_SWEEP - 1e-9)
     if n <= 1:
         return [seg]
-    r, a0, sign = math.dist(seg.start, seg.centre), _angle(seg.centre, seg.start), 1.0 if seg.ccw else -1.0
-    pts = [seg.start]
-    for k in range(1, n):
-        a = a0 + sign * total * k / n
-        pts.append((seg.centre[0] + r * math.cos(a), seg.centre[1] + r * math.sin(a)))
-    pts.append(seg.end)
+    pts = _arc_points(seg, n)
     return [Seg("arc", pts[k], pts[k + 1], seg.centre, seg.ccw, seg.layer) for k in range(n)]
 
 
@@ -168,20 +163,23 @@ def _on(seg, p):
     return d <= _sweep(seg) + 1e-9 or d >= 2 * math.pi - 1e-9
 
 
-def _points(seg):
-    """seg as a polyline: a line by its ends, an arc sampled every SAMPLE."""
-    if seg.kind == "line":
-        return [seg.start, seg.end]
-    total, n = _sweep(seg), max(1, math.ceil(_sweep(seg) / SAMPLE))
-    r, a0, sign = math.dist(seg.start, seg.centre), _angle(seg.centre, seg.start), 1.0 if seg.ccw else -1.0
+def _arc_points(seg, n):
+    """The arc seg's start, n - 1 evenly spaced points along it, and its end."""
+    total, r, a0 = _sweep(seg), math.dist(seg.start, seg.centre), _angle(seg.centre, seg.start)
+    step = (1.0 if seg.ccw else -1.0) * total / n
     mid = [
-        (
-            seg.centre[0] + r * math.cos(a0 + sign * total * k / n),
-            seg.centre[1] + r * math.sin(a0 + sign * total * k / n),
-        )
-        for k in range(1, n)
+        (seg.centre[0] + r * math.cos(a0 + step * k), seg.centre[1] + r * math.sin(a0 + step * k)) for k in range(1, n)
     ]
     return [seg.start, *mid, seg.end]
+
+
+def _points(seg):
+    """seg as a polyline and how far the curve may stray from it: a line by its ends (0), an arc sampled every SAMPLE
+    (the sagitta of one step)."""
+    if seg.kind == "line":
+        return [seg.start, seg.end], 0.0
+    n = max(1, math.ceil(_sweep(seg) / SAMPLE))
+    return _arc_points(seg, n), math.dist(seg.start, seg.centre) * (1 - math.cos(_sweep(seg) / n / 2))
 
 
 def _point_segment(p, a, b):
@@ -202,11 +200,14 @@ def _segment_distance(p1, p2, q1, q2):
     )
 
 
-def _distance(pa, pb):
-    """Least distance between two polylines."""
-    return min(
+def _near(a, b, clear):
+    """The curves a and b, each (polyline, sagitta) from _points, may come within clear of each other: the polylines'
+    distance is measured and each curve's sagitta allowed for, so an arc is never taken as farther than it is."""
+    (pa, sa), (pb, sb) = a, b
+    d = min(
         _segment_distance(pa[i], pa[i + 1], pb[j], pb[j + 1]) for i in range(len(pa) - 1) for j in range(len(pb) - 1)
     )
+    return d <= clear + sa + sb
 
 
 def _area(points):
@@ -222,15 +223,15 @@ def _turn(u, v):
     return math.degrees(math.atan2(_cross(u, v), _dot(u, v)))
 
 
-def _inset(seg, qs, qe):
+def _inset(seg, qs, qe, clear):
     """The inset of the layer curve seg between the inset points qs and qe; RingError "deep" when reversed or empty."""
     if seg.kind == "line":
         v = _sub(qe, qs)
-        if math.hypot(*v) <= CLEAR or _dot(v, _sub(seg.end, seg.start)) <= 0:
+        if math.hypot(*v) <= clear or _dot(v, _sub(seg.end, seg.start)) <= 0:
             raise _deep()
         return Seg("line", qs, qe)
     d = (_angle(seg.centre, qe) - _angle(seg.centre, qs) + math.pi) % (2 * math.pi) - math.pi
-    if (d if seg.ccw else -d) * math.dist(qs, seg.centre) <= CLEAR:
+    if (d if seg.ccw else -d) * math.dist(qs, seg.centre) <= clear:
         raise _deep()
     return Seg("arc", qs, qe, seg.centre, seg.ccw)
 
@@ -241,6 +242,9 @@ def build(loops, depth):
     ("sharp"), an inward arc no larger than depth ("radius"), a cut meeting the surface at less than 30 degrees
     ("cut"), and an inset that crosses itself, another inset or the outline ("deep")."""
     loops = [[part for seg in loop for part in _split(seg)] for loop in loops]
+    xs = [p[0] for loop in loops for seg in loop for p in (seg.start, seg.end)]
+    ys = [p[1] for loop in loops for seg in loop for p in (seg.start, seg.end)]
+    clear = CLEAR * max(max(xs) - min(xs), max(ys) - min(ys)) if xs else 0.0
     turns = []
     for loop in loops:
         row = []
@@ -256,7 +260,7 @@ def build(loops, depth):
             if loop[i].layer and loop[i - 1].layer and abs(turn) > SHARP_TURN + ANGLE_TOL:
                 raise RingError("sharp", f"a corner at {loop[i].start} is sharper than 30 degrees")
     for k, p in enumerate(joints):
-        if any(math.dist(p, q) <= CLEAR for q in joints[k + 1 :]):
+        if any(math.dist(p, q) <= clear for q in joints[k + 1 :]):
             raise RingError("sharp", f"more than two curves meet at {p}")
     # Rule 5: an arc curving toward the inside keeps an inset.
     for loop in loops:
@@ -299,13 +303,13 @@ def build(loops, depth):
                 ends.append((seg.start, qs[i]))
                 end_of.append((li, i))
             if seg.layer:
-                inner = _inset(seg, qs[i], qs[(i + 1) % n])
+                inner = _inset(seg, qs[i], qs[(i + 1) % n], clear)
                 pieces.append(Piece(seg, inner, (seg.start, seg.end, inner.end, inner.start)))
                 inner_of.append((li, i))
 
     # Rule 6: positive areas, nothing crossing.
     for piece in pieces:
-        if _area(_points(piece.outer) + _points(piece.inner)[::-1]) <= 0:
+        if _area(_points(piece.outer)[0] + _points(piece.inner)[0][::-1]) <= 0:
             raise _deep()
     inner_pts = [_points(p.inner) for p in pieces]
     outline_pts = [[_points(seg) for seg in loop] for loop in loops]
@@ -315,24 +319,24 @@ def build(loops, depth):
         for k2 in range(k + 1, len(pieces)):
             lj, j = inner_of[k2]
             neighbours = li == lj and (j == (i + 1) % n or i == (j + 1) % n)  # they share an inset point
-            if not neighbours and _distance(pts, inner_pts[k2]) <= CLEAR:
+            if not neighbours and _near(pts, inner_pts[k2], clear):
                 raise _deep()
         for lj, row in enumerate(outline_pts):
             for j, seg_pts in enumerate(row):
                 touching_cut = li == lj and not loops[lj][j].layer and j in ((i - 1) % n, (i + 1) % n)
-                if not touching_cut and _distance(pts, seg_pts) <= CLEAR:
+                if not touching_cut and _near(pts, seg_pts, clear):
                     raise _deep()
     for k, ((li, i), end) in enumerate(zip(end_of, ends)):
         n = len(loops[li])
         for end2 in ends[k + 1 :]:
-            if _distance(list(end), list(end2)) <= CLEAR:
+            if _near((list(end), 0.0), (list(end2), 0.0), clear):
                 raise _deep()
         for (lj, j), pts in zip(inner_of, inner_pts):
-            if not (li == lj and j in (i, (i - 1) % n)) and _distance(list(end), pts) <= CLEAR:
+            if not (li == lj and j in (i, (i - 1) % n)) and _near((list(end), 0.0), pts, clear):
                 raise _deep()
         for lj, row in enumerate(outline_pts):
             for j, seg_pts in enumerate(row):
-                if not (li == lj and j in (i, (i - 1) % n)) and _distance(list(end), seg_pts) <= CLEAR:
+                if not (li == lj and j in (i, (i - 1) % n)) and _near((list(end), 0.0), seg_pts, clear):
                     raise _deep()
 
     return Ring(tuple(pieces), tuple(p.inner for p in pieces), tuple(ends))
