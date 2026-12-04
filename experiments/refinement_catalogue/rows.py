@@ -2,7 +2,8 @@
 (RN-S1..RN-S6), Refine Near in Studies with Symmetric Groups, Stage 3 (AG-01..AG-S2), Air Grading, and Stage 4
 (SL-01..SL-10), Skin Layer, Swept Body Stages 1 to 4 (SW-01..SW-14, SW-S1..SW-S3), the Swept Body catalogue of the
 swept section mesh's Stage 1 (SW-15..SW-25d), 3D prism layers (PL-01..PL-04, PL-S1) and the Skin Layer's size along the
-surface (SA-01a..SA-10, SA-S1..SA-S3). Each row is (id, title, build,
+surface (SA-01a..SA-10, SA-S1..SA-S3) and the 2D quad layers at corners (SC-01..SC-11, SC-R1..SC-R6,
+SC-S1..SC-S10). Each row is (id, title, build,
 expected, picture): build() makes the Study in a new document and returns it;
 expected is "meshes" or a phrase of the refusal; picture holds the hints of render.render ({"clip": axis, "at": value}
 cuts a 3D mesh at axis = value, {"zoom": (x0, y0, x1, y1)} shows that box of the drawing's plane). A row may also carry
@@ -888,7 +889,8 @@ def sl04():
 
 
 def sl05():
-    """A 2D bar 40 x 10 at size 6 in a Padding Box Air Region (50 %), δ 2 with quad layers: its corners are sharp."""
+    """A 2D bar 40 x 10 at size 6 in a Padding Box Air Region (50 %), δ 2 with quad layers: the 6 mm layers from its
+    two long sides would meet."""
     doc, study, (bar,) = study_of("SL-05", "2D", [("Bar", cases.face(cases.rect(-20, -5, 20, 5)))], size=6)
     done(study, [bar], cases.fit_air(study, [bar], 50))
     skin(study, bar, depth=2, quads=True)
@@ -1046,27 +1048,28 @@ def mesher_notes(folder):
     return [x[len("NOTE: ") :] for x in r.stderr.splitlines() if x.startswith("NOTE: ")]
 
 
-SHARP_WARNING = "Bar has sharp corners on its surface; quad layers need a smooth surface, so it gets graded triangles."
 SHARP_NOTE = "has a sharp corner on its surface; graded triangles instead of quad layers"
 DEEPER = "is deeper than half of"
 
 
 def sl05_after(folder):
-    """(passed, text): no quadrangles in the bar, and the sharp-corner note and Validate warning printed."""
+    """(passed, text): no quadrangles in the bar, and the Validate warning that the bar is too thin for the layer
+    depth (6 mm in a bar 10 thick) printed."""
     quads = part_types(os.path.join(folder, "new", "pre_geom2D.msh"), "Bar").get(3, 0)
-    notes = [x for x in mesher_notes(folder) if SHARP_NOTE in x]
-    warnings = [x for x in new_warnings(folder, "SL-05") if SHARP_WARNING in x]
+    notes = [x for x in mesher_notes(folder) if "Skin Layer" in x]
+    deep = ": Bar " + validation.RING_REASONS["deep"]
+    warnings = [x for x in new_warnings(folder, "SL-05") if x.startswith("Skin Layer ")]
     text = (
         f"quads in the Bar: {quads}; mesher: {' | '.join(notes) or 'no note'}; Validate: {' | '.join(warnings) or '-'}"
     )
-    return quads == 0 and bool(notes) and bool(warnings), text
+    return quads == 0 and any(x.endswith(deep) for x in warnings), text
 
 
 def sl10_after(folder):
-    """(passed, text): quadrangles in the bar, and no sharp-corner note or Validate warning."""
+    """(passed, text): quadrangles in the bar, and no sharp-corner note or Validate Skin Layer warning."""
     quads = part_types(os.path.join(folder, "new", "pre_geom2D.msh"), "Bar").get(3, 0)
     notes = [x for x in mesher_notes(folder) if SHARP_NOTE in x]
-    warnings = [x for x in new_warnings(folder, "SL-10") if SHARP_WARNING in x]
+    warnings = [x for x in new_warnings(folder, "SL-10") if x.startswith("Skin Layer ")]
     text = f"quads in the Bar: {quads}; sharp-corner note: {len(notes)}; Validate warning: {len(warnings)}"
     return quads > 0 and not notes and not warnings, text
 
@@ -1133,7 +1136,8 @@ CASES += [
     ("SL-04", "SL-03 with quad layers (3δ, about 6.3 mm)", sl04, "meshes", WIRE),
     (
         "SL-05",
-        "2D bar 40 x 10 (size 6), δ 2 with quad layers: sharp corners, graded triangles instead",
+        "2D bar 40 x 10 (size 6), δ 2 with quad layers (3δ, 6 mm): too thin for the layer depth, graded triangles"
+        " instead (Validate warning)",
         sl05,
         "meshes",
         {"zoom": (-24, -8, 24, 8)},
@@ -3344,5 +3348,404 @@ AFTER.update(
         "SA-S1": sa_after(("Bar",), extra=sa_quads),
         "SA-S2": sa_after(("Ring",), dim=3, extra=sa_prisms),
         "SA-S3": sa_after(("Wire",), fewer=False),
+    }
+)
+
+
+# --- Skin Layer at corners -------------------------------------------------------------------------------------------
+# A 2D Skin Layer with Quad layers ticked on a body whose outline has corners: a ring of structured four-cornered pieces
+# (the outline moved inward by the layer depth, a mitre line at each corner) and free triangles in the core. δ 1, 2/δ,
+# 3δ, growth 1.2; the conductors size 4 (a Mesh Size), the rest 8. Today's copy (build_catalogue) is the same Study with
+# Quad layers unticked: the graded triangles the body got before. A body the ring is refused for keeps the graded
+# triangles with a Validate warning that says why (validation.RING_REASONS). The after-checks print the body's elements
+# new and today, its quads, the Validate Skin Layer warnings and the mesher's Skin Layer notes (the mesher is run again
+# on the new job).
+
+SC_SIZE = 4.0
+
+
+def sc_skin(study, bodies, along=0.0):
+    """A Skin Layer δ 1, 2/δ, 3δ, growth 1.2 with Quad layers on the whole bodies, along mm along the surface."""
+    item = objects.make_skin_layer(study, [(b, "") for b in bodies], 1.0)
+    item.ElementsPerDepth, item.LayerDepth, item.GrowthRatio, item.QuadLayers = 2, 3.0, 1.2, True
+    item.SurfaceSize = along
+    study.Document.recompute()
+    return item
+
+
+def sc_study(name, shapes, air=(0, 0, 120, 60), skinned=None, along=0.0):
+    """A 2D Study (size 8) of the bodies [(name, face)], each with a Mesh Size 4, in a Box Air Region (centre x, y,
+    length, width; none when None), and sc_skin on the bodies named in skinned (all when None). Returns (study,
+    bodies)."""
+    doc, study, bodies = study_of(name, "2D", shapes, size=8)
+    region = None
+    if air is not None:
+        x, y, length, width = air
+        region = objects.make_air_region(study, Center=V(x, y, 0), Length=length, Width=width)
+    every = bodies + ([region] if region else [])
+    cases.finish(study, every[:-1], every[-1])  # one material on every body and the air
+    objects.make_mesh_size(study, SC_SIZE, [(b, "") for b in bodies])
+    sc_skin(study, [b for b in bodies if skinned is None or b.Label in skinned], along)
+    return study, bodies
+
+
+def sc(name, *shapes, **kw):
+    """sc_study's Study alone, of the bodies shapes (name, face)."""
+    return sc_study(name, list(shapes), **kw)[0]
+
+
+def sc_poly(*points):
+    return cases.face(list(points))
+
+
+def sc_bar():
+    return cases.face(cases.rect(-20, -5, 20, 5))
+
+
+def sc_hexagon(r=10.0):
+    return sc_poly(*[(r * math.cos(math.radians(a)), r * math.sin(math.radians(a))) for a in range(0, 360, 60)])
+
+
+def sc_tube():
+    """A rectangle 40 x 30 with a rectangular hole 20 x 10 in its middle: walls 10 thick."""
+    return cases.face(cases.rect(-20, -15, 20, 15)).cut(cases.face(cases.rect(-10, -5, 10, 5))).Faces[0]
+
+
+def sc_round_end():
+    """A bar 40 x 10 (x -20..20) whose right end is a half circle r 5 (centre x 15) joined to the straight sides."""
+    p = [V(-20, -5, 0), V(15, -5, 0), V(20, 0, 0), V(15, 5, 0), V(-20, 5, 0)]
+    edges = [Part.LineSegment(p[0], p[1]).toShape(), Part.Arc(p[1], p[2], p[3]).toShape()]
+    edges += [Part.LineSegment(p[3], p[4]).toShape(), Part.LineSegment(p[4], p[0]).toShape()]
+    return Part.Face(Part.Wire(edges))
+
+
+def sc_spline():
+    """A bar 40 x 10 whose top is a spline through (0, 9)."""
+    spline = Part.BSplineCurve()
+    spline.interpolate([V(20, 5, 0), V(0, 9, 0), V(-20, 5, 0)])
+    p = [V(-20, -5, 0), V(20, -5, 0), V(20, 5, 0)]
+    edges = [Part.LineSegment(p[0], p[1]).toShape(), Part.LineSegment(p[1], p[2]).toShape(), spline.toShape()]
+    edges.append(Part.LineSegment(V(-20, 5, 0), p[0]).toShape())
+    return Part.Face(Part.Wire(edges))
+
+
+def sc10():
+    """SC-01 with a Transfinite Edges item of 10 elements on the bar's top side."""
+    study, (bar,) = sc_study("SC-10", [("Bar", sc_bar())])
+    top = subs(bar, "Edge", lambda e: near(centre(e).y, 5) and near(e.Length, 40))
+    objects.make_transfinite_edges(study, 10, [(bar, top[0])])
+    study.Document.recompute()
+    return study
+
+
+def sc_cut():
+    """The test's "cut" body: its right side on the Air Region's outline x = 50, its top meeting it at 20 degrees."""
+    slant = math.radians(20)
+    return cases.face([(0, 0), (50, 0), (50, 10), (50 - 20 * math.sin(slant), 10 + 20 * math.cos(slant))])
+
+
+def sc_case(name, case, along=0.0):
+    """The Study of case (A to G, "slot") of tests/freecad_addon/test_symmetric_study.py's _case: a Symmetric Group
+    (size 8) with its conductor cell objects at size 4 and a Skin Layer δ 1, 2/δ, 3δ with Quad layers on them; along mm
+    along the surface."""
+    from tests.freecad_addon.test_symmetric_study import _case
+
+    study, _, item = _case(App.newDocument(name.replace("-", "_")), case)
+    item.SurfaceSize = along
+    study.Document.recompute()
+    return study
+
+
+def sc_texts(folder, names, reason):
+    """(the Skin Layer warnings of Validate for the Study saved in folder/new, the warnings a refusal for reason gives
+    the bodies labelled names: "Skin Layer <label>: <body> <RING_REASONS[reason]>"; none when reason is None)."""
+    doc = App.openDocument(os.path.join(folder, "new", os.path.basename(folder) + ".FCStd"))
+    try:
+        study = objects.find_study(doc)
+        problems = validation.validate(study)
+        got = [p.text for p in problems if p.severity == validation.WARNING and p.text.startswith("Skin Layer ")]
+        want = []
+        if reason is not None:
+            (item,) = objects.skin_layers(study)
+            for n in names:
+                body = objects.display_name(doc.getObjectsByLabel(n)[0])
+                want.append(f"Skin Layer {item.Label}: {body} {validation.RING_REASONS[reason]}")
+        return got, want
+    finally:
+        App.closeDocument(doc.Name)
+
+
+def sc_after(names, reason=None, compare=None, labels=None):
+    """after(folder) of an SC row: the elements of the bodies names new and today and their quads. An accepted row
+    (reason None) passes with quads, no inverted element, no mesher Skin Layer note and no Validate Skin Layer warning;
+    a refused one with no quads and the Validate warning of reason (validation.RING_REASONS) for each body (labelled
+    labels, names when None; a cell object's part is named by its row). compare: a row whose new mesh has more than
+    twice the elements (from its last build, beside this row)."""
+
+    def after(folder):
+        new, worst, types = part_quality(sa_files(folder, "new", 2), names, 2)
+        today = part_quality(sa_files(folder, "today", 2), names, 2)[0]
+        quads = types.get("Quadrilateral 4", 0)
+        got, want = sc_texts(folder, labels or names, reason)
+        notes = [x for x in mesher_notes(folder) if "Skin Layer" in x]
+        if reason is None:
+            ok = new > 0 and quads > 0 and worst > 0 and not notes and not got
+        else:
+            ok = new > 0 and quads == 0 and worst > 0 and all(w in got for w in want)
+        text = (
+            f"{' + '.join(names)} elements: new {new} ({quads} quads), today {today}; lowest minSICN new {worst:.3f};"
+            f" Validate: {' | '.join(got) or '-'}; mesher: {' | '.join(notes) or '-'}"
+        )
+        if compare is not None:
+            other = sa_files(os.path.join(os.path.dirname(folder), compare), "new", 2)
+            if not other:
+                return False, text + f"; the comparison row {compare} is not built: build it first"
+            n = part_quality(other, names, 2)[0]
+            ok = ok and new < n / 2
+            text += f"; {compare}: {n} elements"
+        return ok, text
+
+    return after
+
+
+SC_STACKED = (("BarA", cases.face(cases.rect(-20, -10, 20, 0))), ("BarB", cases.face(cases.rect(-20, 0, 20, 10))))
+SC_ON_BLOCK = (("Bar", cases.face(cases.rect(-20, 0, 20, 10))), ("Block", cases.face(cases.rect(-10, -10, 10, 0))))
+SC_BAR = {"zoom": (-22, -17.6, 22, 17.6)}
+SC_ROOF = {"zoom": (8, -4, 36, 18.4)}  # case C: the 30 degree cell, both of its sides
+SC_BASE = "δ 1, 2/δ, 3δ with Quad layers"
+SC_TRI = "so graded triangles (Validate warning)"
+CASES += [
+    (
+        "SC-01",
+        f"2D bar 40 x 10 (size 4), {SC_BASE}: quad layers all round, a mitre line at each of the four corners",
+        lambda: sc("SC-01", ("Bar", sc_bar())),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-02",
+        "SC-01 with 2 mm along the surface: far fewer elements, the same layers",
+        lambda: sc("SC-02", ("Bar", sc_bar()), along=2),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-03",
+        f"2D L shape 40 x 30, arms 10 thick, {SC_BASE}: mitres at every corner, the inner corner too",
+        lambda: sc("SC-03", ("Bar", sc_poly((-20, -15), (20, -15), (20, -5), (-10, -5), (-10, 15), (-20, 15)))),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-04",
+        f"2D trapezoid slot conductor 10..16 wide, 24 high, {SC_BASE}: mitres at its four slanted corners",
+        lambda: sc("SC-04", ("Bar", sc_poly((-5, -12), (5, -12), (8, 12), (-8, 12))), air=(0, 0, 60, 60)),
+        "meshes",
+        {"zoom": (-17.5, -14, 17.5, 14)},
+    ),
+    (
+        "SC-05",
+        f"2D hexagon r 10, {SC_BASE}: a mitre at each of its six 120° corners",
+        lambda: sc("SC-05", ("Bar", sc_hexagon()), air=(0, 0, 60, 60)),
+        "meshes",
+        {"zoom": (-12.5, -10, 12.5, 10)},
+    ),
+    (
+        "SC-06",
+        f"2D tube section 40 x 30 with a hole 20 x 10 (walls 10), {SC_BASE}: a ring outside and a ring round the hole",
+        lambda: sc("SC-06", ("Bar", sc_tube()), air=(0, 0, 100, 80)),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-07",
+        f"2D bar 40 x 10 with its right end a half circle r 5, square corners at the left, {SC_BASE}: the arc's layers"
+        " and the mitres in one ring",
+        lambda: sc("SC-07", ("Bar", sc_round_end())),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-08",
+        f"2D half bar 40 x 5 on the Air Region's side y = 0 (the cut, not surface), {SC_BASE}: the layers end on the"
+        " cut; its left end",
+        lambda: sc("SC-08", ("Bar", cases.face(cases.rect(-20, 0, 20, 5))), air=(0, 30, 120, 60)),
+        "meshes",
+        {"zoom": (-23, -2, -3, 14)},
+    ),
+    (
+        "SC-09",
+        f"2D two bars 40 x 10 touching along a whole side, one Skin Layer on both, {SC_BASE}: a ring in each, the"
+        " shared side surface for both",
+        lambda: sc("SC-09", *SC_STACKED, air=(0, 0, 120, 80)),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-10",
+        "SC-01 with a Transfinite Edges item of 10 elements on its top side: that piece takes the 10 steps along",
+        sc10,
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-11",
+        f"SC-01 in a Study with no Air Region (every side is surface), {SC_BASE}: quad layers all round",
+        lambda: sc("SC-11", ("Bar", sc_bar()), air=None),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-R1",
+        f"2D wedge 40 long with a 20° corner, {SC_BASE}: a corner sharper than 30°, {SC_TRI}",
+        lambda: sc("SC-R1", ("Bar", sc_poly((-20, -7), (20, -7), (20, -7 + 40 * math.tan(math.radians(20)))))),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-R2",
+        f"2D bar 40 x 4, {SC_BASE} (3 mm): the layers from two sides would meet, {SC_TRI}",
+        lambda: sc("SC-R2", ("Bar", cases.face(cases.rect(-20, -2, 20, 2)))),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-R3",
+        f"2D bar 40 x 10 with corners rounded to r 1, {SC_BASE} (3 mm): a rounded corner smaller than the layer depth,"
+        f" {SC_TRI}",
+        lambda: sc("SC-R3", ("Bar", rounded_rect(40, 10, 1))),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-R4",
+        f"2D bar 40 x 10 resting on a block 20 x 10, {SC_BASE} on the bar: the block's corners split its bottom side,"
+        f" {SC_TRI}",
+        lambda: sc("SC-R4", *SC_ON_BLOCK, air=(0, 0, 120, 80), skinned=["Bar"]),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-R5",
+        f"2D bar 40 x 10 whose top is a spline, {SC_BASE}: not lines and circular arcs, {SC_TRI}",
+        lambda: sc("SC-R5", ("Bar", sc_spline())),
+        "meshes",
+        SC_BAR,
+    ),
+    (
+        "SC-R6",
+        f"2D body on the Air Region's side x = 50, its top meeting it at 20°, {SC_BASE}: cut at less than 30°, {SC_TRI}",
+        lambda: sc("SC-R6", ("Bar", sc_cut()), air=(0, 0, 100, 100)),
+        "meshes",
+        {"zoom": (-5, -6, 55, 42)},
+    ),
+    (
+        "SC-S1",
+        f"Symmetric Group: half bar 16 x 6 on a mirror line in an iron cell (case A), {SC_BASE}: the layers end on the"
+        " mirror and meet those of the copy",
+        lambda: sc_case("SC-S1", "A"),
+        "meshes",
+        {"zoom": (-12, -7.2, 12, 12)},
+    ),
+    (
+        "SC-S2",
+        f"Symmetric Group, 12 rotation cells of 30°: a cornered conductor from one side of the cell to the other (case"
+        f" C), {SC_BASE}: its layers meet those of the copies across the sides",
+        lambda: sc_case("SC-S2", "C"),
+        "meshes",
+        SC_ROOF,
+    ),
+    (
+        "SC-S3",
+        "SC-S2 with 2 mm along the surface: far fewer elements, the same layers",
+        lambda: sc_case("SC-S3", "C", along=2),
+        "meshes",
+        SC_ROOF,
+    ),
+    (
+        "SC-S4",
+        f"Symmetric Group: two conductor cell objects touching along an edge (case D), {SC_BASE}: a ring in each",
+        lambda: sc_case("SC-S4", "D"),
+        "meshes",
+        {"zoom": (7, 0.5, 35, 22.9)},
+    ),
+    (
+        "SC-S5",
+        f"Symmetric Group: a row of 4 cells closed by an Air Region, a conductor cut by both sides of the cell (case"
+        f" F_air), {SC_BASE}: its layers meet across the seams",
+        lambda: sc_case("SC-S5", "F_air"),
+        "meshes",
+        {"zoom": (-3, 2, 27, 26)},
+    ),
+    (
+        "SC-S6",
+        f"Symmetric Group (mirror and 6 rotations) in an Air Region: a bar r 20..30 with a face toward the air and a"
+        f" side on a mirror (case G), {SC_BASE}",
+        lambda: sc_case("SC-S6", "G"),
+        "meshes",
+        {"zoom": (14, -6, 36, 11.6)},
+    ),
+    (
+        "SC-S7",
+        f"Case C with the conductor not symmetric between the cell's sides (case C_asym), {SC_BASE}: its layers would not"
+        f" meet those of its copy, {SC_TRI}",
+        lambda: sc_case("SC-S7", "C_asym"),
+        "meshes",
+        SC_ROOF,
+    ),
+    (
+        "SC-S8",
+        f"Symmetric Group, 30° cells: a bar on the cell's side where the iron's copy lies (case E), {SC_BASE}: cut where"
+        f" another cell object's copy lies, {SC_TRI}",
+        lambda: sc_case("SC-S8", "E"),
+        "meshes",
+        {"zoom": (16, -6, 34, 8.4)},
+    ),
+    (
+        "SC-S9",
+        f"Case F_air without the Air Region: the open row (case F), {SC_BASE}: a face that is surface in one copy and a"
+        f" seam in the others, {SC_TRI}",
+        lambda: sc_case("SC-S9", "F"),
+        "meshes",
+        {"zoom": (-3, 2, 27, 26)},
+    ),
+    (
+        "SC-S10",
+        f"Symmetric Group: a bar in a semi-closed slot on a mirror, under two tooth tips with the opening between them"
+        f" (case slot), {SC_BASE}: its top side is surface only along the opening, {SC_TRI}",
+        lambda: sc_case("SC-S10", "slot"),
+        "meshes",
+        {"zoom": (-12, 2, 12, 21.2)},
+    ),
+]
+AFTER.update(
+    {
+        "SC-01": sc_after(("Bar",)),
+        "SC-02": sc_after(("Bar",), compare="SC-01"),
+        "SC-03": sc_after(("Bar",)),
+        "SC-04": sc_after(("Bar",)),
+        "SC-05": sc_after(("Bar",)),
+        "SC-06": sc_after(("Bar",)),
+        "SC-07": sc_after(("Bar",)),
+        "SC-08": sc_after(("Bar",)),
+        "SC-09": sc_after(("BarA", "BarB")),
+        "SC-10": sc_after(("Bar",)),
+        "SC-11": sc_after(("Bar",)),
+        "SC-R1": sc_after(("Bar",), "sharp"),
+        "SC-R2": sc_after(("Bar",), "deep"),
+        "SC-R3": sc_after(("Bar",), "radius"),
+        "SC-R4": sc_after(("Bar",), "split"),
+        "SC-R5": sc_after(("Bar",), "curve"),
+        "SC-R6": sc_after(("Bar",), "cut"),
+        "SC-S1": sc_after(("Bar",)),
+        "SC-S2": sc_after(("Bar",)),
+        "SC-S3": sc_after(("Bar",), compare="SC-S2"),
+        "SC-S4": sc_after(("Lower", "Upper")),
+        "SC-S5": sc_after(("Bar",)),
+        "SC-S6": sc_after(("Bar",)),
+        "SC-S7": sc_after(("Bar",), "ends", labels=("BarCell",)),
+        "SC-S8": sc_after(("Bar",), "copy", labels=("BarCell",)),
+        "SC-S9": sc_after(("Bar",), "row", labels=("BarCell",)),
+        "SC-S10": sc_after(("Bar",), "split", labels=("BarCell",)),
     }
 )

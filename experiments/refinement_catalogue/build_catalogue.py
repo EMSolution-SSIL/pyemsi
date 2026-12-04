@@ -6,6 +6,8 @@ An SS row's today copy deletes the items that pick on the section (for a closed 
 keeps the Swept Body.
 A PL row's today copy keeps its Skin Layers with Prism layers off.
 An SA row's today copy keeps every item and sets each Skin Layer's size along the surface (SurfaceSize) to 0.
+An SC row's today copy keeps every item and unticks Quad layers on each Skin Layer: the graded triangles a body with
+corners got before the quad layers at corners.
 
 Run: pixi run -e addon python experiments/refinement_catalogue/build_catalogue.py [--only ID ...]
 Output: experiments/refinement_catalogue/<id>/<id>.FCStd, the set-up Study (git-ignored; rebuild it with this script),
@@ -121,7 +123,7 @@ def run(row):
                 ]
                 items = section + ring_skins  # a closed ring's whole-body Skin Layer is its section's
                 swept = []
-            if name.startswith("PL-"):  # today for prism layers: the same Skin Layers, graded
+            if name[:3] in ("PL-", "SC-"):  # today for prism layers and quad layers at corners: the same items, graded
                 items = []
                 for skin in objects.skin_layers(study):
                     skin.QuadLayers = False
