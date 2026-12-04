@@ -126,12 +126,13 @@ def apply_refinements(items, body_tags, dim, same_body=(), copies_apart=False, b
     return made
 
 
-def skin_refinements(entries, sizes, faces=None):
+def skin_refinements(entries, sizes, faces=None, along=None):
     """(Refine Near entry, picks) pairs for apply_refinements, one per Skin Layer entry (job["skin"]) and MAT_ID: the
     size is depth / per_depth within min(1, layer) skin depths of the body's real surface and grows to the body's own
     size (sizes: {mat_id: size}) at layer skin depths, inside the body only. faces: {(index of the skin entry, MAT_ID):
     {dim: [final tags]}}, the body's faces toward the free side in a cell job (the entry's "faces"): its picks, so the
-    surface is the real one and those."""
+    surface is the real one and those. along: {MAT_ID: long size} (along_sizes): such a MAT_ID gets the long size
+    through the whole layer depth instead, growing to the body's size over 2 skin depths beyond it."""
     out, keys = [], []
     for k, e in enumerate(entries):
         depth = e["depth"]
@@ -152,8 +153,71 @@ def skin_refinements(entries, sizes, faces=None):
                     "limit_to": [m],
                 }
             )
+            if m in (along or {}):
+                out[-1].update(fine=along[m], fine_distance=e["layer"] * depth, growth=2 * depth)
     picks = [(faces or {}).get(key, {}) for key in keys]
     return [(e, {d: list(tags) for d, tags in p.items()}) for e, p in zip(out, picks)]
+
+
+def along_sizes(entries, sizes, layered, off=()):
+    """{MAT_ID: its size along the surface} of the MAT_IDs whose quad layers take their Skin Layer's "along": in
+    layered (the MAT_IDs that get a BoundaryLayer, quad_layer_curves), not in off (job["along_off"]), on exactly one
+    Skin Layer entry, which has "quads" and an "along" above its first layer height (depth / per_depth). The size is
+    clamped to the body's size (sizes: {mat_id: size}); a MAT_ID whose clamped size is no longer above the first layer
+    height is left out."""
+    out = {}
+    for m in layered:
+        mine = [e for e in entries if m in e["mat_ids"]]
+        if m in off or len(mine) != 1 or not mine[0].get("quads"):
+            continue
+        e = mine[0]
+        first = (e["depth"] / e["per_depth"]) * (1 + 1e-9)
+        if e.get("along", 0) > first and min(e["along"], sizes[m]) > first:
+            out[m] = min(e["along"], sizes[m])
+    return out
+
+
+def cut_refinements(entries, along, sizes, body_tags, curves):
+    """2D: (Refine Near entry, picks) pairs for apply_refinements, one per MAT_ID of along (along_sizes) whose faces
+    have boundary curves that are not its layer curves (curves: {MAT_ID: layer curves}, quad_layer_curves): a symmetry
+    cut, a line shared with another conductor. Those curves keep the first layer height through the layer depth,
+    growing to the body's size (sizes: {mat_id: size}) over 2 skin depths beyond it, inside the body only: without it
+    the layers' rows find no nodes on the cut and gmsh makes an inverted element."""
+    out = []
+    for m in along:
+        e = next(e for e in entries if m in e["mat_ids"])
+        layer_curves = set(curves[m])
+        edge = gmsh.model.getBoundary([(2, t) for t in body_tags[m]], combined=True, oriented=False)
+        cut = [c for c in dict.fromkeys(abs(t) for _, t in edge) if c not in layer_curves]
+        if not cut:
+            continue
+        depth = e["depth"]
+        entry = {
+            "name": e["name"],
+            "label": "Skin Layer",
+            "files": [],
+            "whole": [],
+            "fine": depth / e["per_depth"],
+            "fine_distance": e["layer"] * depth,
+            "coarse": sizes[m],
+            "growth": 2 * depth,
+            "limit_to": [m],
+        }
+        out.append((entry, {1: cut}))
+    return out
+
+
+def facet_notes(entries, along, curves):
+    """2D: a note for each MAT_ID of along (along_sizes) whose size along the surface is more than half the tightest
+    radius of its layer curves (curves: quad_layer_curves): fewer than about 12 elements around a full circle."""
+    for m, size in along.items():
+        tight = _tightest(curves[m])
+        if size > 0.5 * tight:
+            name = next(e["name"] for e in entries if m in e["mat_ids"])
+            _note(
+                f"Skin Layer {name}: MAT_ID {m}: the size along the surface ({round(size, 6):g} mm) is more than half"
+                f" the tightest radius of its surface ({round(tight, 6):g} mm); the surface will look faceted"
+            )
 
 
 def _tightest(curves):
@@ -191,6 +255,37 @@ def _smooth(curves, radius):
     return True
 
 
+def _layer_plan(entries, body_tags, recombined, faces, bare):
+    """Yield (skin entry, MAT_ID, its layer curves or None, why not or None) for each MAT_ID of a skin with "quads",
+    in job order: the curves when apply_quad_layers gives it a BoundaryLayer, else the reason for its note (None when
+    apply_refinements already said so). The arguments are apply_quad_layers'."""
+    layered = {}  # {MAT_ID: the name of the skin that makes its quad layers}
+    for k, e in enumerate(entries):
+        if not e["quads"]:
+            continue
+        for m in e["mat_ids"]:
+            tags = body_tags.get(m, [])
+            free = (faces or {}).get((k, m), {}).get(1, [])
+            curves = list(dict.fromkeys(real_boundary(2, tags, bare) + free))
+            if not curves:  # apply_refinements said so
+                yield e, m, None, None
+            elif m in layered:
+                yield e, m, None, f"already has quad layers from Skin Layer {layered[m]}; graded only"
+            elif m in recombined:
+                yield e, m, None, "is structured or recombined; no quad layers"
+            elif not _smooth(curves, e["layer"] * e["depth"]):
+                yield e, m, None, "has a sharp corner on its surface; graded triangles instead of quad layers"
+            else:
+                layered[m] = e["name"]
+                yield e, m, curves, None
+
+
+def quad_layer_curves(entries, body_tags, recombined=(), faces=None, bare=False):
+    """2D: {MAT_ID: its layer curves} of the MAT_IDs that apply_quad_layers (same arguments) gives a BoundaryLayer.
+    No notes."""
+    return {m: curves for _, m, curves, _ in _layer_plan(entries, body_tags, recombined, faces, bare) if curves}
+
+
 def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False):
     """2D: quad layers in the skins with "quads" (job["skin"] entries), after apply_refinements made their graded
     fields: one BoundaryLayer field per smooth body, growing from its real surface into the body only. A body with a
@@ -201,46 +296,25 @@ def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False)
     field = gmsh.model.mesh.field
     surfaces = [t for _, t in gmsh.model.getEntities(2)]
     made = []
-    layered = {}  # {MAT_ID: the name of the skin that made its quad layers}
-    for k, e in enumerate(entries):
-        if not e["quads"]:
+    for e, m, curves, why in _layer_plan(entries, body_tags, recombined, faces, bare):
+        if why:
+            _note(f"Skin Layer {e['name']}: MAT_ID {m} {why}")
+        if not curves:
             continue
-        depth, layer = e["depth"], e["layer"]
-        for m in e["mat_ids"]:
-            tags = body_tags.get(m, [])
-            free = (faces or {}).get((k, m), {}).get(1, [])
-            curves = list(dict.fromkeys(real_boundary(2, tags, bare) + free))
-            if not curves:  # apply_refinements said so
-                continue
-            if m in layered:
-                _note(
-                    f"Skin Layer {e['name']}: MAT_ID {m} already has quad layers from Skin Layer {layered[m]};"
-                    " graded only"
-                )
-                continue
-            if m in recombined:
-                _note(f"Skin Layer {e['name']}: MAT_ID {m} is structured or recombined; no quad layers")
-                continue
-            if not _smooth(curves, layer * depth):
-                _note(
-                    f"Skin Layer {e['name']}: MAT_ID {m} has a sharp corner on its surface; graded triangles instead"
-                    " of quad layers"
-                )
-                continue
-            inside = set(tags)
-            others = [s for s in surfaces if s not in inside]
-            f = _field(
-                "BoundaryLayer",
-                CurvesList=curves,
-                ExcludedSurfacesList=others,
-                Size=depth / e["per_depth"],
-                Ratio=e.get("ratio", 1.2),
-                Thickness=layer * depth * (1 + LAYER_TOL),
-                Quads=1,
-            )
-            field.setAsBoundaryLayer(f)
-            made.append(f)
-            layered[m] = e["name"]
+        depth = e["depth"]
+        inside = set(body_tags.get(m, []))
+        others = [s for s in surfaces if s not in inside]
+        f = _field(
+            "BoundaryLayer",
+            CurvesList=curves,
+            ExcludedSurfacesList=others,
+            Size=depth / e["per_depth"],
+            Ratio=e.get("ratio", 1.2),
+            Thickness=e["layer"] * depth * (1 + LAYER_TOL),
+            Quads=1,
+        )
+        field.setAsBoundaryLayer(f)
+        made.append(f)
     return made
 
 

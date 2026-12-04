@@ -38,6 +38,10 @@ from meshcommon import (
     apply_air_grading,
     graded_ids,
     apply_quad_layers,
+    quad_layer_curves,
+    along_sizes,
+    cut_refinements,
+    facet_notes,
 )
 import meshgroups
 
@@ -171,12 +175,18 @@ def build(job, folder):
                     name = job["skin"][k]["name"]
                     raise JobError(f"skin layer {name}: {os.path.basename(path)} did not merge with the bodies")
                 skin_faces.setdefault((k, m), {}).setdefault(d, []).append(t)
-    picks += skin_refinements(job.get("skin", []), sizes, skin_faces)  # graded skins of conductors
-    apart = job.get("copies_apart", False)  # set by meshgroups.mesh_free
-    bare = job.get("bare", False)  # set by meshcommon.run: no air around the bodies
-    job["refine_fields"] = apply_refinements(picks, body_faces, 2, sliding_air, apart, bare)  # (entry, Distance field)
     tf_bodies = [b["mat_id"] for b in (job.get("transfinite") or {}).get("bodies", [])]
     recombined = set(job.get("recombine", [])) | {r["mat_id"] for r in job.get("recombine_faces", [])} | set(tf_bodies)
+    apart = job.get("copies_apart", False)  # set by meshgroups.mesh_free
+    bare = job.get("bare", False)  # set by meshcommon.run: no air around the bodies
+    skins = job.get("skin", [])
+    curves = quad_layer_curves(skins, body_faces, recombined, skin_faces, bare)  # {MAT_ID: layer curves}
+    along = {} if apart else along_sizes(skins, sizes, curves, job.get("along_off", ()))  # {MAT_ID: long size}
+    picks += skin_refinements(skins, sizes, skin_faces, along)  # graded skins of conductors
+    picks += cut_refinements(skins, along, sizes, body_faces, curves)  # the first layer height on cuts
+    facet_notes(skins, along, curves)
+    job["along"] = {m: next(e["name"] for e in skins if m in e["mat_ids"]) for m in along}  # for the check after
+    job["refine_fields"] = apply_refinements(picks, body_faces, 2, sliding_air, apart, bare)  # (entry, Distance field)
     apply_quad_layers(job.get("skin", []), body_faces, recombined, skin_faces, bare)  # quads in the smooth skins
     job["air_grading_fields"] = apply_air_grading(
         job.get("air_grading", []), graded, sizes, 2, apart

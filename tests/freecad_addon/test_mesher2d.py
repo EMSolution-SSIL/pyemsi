@@ -1329,6 +1329,108 @@ class Mesher2DTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Skin Layer Skin: MAT_ID 1 is structured or recombined; no quad layers", r.stderr)
 
+    # ---- the size along the surface ("along" on a Skin Layer with quad layers): long, flat quads (2D)
+
+    def along_mesh(self, along=None, radius=20, half=False, write=None, depth=1.0, size=4.0, skins=()):
+        """Mesh a round wire of radius (the half above y = 0, in the air above it, when half; or the body that write
+        makes) at body size in the air, with a Skin Layer with quad layers (δ depth, 2/δ, 3δ) and "along" unless None,
+        and skins after it. Returns (the run, the wire's 2D elements, their lowest minSICN, the wire's quads)."""
+        if write:
+            write(self.geo("vol_1.brep"))
+        else:
+            write_sectors(self.geo("vol_1.brep"), (0, radius, 0, 180) if half else (0, radius))
+        write_rects(self.geo("air.brep"), [(-60, 0, 120, 60) if half else (-60, -60, 120, 120)])
+        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 6.0}
+        entry = dict(skin(depth=depth), quads=True)
+        if along is not None:
+            entry["along"] = along
+        extra = {"skin": [entry, *skins]}
+        r = self.run_job([self.body(1, "Wire", "vol_1.brep", size=size)], air=air, extra=extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(os.path.join(self.dir, "pre_geom2D.msh"))
+            tags = [
+                t
+                for e in gmsh.model.getEntitiesForPhysicalGroup(2, 1)
+                for ts in gmsh.model.mesh.getElements(2, e)[1]
+                for t in ts
+            ]
+            worst = min(gmsh.model.mesh.getElementQualities(tags, "minSICN"))
+            quads = self.quads_of(1)
+        finally:
+            gmsh.finalize()
+        return r, len(tags), worst, quads
+
+    @staticmethod
+    def wire_layers(quads, radius):
+        """(levels of quad nodes below the surface, quads per mesh edge on the surface) of a round wire's quads."""
+
+        def below(p):
+            return radius - math.hypot(p[0], p[1])
+
+        edges = sum(abs(below(q[k])) < 1e-6 and abs(below(q[(k + 1) % 4])) < 1e-6 for q in quads for k in range(4))
+        return len({round(below(p), 6) for q in quads for p in q}) - 1, len(quads) / edges
+
+    def test_along_makes_fewer_elements_same_layers(self):
+        _, today, _, quads0 = self.along_mesh(0)
+        _, fewer, worst, quads2 = self.along_mesh(2)
+        layers0, rows0 = self.wire_layers(quads0, 20)
+        layers2, rows2 = self.wire_layers(quads2, 20)
+        self.assertEqual((layers0, layers2), (4, 4))  # the layer count does not change
+        self.assertTrue(3 < rows0 <= 4 and 3 < rows2 <= 4, (rows0, rows2))
+        self.assertLess(fewer, 0.4 * today, (fewer, today))  # spike: 1436 -> 421
+        self.assertGreater(worst, 0)
+
+    def test_along_missing_or_zero_is_today(self):
+        counts = {along: self.along_mesh(along)[1] for along in (None, 0, 0.5)}  # 0.5: the first layer height
+        self.assertEqual(len(set(counts.values())), 1, counts)
+
+    def test_along_clamped_to_body_size(self):
+        self.assertEqual(self.along_mesh(50)[1], self.along_mesh(4)[1])
+
+    def test_along_ignored_on_cornered_body(self):
+        def bar(path):
+            write_rects(path, [(-10, -5, 20, 10)])
+
+        r, long, _, quads = self.along_mesh(2, write=bar)
+        self.assertIn("has a sharp corner on its surface; graded triangles", r.stderr)
+        self.assertEqual(quads, [])
+        self.assertEqual(long, self.along_mesh(0, write=bar)[1])
+
+    def test_along_ignored_with_two_skins_on_one_body(self):
+        second = dict(skin(name="Skin2"), quads=True)
+        self.assertEqual(self.along_mesh(2, skins=[second])[1], self.along_mesh(None, skins=[second])[1])
+
+    def test_along_half_wire_has_no_inverted_element(self):
+        # lowest minSICN with the cut-line field 0.47 (2 mm) and 0.25 (4 mm); without it 0.04 and 0.007, the rows of
+        # the layers broken at the cut (measured 2026-12-04)
+        for along in (2, 4):
+            with self.subTest(along=along):
+                _, _, worst, quads = self.along_mesh(along, half=True)
+                self.assertGreater(worst, 0.1)
+                self.assertGreater(len(quads), 0)
+
+    def test_along_faceting_note(self):
+        note = (
+            "Skin Layer Skin: MAT_ID 1: the size along the surface (2 mm) is more than half the tightest radius of its"
+            " surface (3 mm); the surface will look faceted"
+        )
+        self.assertIn(note, self.along_mesh(2, radius=3, depth=0.2)[0].stderr)
+        self.assertNotIn("faceted", self.along_mesh(2)[0].stderr)
+
+    def test_along_sizes_rules(self):
+        along_sizes = meshcommon.along_sizes
+        e = {"name": "S", "mat_ids": [1, 2], "depth": 1.0, "per_depth": 2.0, "layer": 3.0, "quads": True, "along": 2.0}
+        self.assertEqual(along_sizes([e], {1: 4.0, 2: 1.5}, {1, 2}), {1: 2.0, 2: 1.5})
+        self.assertEqual(along_sizes([e], {1: 4.0, 2: 0.4}, {1, 2}), {1: 2.0})  # not at or below the first height
+        self.assertEqual(along_sizes([e], {1: 4.0, 2: 1.5}, {1}), {1: 2.0})  # 2 gets no layers
+        self.assertEqual(along_sizes([e], {1: 4.0, 2: 1.5}, {1, 2}, off=[1]), {2: 1.5})
+        self.assertEqual(along_sizes([e, dict(e, mat_ids=[1], along=0)], {1: 4.0, 2: 1.5}, {1, 2}), {2: 1.5})
+        self.assertEqual(along_sizes([dict(e, quads=False)], {1: 4.0, 2: 1.5}, {1, 2}), {})
+        self.assertEqual(along_sizes([dict(e, along=0.5)], {1: 4.0, 2: 1.5}, {1, 2}), {})
+
     # ---- sliding motion: the fixed side goes to pre_geom2D.msh, the moving side to rotor_mesh2D.msh
 
     def files(self):
