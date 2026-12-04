@@ -179,17 +179,21 @@ def along_sizes(entries, sizes, layered, off=()):
 
 def cut_refinements(entries, along, sizes, body_tags, curves):
     """2D: (Refine Near entry, picks) pairs for apply_refinements, one per MAT_ID of along (along_sizes) whose faces
-    have boundary curves that are not its layer curves (curves: {MAT_ID: layer curves}, quad_layer_curves): a symmetry
-    cut, a line shared with another conductor. Those curves keep the first layer height through the layer depth,
-    growing to the body's size (sizes: {mat_id: size}) over 2 skin depths beyond it, inside the body only: without it
-    the layers' rows find no nodes on the cut and gmsh makes an inverted element."""
+    have boundary curves that are not its layer curves (curves: {MAT_ID: layer curves}, quad_layer_curves) and meet
+    them: a symmetry cut, a line shared with another conductor. Measured from the points where those cut curves meet
+    the layer curves: the first layer height within the layer depth of them, growing to the body's size (sizes:
+    {mat_id: size}) over 2 skin depths beyond it, inside the body only. So the cut keeps the first layer height only
+    where the layers reach it: without it the layers' rows find no nodes on the cut and gmsh makes a near-flat element.
+    Cut curves that meet no layer curve get no field."""
     out = []
     for m in along:
         e = next(e for e in entries if m in e["mat_ids"])
         layer_curves = set(curves[m])
         edge = gmsh.model.getBoundary([(2, t) for t in body_tags[m]], combined=True, oriented=False)
         cut = [c for c in dict.fromkeys(abs(t) for _, t in edge) if c not in layer_curves]
-        if not cut:
+        meet = set(_ends(list(layer_curves)))
+        points = [p for p in _ends(cut) if p in meet] if cut else []
+        if not points:
             continue
         depth = e["depth"]
         entry = {
@@ -203,7 +207,7 @@ def cut_refinements(entries, along, sizes, body_tags, curves):
             "growth": 2 * depth,
             "limit_to": [m],
         }
-        out.append((entry, {1: cut}))
+        out.append((entry, {0: points}))
     return out
 
 

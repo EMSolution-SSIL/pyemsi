@@ -1404,13 +1404,17 @@ class Mesher2DTest(unittest.TestCase):
         self.assertEqual(self.along_mesh(2, skins=[second])[1], self.along_mesh(None, skins=[second])[1])
 
     def test_along_half_wire_has_no_inverted_element(self):
-        # lowest minSICN with the cut-line field 0.47 (2 mm) and 0.25 (4 mm); without it 0.04 and 0.007, the rows of
-        # the layers broken at the cut (measured 2026-12-04)
-        for along in (2, 4):
-            with self.subTest(along=along):
-                _, _, worst, quads = self.along_mesh(along, half=True)
-                self.assertGreater(worst, 0.1)
-                self.assertGreater(len(quads), 0)
+        # lowest minSICN at R 20 with the field from where the cut meets the layers 0.44 (2 mm) and 0.25 (4 mm); without
+        # it 0.04 and 0.007, the rows of the layers broken at the cut. Elements at R 20: 758 today, 363 (2 mm), 266 (4
+        # mm); a field along the whole cut line made 1383 and 1318 (measured 2026-12-04)
+        for radius in (5, 10, 20):
+            _, today, _, _ = self.along_mesh(0, radius=radius, half=True)
+            for along in (2, 4):
+                with self.subTest(radius=radius, along=along):
+                    _, elements, worst, quads = self.along_mesh(along, radius=radius, half=True)
+                    self.assertGreater(worst, 0.1)
+                    self.assertGreater(len(quads), 0)
+                    self.assertLess(elements, today)
 
     def test_along_faceting_note(self):
         note = (
