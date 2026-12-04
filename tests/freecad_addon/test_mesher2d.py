@@ -1404,7 +1404,9 @@ class Mesher2DTest(unittest.TestCase):
 
     def test_along_ignored_with_two_skins_on_one_body(self):
         second = dict(skin(name="Skin2"), quads=True)
-        self.assertEqual(self.along_mesh(2, skins=[second])[1], self.along_mesh(None, skins=[second])[1])
+        r, elements, _, _ = self.along_mesh(2, skins=[second])
+        self.assertEqual(elements, self.along_mesh(None, skins=[second])[1])
+        self.assertNotIn("meshed again", r.stderr)
 
     def test_along_half_wire_has_no_inverted_element(self):
         # lowest minSICN at R 20 with the field from where the cut meets the layers 0.44 (2 mm) and 0.25 (4 mm); without
@@ -1514,7 +1516,11 @@ class Mesher2DTest(unittest.TestCase):
         r = self.run_job(
             [self.body(1, "Wire", "vol_1.brep", size=4.0)], extra={"skin": [entry]}, patch=self.ALONG_ALWAYS
         )
-        self.assertEqual(self.last_error(r), "ERROR: MAT_ID 1")
+        want = (
+            "ERROR: Skin Layer Skin: MAT_ID 1 failed the size along the surface again after it was turned off; a limit"
+            " of the tool, not of the drawing"
+        )
+        self.assertEqual(self.last_error(r), want)
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
 
     def test_along_off_key_in_job_is_today(self):
@@ -1522,6 +1528,47 @@ class Mesher2DTest(unittest.TestCase):
         r, elements, _, _ = self.along_mesh(2, job={"along_off": [1]})
         self.assertEqual(elements, today)
         self.assertNotIn("meshed again", r.stderr)
+
+    def test_along_ring_and_core_keeps_the_long_size(self):
+        # a wire R 20 drawn as a ring and a core r 10 under one MAT_ID: the core touches no layer curve, so it needs no
+        # quads; the long size stays (along 2 ended on along 0's 1512 elements, meshed again, before)
+        def ring_and_core(path):
+            write_sectors(path, (0, 10), (10, 20))
+
+        _, today, _, _ = self.along_mesh(0, write=ring_and_core)
+        r, elements, worst, quads = self.along_mesh(2, write=ring_and_core)
+        self.assertNotIn("meshed again", r.stderr)
+        self.assertLess(elements, today)
+        self.assertGreater(len(quads), 0)
+        self.assertGreater(worst, 0)
+
+    def test_along_faceting_note_not_kept_after_a_restart(self):
+        # the restart meshes without the long size: the final mesh is not faceted, so no faceting note
+        r = self.along_mesh(2, radius=3, depth=0.2, patch=self.INVERTED_ONCE)[0]
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+        self.assertNotIn("faceted", r.stderr)
+
+    # the first pass fails on the size along the surface; each pass prints whether its job is bare (no air)
+    BARE_ONCE = "exec(%r)" % (
+        "real = meshcommon.generate\n"
+        "calls = []\n"
+        "def generate(job, dim):\n"
+        "    calls.append(1)\n"
+        "    print('PASS', len(calls), 'bare', job.get('bare'), file=sys.stderr)\n"
+        "    if len(calls) == 1:\n"
+        "        raise meshcommon.AlongFailed({1: 'Skin'})\n"
+        "    real(job, dim)\n"
+        "meshcommon.generate = generate\n"
+    )
+
+    def test_along_restart_keeps_a_bare_job_bare(self):
+        write_sectors(self.geo("vol_1.brep"), (0, 20))
+        entry = dict(skin(), quads=True, along=2.0)
+        r = self.run_job([self.body(1, "Wire", "vol_1.brep", size=4.0)], extra={"skin": [entry]}, patch=self.BARE_ONCE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("PASS 1 bare True", r.stderr)
+        self.assertIn("PASS 2 bare True", r.stderr)
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
 
     # ---- sliding motion: the fixed side goes to pre_geom2D.msh, the moving side to rotor_mesh2D.msh
 

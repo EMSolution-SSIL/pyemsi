@@ -1452,28 +1452,34 @@ class GroupJobTest(unittest.TestCase):
 
     # ---- the size along the surface ("along" on a Skin Layer with quad layers) in a cell
 
-    def along_wire_group(self, along=None):
+    def along_wire_group(self, along=None, name="Stator", shift=0):
         """The group of test_quad_layers_on_a_cell_wire_copy: iron r 10..30 over 30 degrees (size 2) holding a round
         wire r 3 at radius 20 (size 1.5), its skin 0.5 deep (first layer height 0.25) with quad layers and "along"
-        unless None; twelve copies."""
-        centre = (20 * math.cos(math.radians(15)), 20 * math.sin(math.radians(15)))
+        unless None; twelve copies. name: the group's; shift: added to the radii, and a quarter of it to the parts'
+        MAT_IDs (Copper 4, Iron 7)."""
+        centre = ((20 + shift) * math.cos(math.radians(15)), (20 + shift) * math.sin(math.radians(15)))
         gmsh.initialize()
         try:
             gmsh.option.setNumber("General.Terminal", 0)
-            for name, cut in (("wire", False), ("iron", True)):
+            for part, cut in (("wire", False), ("iron", True)):
                 occ = gmsh.model.occ
                 disk = [(2, occ.addDisk(*centre, 0, 3, 3))]
                 if cut:
-                    occ.cut(add_sector(10, 30, 0, 30), disk)
+                    occ.cut(add_sector(10 + shift, 30 + shift, 0, 30), disk)
                 occ.synchronize()
-                gmsh.write(self.geo(f"{name}.brep"))
+                gmsh.write(self.geo(f"{part}_{name}.brep"))
                 gmsh.clear()
         finally:
             gmsh.finalize()
         skin = dict(self.skin(1, 0.5), quads=True)
         if along is not None:
             skin["along"] = along
-        return self.two_cell_group("wire.brep", "iron.brep", self.TWELVE, [skin], size=1.5, iron_size=2.0)
+        files = (f"wire_{name}.brep", f"iron_{name}.brep")
+        group = self.two_cell_group(*files, self.TWELVE, [skin], size=1.5, iron_size=2.0)
+        group["name"] = name
+        for p in group["parts"]:
+            p["mat_id"] += shift // 4
+        return group
 
     @staticmethod
     def copper(mesh):
@@ -1543,6 +1549,51 @@ class GroupJobTest(unittest.TestCase):
             return groups(self.meshed([self.sector_group((10, 20, 0, 30), self.TWELVE, self.IRON)], free=[free]))[21]
 
         self.assertEqual(wire_elements(2.0), wire_elements(0))
+        self.assertNotIn("meshed again", self.result.stderr)
+
+    # the check after meshing fails in every cell of the group named here, even once its MAT_IDs are off
+    CELL_ALWAYS = "import meshcommon; exec(%r)" % (
+        "real = meshcommon.check_along\n"
+        "def check_along(job, dim):\n"
+        "    if job.get('swept_group') == 'Stator':\n"
+        "        raise meshcommon.AlongFailed({1: 'Skin'})\n"
+        "    real(job, dim)\n"
+        "meshcommon.check_along = check_along\n"
+    )
+
+    def test_along_failing_again_in_a_cell_is_an_error(self):
+        r = self.run_job([self.along_wire_group(1.0)], patch=self.CELL_ALWAYS)
+        want = (
+            "ERROR: Skin Layer Skin: MAT_ID 1 failed the size along the surface again after it was turned off; a limit"
+            " of the tool, not of the drawing"
+        )
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stderr.strip().splitlines()[-1], want)
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+
+    def test_along_off_is_kept_per_group(self):
+        # two groups, both with a wire of MAT_ID 1 in their cell; only the Rotor's check fails (once): the Stator keeps
+        # its long size, and the note is given once
+        once = "import meshcommon; exec(%r)" % (
+            "real = meshcommon.check_along\n"
+            "def check_along(job, dim):\n"
+            "    if job.get('swept_group') == 'Rotor' and job.get('along'):\n"
+            "        raise meshcommon.AlongFailed(dict(job['along']))\n"
+            "    real(job, dim)\n"
+            "meshcommon.check_along = check_along\n"
+        )
+
+        def both(along):
+            stator = self.along_wire_group(along)
+            rotor = self.along_wire_group(along, name="Rotor", shift=40)
+            mesh = self.meshed([stator, rotor], patch=once)
+            return groups(mesh)
+
+        today = both(0)
+        counts = both(1.0)
+        self.assertEqual(self.result.stderr.count(self.ALONG_NOTE), 1, self.result.stderr)
+        self.assertLess(counts[4][1], today[4][1])  # the Stator's wires: the long size
+        self.assertEqual(counts[14][1], today[14][1])  # the Rotor's wires: meshed again without it
 
     def test_skin_on_a_cell_conductor_facing_the_air_3d(self):
         # The cell: an iron block z 0..5 under a conductor block z 5..8 (both size 1), copied once 30 mm along x. The

@@ -493,16 +493,18 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 )
             if bad:
                 continue
-            if above:
-                size = objects.whole_body_size(study, b)
-                if b.Name in swept and sections.get(b.Name):  # a closed ring: quad rows in its section
-                    size = sections[b.Name][0].item.SectionSize.Value or size
+            ring = b.Name in swept and sections.get(b.Name)  # a closed ring: quad rows in its section
+            if above and ring:
+                size = sections[b.Name][0].item.SectionSize.Value or objects.whole_body_size(study, b)
                 _along_above_size(r, s, b, along, size)
             shape = geometry.global_shape(b)
             _deeper_than_half(r, s, b, name, shape, three, layer)
             if not quads or b.Name in recombined:
                 continue
-            if objects.is_grouped(study) and _is_free(study, b):
+            free = objects.is_grouped(study) and _is_free(study, b)  # no layers there
+            if above and not ring and not free:  # only where the layers are made can the size be used
+                _along_above_size(r, s, b, along, objects.whole_body_size(study, b))
+            if free:
                 r.warning(
                     f"Skin Layer {s.Label}: {kind} layers are not made on free objects of a Study with Symmetric Groups;"
                     f" {name} gets graded {fill}.",

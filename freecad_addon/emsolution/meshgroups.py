@@ -20,7 +20,7 @@ from meshcommon import _field, add_to_background
 from meshcommon import face_normal, plane_normal
 from meshcommon import air_items
 from meshcommon import AirFailed, PyramidsFailed
-from meshcommon import AlongFailed, along_note
+from meshcommon import AlongFailed, along_note, along_again
 from meshcommon import retry_note, _noted
 import meshfrozen
 import meshsym
@@ -573,15 +573,16 @@ def _build_cell(group, contacts, folder, build, dim):
 
 # meshlayers.apply_layers's, for generate (layer_done: for meshcommon.check_along)
 LAYER_KEYS = ("layer_tags", "layer_hidden", "layered", "layer_seams", "layer_done")
+ALONG_KEYS = ("along", "along_tags", "along_quads", "along_notes")  # the build's, for meshcommon.check_along
 
 
 def _with_swept(group, built):
     """group, its cell job given the hand-made mesh of its swept cells and the prism layers of its cells that
     build(built) made (meshsweep.apply_swept's swept_tags and swept_add, meshlayers.apply_layers's LAYER_KEYS): build
-    works on a copy of the job, and generate needs them; also the MAT_IDs given the size along the surface ("along",
-    "along_tags"), for its check. They are the same objects: the add closures read the lists of the built job, which
-    _layer_seams fills. A swept entry left without its mesh would be meshed in tetrahedra, silently: that is refused (a
-    layered cell may fall back, with a note)."""
+    works on a copy of the job, and generate needs them; also the MAT_IDs given the size along the surface (ALONG_KEYS),
+    for its check. They are the same objects: the add closures read the lists of the built job, which _layer_seams
+    fills. A swept entry left without its mesh would be meshed in tetrahedra, silently: that is refused (a layered cell
+    may fall back, with a note)."""
     swept = group["job"].get("swept", [])
     made, count = len(built.get("swept_tags", [])), 0
     for entry in swept:
@@ -595,7 +596,7 @@ def _with_swept(group, built):
     if built.get("layer_tags"):
         carried.update({k: built[k] for k in LAYER_KEYS}, swept_add=built["swept_add"])
     if built.get("along"):  # for meshcommon.check_along after generate
-        carried.update(along=built["along"], along_tags=built["along_tags"])
+        carried.update({k: built[k] for k in ALONG_KEYS if k in built})
     return dict(group, job=dict(group["job"], **carried)) if carried else group
 
 
@@ -1956,7 +1957,8 @@ def _mesh_retried(job_path, job, folder, build, dim):
             off = kept.setdefault("along_off", {}).setdefault(failed.group, [])
             new = {int(m): name for m, name in failed.failed.items() if int(m) not in off}
             if not new:  # nothing more to turn off: meshing again would fail the same way
-                raise
+                m, name = next(iter(failed.failed.items()))
+                raise JobError(along_again(name, m)) from failed
             for m, name in new.items():
                 _note(along_note(name, m))
             off += list(new)

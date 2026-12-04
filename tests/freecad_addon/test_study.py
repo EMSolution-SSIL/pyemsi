@@ -1223,7 +1223,7 @@ class StudyTest(unittest.TestCase):
         skin = objects.make_skin_layer(self.study, [(self.box("A"), "")], 2.69)
         self.assertNotIn("along", objects._size_text(skin))
         skin.SurfaceSize = 2.0
-        self.assertTrue(objects._size_text(skin).endswith(", along 2 mm"))
+        self.assertNotIn("along", objects._size_text(skin))  # ignored with the quad layers off
         skin.QuadLayers = True
         self.assertTrue(objects._size_text(skin).endswith(", along 2 mm, quads"))
 
@@ -2935,6 +2935,41 @@ class StudyTest(unittest.TestCase):
             item = self.surface_size_skin(size, quads=quads)
             self.assertFalse([t for t in self.skin_texts(item) if "along the surface" in t], (size, quads))
             self.doc.removeObject(item.Name)
+
+    def test_validate_surface_size_above_body_size_silent_when_recombined(self):
+        # a recombined body gets no layers, so the size along the surface is not used there
+        item = self.surface_size_skin(6.0)
+        (a,) = [b for b, _ in item.References]
+        objects.make_recombine(self.study, [a])
+        self.assertFalse([t for t in self.skin_texts(item, "warning") if "along the surface" in t])
+
+    def along_skin(self, picks, along=5.0):
+        """A Skin Layer (δ 1, 2/δ, quad layers) on picks with a size along the surface along."""
+        item = objects.make_skin_layer(self.study, picks, 1.0)
+        item.ElementsPerDepth = 2.0
+        item.QuadLayers = True
+        item.SurfaceSize = along
+        return item
+
+    def test_validate_surface_size_above_the_section_size(self):
+        bar, swept, start, _, _ = self.section_job()
+        swept.SectionSize = 3.0
+        item = self.along_skin([(bar, start)])
+        want = (
+            f"Skin Layer {item.Label}: the size along the surface (5 mm) is larger than the mesh size of"
+            f" {objects.display_name(bar)} (3 mm); that size is used"
+        )
+        self.assertEqual([t for t in self.skin_texts(item, "warning") if "along the surface" in t], [want])
+
+    def test_validate_surface_size_above_a_closed_ring_section_size(self):
+        ring, swept = self.swept_job(self.tube())
+        swept.SectionSize = 3.0
+        item = self.along_skin([(ring, "")])
+        want = (
+            f"Skin Layer {item.Label}: the size along the surface (5 mm) is larger than the mesh size of"
+            f" {objects.display_name(ring)} (3 mm); that size is used"
+        )
+        self.assertEqual([t for t in self.skin_texts(item, "warning") if "along the surface" in t], [want])
 
     def test_skin_layer_quads_in_3d_warns(self):
         a = self.box("A")

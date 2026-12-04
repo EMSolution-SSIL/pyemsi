@@ -10,7 +10,7 @@ import numpy as np
 
 from meshcommon import JobError, apply_size_fields, apply_refinements, skin_refinements, apply_quad_layers, _smooth
 from meshcommon import _tightest
-from meshcommon import along_sizes, cut_refinements, facet_notes, AlongFailed, _worst, QUAD
+from meshcommon import along_sizes, cut_refinements, facet_notes, AlongFailed, _worst, QUAD, layer_faces
 from meshcommon import _note, import_brep, mesh_with_fallback, real_boundary
 from meshcommon import apply_recombine, apply_transfinite, transfinite_files
 from meshcommon import _loop, _set_face, face_corners, on_faces
@@ -455,7 +455,8 @@ def _free(entry, block, fragmented, options, along=True):
     smooth); Transfinite Edges; Recombine. entry: with the section's skin and Recombine. Meshes it and returns the
     Section of every face the fragment leaves, without edges. With quad rows and along, the skin's size along the
     surface ("along", clamped to the section size) as in 2D (meshcommon.along_sizes): AlongFailed when the section then
-    gets no clean quad rows (_clean_rows) or gmsh cannot make them; along=False: today's fields."""
+    gets no clean quad rows (_clean_rows) or gmsh cannot make them, else its faceting note; along=False: today's
+    fields."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
     faces, real, picks, found = fragmented
     tf_job = {"transfinite": {"edges": block["transfinite"]["edges"], "bodies": []}}
@@ -475,7 +476,7 @@ def _free(entry, block, fragmented, options, along=True):
         for d, tags in by_dim.items():
             by_size.setdefault(z, {}).setdefault(d, []).extend(tags)
     apply_size_fields(by_size)
-    skins, quads, asked, long = [], False, False, {}
+    skins, quads, asked, long, facets = [], False, False, {}, []
     if skin and real:
         # quad rows only when asked for ("quads": the Skin Layer's Prism layers checkbox, of the section face's Skin
         # Layer or of a closed ring's whole-body one, as in 2D); no key: not asked
@@ -485,7 +486,7 @@ def _free(entry, block, fragmented, options, along=True):
         long = along_sizes(skins, {m: size}, {m}) if quads and along else {}  # {m: the size along the surface}
         refine += skin_refinements(skins, {m: size}, {(0, m): {1: real}}, long)
         refine += cut_refinements(skins, long, {m: size}, {m: faces}, {m: real})  # the first layer height on cuts
-        facet_notes(skins, long, {m: real}, "Swept Body")
+        facets = facet_notes(skins, long, {m: real}, "Swept Body")  # noted once the rows are clean
     apply_refinements(refine, {m: faces}, 2)
     if quads:
         apply_quad_layers(skins, {m: faces}, (), {(0, m): {1: real}})
@@ -509,8 +510,12 @@ def _free(entry, block, fragmented, options, along=True):
     job = {"bodies": [{"mat_id": m, "name": name}], "recombine": recombined, "options": options or {}}
     apply_recombine(job, {m: faces}, 2, tf, mapped)
     mesh_with_fallback(2, {m: name} if long else None)
-    if long and not _clean_rows(faces):
+    # the faces the real curves reach hold the rows; the others (a core split off by a pick) need none, but no
+    # inverted element either
+    if long and not (_clean_rows(layer_faces(faces, real)) and _worst(2, faces) > 0):
         raise AlongFailed({m: name})
+    for text in facets:
+        _note(text)
     return _read(faces, ())
 
 

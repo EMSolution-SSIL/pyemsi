@@ -180,11 +180,11 @@ def along_sizes(entries, sizes, layered, off=()):
 def cut_refinements(entries, along, sizes, body_tags, curves):
     """2D: (Refine Near entry, picks) pairs for apply_refinements, one per MAT_ID of along (along_sizes) whose faces
     have boundary curves that are not its layer curves (curves: {MAT_ID: layer curves}, quad_layer_curves) and meet
-    them: a symmetry cut, a line shared with another conductor. Measured from the points where those cut curves meet
-    the layer curves: the first layer height within the layer depth of them, growing to the body's size (sizes:
-    {mat_id: size}) over 2 skin depths beyond it, inside the body only. So the cut keeps the first layer height only
-    where the layers reach it: without it the layers' rows find no nodes on the cut and gmsh makes a near-flat element.
-    Cut curves that meet no layer curve get no field."""
+    them: the model's edge or a symmetry line, a cell's sides that are not free. Measured from the points where those
+    cut curves meet the layer curves: the first layer height within the layer depth of them, growing to the body's
+    size (sizes: {mat_id: size}) over 2 skin depths beyond it, inside the body only. So the cut keeps the first layer
+    height only where the layers reach it: without it the layers' rows find no nodes on the cut and gmsh makes a
+    near-flat element. Cut curves that meet no layer curve get no field."""
     out = []
     for m in along:
         e = next(e for e in entries if m in e["mat_ids"])
@@ -192,7 +192,7 @@ def cut_refinements(entries, along, sizes, body_tags, curves):
         edge = gmsh.model.getBoundary([(2, t) for t in body_tags[m]], combined=True, oriented=False)
         cut = [c for c in dict.fromkeys(abs(t) for _, t in edge) if c not in layer_curves]
         meet = set(_ends(list(layer_curves)))
-        points = [p for p in _ends(cut) if p in meet] if cut else []
+        points = [p for p in _ends(cut) if p in meet]
         if not points:
             continue
         depth = e["depth"]
@@ -212,17 +212,29 @@ def cut_refinements(entries, along, sizes, body_tags, curves):
 
 
 def facet_notes(entries, along, curves, label="Skin Layer"):
-    """2D: a note for each MAT_ID of along (along_sizes) whose size along the surface is more than half the tightest
-    radius of its layer curves (curves: quad_layer_curves): fewer than about 12 elements around a full circle. label:
-    what the entry's name is the name of (a swept body's section: "Swept Body")."""
+    """2D: the text of a note for each MAT_ID of along (along_sizes) whose size along the surface is more than half
+    the tightest radius of its layer curves (curves: quad_layer_curves): fewer than about 12 elements around a full
+    circle. label: what the entry's name is the name of (a swept body's section: "Swept Body"). Not noted here: only
+    once the mesh keeps the long size (check_along, meshsweep._free), so a mesh made again without it has no such
+    note."""
+    out = []
     for m, size in along.items():
         tight = _tightest(curves[m])
         if size > 0.5 * tight:
             name = next(e["name"] for e in entries if m in e["mat_ids"])
-            _note(
+            out.append(
                 f"{label} {name}: MAT_ID {m}: the size along the surface ({round(size, 6):g} mm) is more than half"
                 f" the tightest radius of its surface ({round(tight, 6):g} mm); the surface will look faceted"
             )
+    return out
+
+
+def layer_faces(faces, curves):
+    """The faces whose boundary holds one of curves (a body's faces that its layer curves reach)."""
+    wanted = set(curves)
+    return [
+        f for f in faces if wanted.intersection(abs(t) for _, t in gmsh.model.getBoundary([(2, f)], oriented=False))
+    ]
 
 
 def _tightest(curves):
@@ -1255,22 +1267,34 @@ def _worst(dim, tags):
 
 def check_along(job, dim):
     """After meshing: every MAT_ID of job["along"] ({MAT_ID: skin name}, the build's, with its entities in
-    job["along_tags"]) has its layers and no inverted element (minSICN at or below 0); else AlongFailed with every
-    MAT_ID that fails. 2D: each of its faces holds quads. 3D: each of its volumes (meshlayers.layer_candidates') got
-    prism layers (job["layer_done"], filled by meshlayers' add: not a volume that fell back to graded tetrahedra, or
-    that apply_layers or meshgroups._layer_seams left out)."""
+    job["along_tags"]) has its layers and no inverted element (minSICN at or below 0) in any of its entities; else
+    AlongFailed with every MAT_ID that fails. 2D: each of its faces that its layer curves reach (job["along_quads"],
+    layer_faces) holds quads. 3D: each of its volumes (meshlayers.layer_candidates') got prism layers
+    (job["layer_done"], filled by meshlayers' add: not a volume that fell back to graded tetrahedra, or that
+    apply_layers or meshgroups._layer_seams left out). When all pass, the build's faceting notes
+    (job["along_notes"], facet_notes) are given."""
     failed = {}
     done = set(job.get("layer_done", []))
     for m, name in job.get("along", {}).items():
         tags = job.get("along_tags", {}).get(m, [])
         if dim == 2:
-            layers = all(QUAD in gmsh.model.mesh.getElements(2, t)[0] for t in tags)
+            layers = all(QUAD in gmsh.model.mesh.getElements(2, t)[0] for t in job.get("along_quads", {}).get(m, tags))
         else:
             layers = done.issuperset(tags)
         if not layers or _worst(dim, tags) <= 0:
             failed[m] = name
     if failed:
         raise AlongFailed(failed)
+    for text in job.get("along_notes", []):
+        _note(text)
+
+
+def along_again(name, m):
+    """The error of a MAT_ID whose size along the surface fails again once it is off (AlongFailed)."""
+    return (
+        f"Skin Layer {name}: MAT_ID {m} failed the size along the surface again after it was turned off; a limit of"
+        " the tool, not of the drawing"
+    )
 
 
 def _mesh_swept(job, dim):
@@ -1451,7 +1475,8 @@ def run(job_path, build, dim):
                 off = kept.setdefault("along_off", [])
                 new = {int(m): name for m, name in failed.failed.items() if int(m) not in off}
                 if not new:  # nothing more to turn off: meshing again would fail the same way
-                    raise
+                    m, name = next(iter(failed.failed.items()))
+                    raise JobError(along_again(name, m)) from failed
                 for m, name in new.items():
                     _note(along_note(name, m))
                 off += list(new)

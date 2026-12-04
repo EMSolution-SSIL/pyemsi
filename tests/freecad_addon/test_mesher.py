@@ -2874,6 +2874,40 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
         self.assertNotIn("Prism layers", r.stdout)
 
+    def test_layered_wire_across_period_restarts_with_along(self):
+        # test_layered_wire_across_period_falls_back with a size along the surface: the volume passes the checks before
+        # the periodic setup, then gets no layers, so the job is meshed again without the long size
+        write_occ(self.geo("vol_1.brep"), lambda occ: occ.addCylinder(-5, 0, 0, 10, 0, 0, 1))
+        write_box(self.geo("air.brep"), *self.WIRE_BOX)
+        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 1.5}
+
+        def counts(along):
+            extra = {
+                "skin": [layer_skin(**self.WIRE_SKIN, along=along)],
+                "periodic": {"kind": "translation", "vector": [10.0, 0.0, 0.0], "start": -5.0},
+            }
+            r = self.run_job([self.vol(1, "Wire", "vol_1.brep", size=0.5)], air=air, extra=extra)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            cells = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)
+            return r, sorted(len(c) for c in cells)  # the node count of each element: the counts per type
+
+        _, today = counts(0)
+        r, found = counts(0.45)  # 3 x the first layer height 0.15
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+        self.assertIn("is cut by a periodic boundary", r.stderr)
+        self.assertEqual(found, today)
+
+    def test_along_ignored_with_two_skins_on_one_body_3d(self):
+        def sphere(occ):
+            occ.addSphere(0, 0, 0, 5)
+
+        second = layer_skin(name="Skin2")
+        self.layered(sphere, name="Sphere", skins=[layer_skin(), second], open_=False)
+        today = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)
+        r = self.layered(sphere, name="Sphere", skins=[layer_skin(along=2.0), second], open_=False)
+        self.assertNotIn("meshed again", r.stderr)
+        self.assertEqual(group_cells(os.path.join(self.dir, "pre_geom.msh"), 1), today)
+
     def test_layered_thin_wire_falls_back(self):
         # a 2 δ layer deeper than the wire's radius: no folded prisms, the cut ends shown again and meshed by gmsh
         skins = [layer_skin(depth=0.6, per_depth=2.0, layer=2.0)]

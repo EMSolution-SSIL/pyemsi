@@ -1147,6 +1147,8 @@ def skin_layer_heights(depth, per_depth, layer, ratio, dimension):
 
 def skin_along_text(first, along):
     """The readout's note on the size along the surface, when it is above the first layer height; else ""."""
+    # in 3D first is the scaled first prism height, while Validate and the mesher compare with depth / per_depth: a
+    # size between the two is used but not shown
     if along > first * (1 + 1e-9):
         return f"; {along:g} mm along the surface ({along / first:.3g} : 1)"
     return ""
@@ -1972,7 +1974,7 @@ def _size_text(item, values=None):
         text = f"δ {item.SkinDepth.Value:g} mm, {item.ElementsPerDepth:g}/δ, {item.LayerDepth:g}δ"
         if abs(item.GrowthRatio - 1.2) > 1e-9:
             text += f", ratio {item.GrowthRatio:g}"
-        if item.SurfaceSize.Value > 0:
+        if item.SurfaceSize.Value > 0 and item.QuadLayers:  # ignored with the layers off
             text += f", along {item.SurfaceSize.Value:g} mm"
         return text + ", quads" if item.QuadLayers else text
     if isinstance(item.Proxy, SweptBody):

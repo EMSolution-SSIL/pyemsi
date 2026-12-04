@@ -1672,3 +1672,33 @@ def test_section_remeshed_without_along_when_gmsh_fails(tmp_path, monkeypatch, c
     s = round_section(tmp_path, 1)
     assert calls == [{7: "Bar"}, None] and REMESHED in capsys.readouterr().err
     assert same(s, today)
+
+
+def test_section_along_facet_note_not_kept_after_a_remesh(tmp_path, monkeypatch, capsys):
+    """A tight outline whose check fails once: the section is meshed again without the long size, so it is not faceted
+    and gets no faceting note."""
+    meshcommon._noted.clear()
+    real, calls = meshsweep._clean_rows, []
+    monkeypatch.setattr(meshsweep, "_clean_rows", lambda *a: bool(calls.append(1)) or len(calls) > 1 and real(*a))
+    round_section(tmp_path, 2, r=3)
+    err = capsys.readouterr().err
+    assert REMESHED in err and "faceted" not in err
+
+
+def test_section_along_fragmented_by_a_pick_keeps_it(tmp_path, capsys):
+    """A Mesh Size face r 2 inside the section r 5 splits it into a core and a ring: only the ring touches the real
+    outline, so only it needs the quad rows; the long size stays."""
+    meshcommon._noted.clear()
+    write_disc(tmp_path / "wire.brep", 5)
+    write_disc(tmp_path / "core.brep", 2)
+    sizes = [{"name": "Core", "size": 2.0, "files": ["core.brep"]}]
+
+    def fragmented(along):
+        e = with_section(entry("wire.brep", skin={**ROUND, "along": along}), sizes=sizes)
+        return section("wire.brep", [0], tmp_path, e=e)
+
+    today = fragmented(0)
+    s = fragmented(1)
+    assert REMESHED not in capsys.readouterr().err
+    assert quad_rows(s) == quad_rows(today) > 0
+    assert len(s.quad) < len(today.quad) and worst(s) > 0

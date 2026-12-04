@@ -234,7 +234,8 @@ def build(job, folder):
         cands = meshlayers.layer_candidates(job, body_vols, skin_faces)
     along = {} if apart else along_sizes(skins, sizes, cands, job.get("along_off", ()))  # {MAT_ID: long size}
     picks += skin_refinements(skins, sizes, skin_faces, along)  # graded skins of conductors
-    # for the check after meshing (meshcommon.check_along): their skin's name and their volumes
+    # for the check after meshing (meshcommon.check_along): their skin's name and their volumes; along_sizes admits a
+    # MAT_ID on exactly one skin entry, so next finds that one
     job["along"] = {m: next(e["name"] for e in skins if m in e["mat_ids"]) for m in along}
     job["along_tags"] = {m: list(cands[m]) for m in along}
     bare = job.get("bare", False)  # set by meshcommon.run: no air around the bodies
