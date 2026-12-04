@@ -396,6 +396,7 @@ def _skin_layers(study, included, bodies, r, sections=None):
     swept_items = objects.swept_bodies(study)
     swept = {b.Name for w in swept_items for b, _ in objects.subs_by_body(w)}
     owners = {}  # body Name -> the first Skin Layer that has it
+    ringed = set()  # the bodies with a quad-layer ring whose finer picks _finer_picks has looked at
     for s in objects.skin_layers(study):
         if not any(b.Name in included for b, _ in s.References):
             continue
@@ -539,9 +540,48 @@ def _skin_layers(study, included, bodies, r, sections=None):
                     continue
                 r.warning(f"Skin Layer {s.Label}: {text}", s, [(b, "")])
             else:
-                _, reason, _ = skin_ring(study, b, shape, bodies, layer)
+                ring, reason, _ = skin_ring(study, b, shape, bodies, layer)
                 if reason:
                     r.warning(f"Skin Layer {s.Label}: {name} {RING_REASONS[reason]}", s, [(b, "")])
+                elif ring and b.Name not in ringed:
+                    ringed.add(b.Name)
+                    height = depth / s.ElementsPerDepth  # the mesher's step along (meshcommon.along_sizes)
+                    long = min(along, objects.whole_body_size(study, b))
+                    alone = sum(b.Name in {x.Name for x, _ in t.References} for t in objects.skin_layers(study)) == 1
+                    step = long if alone and long > height * (1 + 1e-9) else height
+                    _finer_picks(study, included, b, name, shape, bodies, step, r)
+
+
+def _finer_picks(study, included, body, name, shape, bodies, step, r):
+    """Warn for each Mesh Size or Refine Near with a pick on a layer edge or corner of a 2D body that gets the quad-layer
+    ring (body, its global shape and name), whose size is below the ring's step along the surface (step): the ring's
+    structured pieces keep their steps there. The pick may be on the body or on a neighbour's edge or vertex lying on
+    the layer edge."""
+    finer = [(i, i.Size.Value) for i in objects.mesh_sizes(study)]
+    finer += [(i, i.FineSize.Value) for i in objects.refine_items(study)]
+    finer = [(i, size) for i, size in finer if 0 < size < step * (1 - 1e-9)]
+    if not finer:
+        return
+    tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
+    layer = [e for e, real in layer_edges(study, body, shape, bodies) if real]
+    for item, size in finer:
+        for b, sub in [(b, s) for b, subs in objects.subs_by_body(item) if b.Name in included for s in subs]:
+            if not sub.startswith(("Edge", "Vertex")) or not _has(b, sub):
+                continue
+            picked = geometry.global_shape(b).getElement(sub)
+            if sub.startswith("Edge"):
+                u0, u1 = picked.FirstParameter, picked.LastParameter
+                points = [picked.valueAt(u0 + k * (u1 - u0) / 4) for k in (1, 2, 3)]
+            else:
+                points = [picked.Point]
+            if any(_on(points, e, tol) for e in layer):
+                r.warning(
+                    f"{_kind(item)} {item.Label}: {name} has quad layers on its surface; their steps along it"
+                    f" ({step:g} mm) are used there, not {size:g} mm.",
+                    item,
+                    [(b, sub)],
+                )
+                break
 
 
 def _deeper_than_half(r, s, b, name, shape, three, layer, on="it"):

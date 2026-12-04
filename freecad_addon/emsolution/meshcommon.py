@@ -430,33 +430,42 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
     face is found among body_tags[m] by its corners, and the pieces' outer sides must be the body's real surface
     (real_boundary; bare: as there). Each piece becomes a structured grid of quads: across it the layers of ring_steps
     (a Progression law, which makes exactly those steps), along it the size along the surface (along: {MAT_ID: long
-    size}, along_sizes; else the first layer height), counted on its outer side. A ring that does not fit (or whose
+    size}, along_sizes; else the first layer height), counted on its outer side; a layer curve that two rings share
+    (two touching conductors) takes the smaller of their two sizes, on both pieces. A ring that does not fit (or whose
     first layer is higher than its layer depth, which ring_entries leaves out already) is noted and not built: its
     MAT_ID goes into misfit, and generate meshes the job again without it (RingFailed). Returns ({MAT_ID: {"name": the
     skin's, "entry": its index, "pieces": [faces], "core": [the body's other faces], "inner": [inset curves], "outer":
-    [layer curves], "step": the size along}}, misfit: {MAT_ID: the skin's name})."""
+    [layer curves], "sides": [(each piece's layer curve, its inset curve)], "step": the size along}}, misfit: {MAT_ID:
+    the skin's name})."""
     out, misfit = {}, {}
     if not rings:
         return out, misfit
     box = gmsh.model.getBoundingBox(-1, -1)
     tol = 1e-6 * math.dist(box[:3], box[3:])
+    fitted = {}  # MAT_ID -> (index of the skin entry, its steps, its pieces found, its size along, its layer curves)
     for (k, m), pieces in rings.items():
         e = entries[k]
-        ratio = e.get("ratio", 1.2)
-        steps = ring_steps(e["depth"], e["per_depth"], e["layer"], ratio)
+        steps = ring_steps(e["depth"], e["per_depth"], e["layer"], e.get("ratio", 1.2))
         tags = body_tags.get(m, [])
         found = [_ring_piece(p["corners"], tags, tol) for p in pieces] if steps else [None]
         outer = sorted(sides["outer"] for _, _, sides in filter(None, found))
-        if None in found or m in out or m in misfit or outer != sorted(real_boundary(2, tags, bare)):
+        if None in found or m in fitted or m in misfit or outer != sorted(real_boundary(2, tags, bare)):
             _note(fit_note(e["name"], m))
-            out.pop(m, None)
+            fitted.pop(m, None)
             misfit[m] = e["name"]
             continue
-        step = (along or {}).get(m, e["depth"] / e["per_depth"])
-        mesh = gmsh.model.mesh
+        fitted[m] = (k, steps, found, (along or {}).get(m, e["depth"] / e["per_depth"]), outer)
+    finest = {}  # layer curve -> the smallest size along of the rings on it
+    for _, _, found, step, _ in fitted.values():
+        for _, _, sides in found:
+            finest[sides["outer"]] = min(step, finest.get(sides["outer"], math.inf))
+    mesh = gmsh.model.mesh
+    for m, (k, steps, found, step, outer) in fitted.items():
+        e = entries[k]
+        ratio = e.get("ratio", 1.2)
         for face, corners, sides in found:
             length = gmsh.model.occ.getMass(1, sides["outer"])
-            n = max(1, math.ceil(length / step * (1 - 1e-9))) + 1
+            n = max(1, math.ceil(length / finest[sides["outer"]] * (1 - 1e-9))) + 1
             mesh.setTransfiniteCurve(sides["outer"], n)
             mesh.setTransfiniteCurve(sides["inner"], n)
             for c, outward in sides["ends"]:
@@ -468,12 +477,23 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
             "name": e["name"],
             "entry": k,
             "pieces": faces,
-            "core": [f for f in tags if f not in faces],
+            "core": [f for f in body_tags.get(m, []) if f not in faces],
             "inner": [sides["inner"] for _, _, sides in found],
             "outer": outer,
+            "sides": [(sides["outer"], sides["inner"]) for _, _, sides in found],
             "step": step,
         }
     return out, misfit
+
+
+def ring_counts(ringed, tf_curves):
+    """2D, after apply_transfinite: a ring piece (ringed: apply_rings' result) whose layer curve has a count of its own
+    (tf_curves: apply_transfinite's {curve: (nodes, item name)}; a Transfinite Edges item on that curve, or the edges
+    of a structured neighbour) takes that count on its inset curve too, in place of the size along the surface."""
+    for ring in ringed.values():
+        for outer, inner in ring["sides"]:
+            if outer in tf_curves:
+                gmsh.model.mesh.setTransfiniteCurve(inner, tf_curves[outer][0])
 
 
 def graded_air(by_size, entries, body_tags, sizes, dim, same_body=()):

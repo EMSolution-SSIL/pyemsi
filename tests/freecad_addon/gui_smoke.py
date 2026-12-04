@@ -1390,6 +1390,12 @@ def main():
     assert "EMS_SkinLayer" in menu2d, menu2d
     Gui.Selection.addSelection(sec.Name, section.Name, "Edge1")
     assert "EMS_SkinLayer" not in commands.context_menu()
+    corner_skin = objects.make_skin_layer(second, [(section, "")], 1.0)  # its corners get the quad-layer ring
+    corner_skin.QuadLayers = True
+    corner_warnings = [p.text for p in validation.validate(second) if p.text.startswith("Skin Layer")]
+    assert not corner_warnings, corner_warnings
+    sec.removeObject(corner_skin.Name)
+    log.append("2D skin layer at corners ok")
     Gui.Selection.clearSelection()
     Gui.Selection.addSelection(sec.Name, section.Name)
     Gui.runCommand("EMS_TransfiniteBody")

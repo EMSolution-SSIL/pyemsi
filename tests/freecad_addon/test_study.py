@@ -3078,6 +3078,82 @@ class StudyTest(unittest.TestCase):
             self.assertAlmostEqual(math.dist(want, got), 0, places=9)
         self.assertEqual(to_3d((3, 7)), App.Vector(3, 7, 0))
 
+    def test_validate_finer_pick_on_ring_body_warns(self):
+        """A Mesh Size or Refine Near finer than the ring's steps along the surface (0.5 mm: the first layer height)
+        on the bar's edge or corner: a warning; coarser, or on a body without a ring, none."""
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10))
+        wire = self.disk("Wire", 5)
+        wire.Placement.Base = App.Vector(60, 5, 0)
+        self.air_around()
+        self.quad_skin(bar)
+        objects.make_skin_layer(self.study, [(wire, "")], 1.0).QuadLayers = True
+        fine = objects.make_mesh_size(self.study, 0.2, [(bar, "Edge1")])
+        near = objects.make_refine_near(self.study, [(bar, "Vertex2")], 0.25, 2.0, 5.0)
+        objects.make_mesh_size(self.study, 1.0, [(bar, "Edge2")])  # coarser: silent
+        objects.make_mesh_size(self.study, 0.2, [(wire, "Edge1")])  # no ring on the wire: silent
+        self.doc.recompute()
+        texts = [t for t in self.problems("warning") if "quad layers on its surface" in t]
+        self.assertEqual(
+            texts,
+            [
+                f"Mesh Size {fine.Label}: Bar has quad layers on its surface; their steps along it (0.5 mm) are used"
+                " there, not 0.2 mm.",
+                f"Refine Near {near.Label}: Bar has quad layers on its surface; their steps along it (0.5 mm) are used"
+                " there, not 0.25 mm.",
+            ],
+        )
+
+    def body_quads(self, msh, mat_id):
+        """(the quads of MAT_ID mat_id in the mesh file msh, the lowest minSICN of its elements, the points of its
+        quads)."""
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(msh)
+            quads, every, points = 0, [], set()
+            for e in gmsh.model.getEntitiesForPhysicalGroup(2, mat_id):
+                for t, tags, nodes in zip(*gmsh.model.mesh.getElements(2, e)):
+                    every += [int(x) for x in tags]
+                    if gmsh.model.mesh.getElementProperties(t)[0].startswith("Quadrilateral"):
+                        quads += len(tags)
+                        points |= {tuple(round(c, 9) for c in gmsh.model.mesh.getNode(int(n))[0]) for n in nodes}
+            return quads, min(gmsh.model.mesh.getElementQualities(every, "minSICN")), points
+        finally:
+            gmsh.finalize()
+
+    def test_cornered_bar_end_to_end(self):
+        """A bar 40 x 10 with the tick on: Validate is silent, the job has its ring, and the mesher makes 4 layers of
+        quads 0.5 mm along on all four sides, with no note; with the Air Region and without it (every side surface),
+        and in the plane y = 0."""
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10, App.Vector(-20, -5, 0)))
+        air = objects.make_air_region(self.study, Center=App.Vector(0, 0, 0), Length=200, Width=200)
+        self.doc.recompute()
+        item = self.quad_skin(bar)
+        for case in ("air", "no air", "ZX"):
+            with self.subTest(case):
+                if case == "no air":
+                    self.doc.removeObject(air.Name)
+                    self.doc.recompute()
+                if case == "ZX":
+                    zx = self.shape_body("BarZX", Part.makePlane(40, 10, App.Vector(), App.Vector(0, -1, 0)))
+                    item.References = [(zx, "")]
+                    self.exclude(bar)
+                    self.doc.recompute()
+                self.assertFalse(self.skin_texts(item))
+                self.assertFalse(validation.errors(validation.validate(self.study)))
+                (ring,) = self.read_job()["skin"][0]["ring"]
+                r, msh = self.run_mesher2d(self.study)
+                self.assertNotIn("NOTE", r.stderr)
+                quads, worst, points = self.body_quads(msh, ring["mat_id"])
+                self.assertEqual(quads, 4 * (80 + 80 + 20 + 20))
+                self.assertGreater(worst, 0.15)
+                if case != "ZX":  # the layers across the bottom side at x = 0: its surface and 4 steps to the inset
+                    across = sorted(p[1] for p in points if p[0] == 0 and p[1] <= -2)
+                    self.assertEqual(len(across), 5, across)
+                    self.assertEqual((across[0], across[-1]), (-5, -2))
+
     def test_skin_ring_in_the_zx_plane(self):
         """A 2D Study in the plane y = 0: the ring is in (z, x), and to_3d goes back."""
         self.make_2d_study()

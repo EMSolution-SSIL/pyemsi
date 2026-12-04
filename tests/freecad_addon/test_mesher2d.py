@@ -1923,6 +1923,123 @@ class Mesher2DTest(unittest.TestCase):
         self.open_msh()
         self.assertNotIn("Quadrilateral 4", self.element_counts(1))
 
+    # ---- the ring's neighbours
+
+    def ringed_bar(self, m, loops, along=0.0):
+        """Write the body bounded by the skinring outline loops (geometry/vol_<m>.brep, size 4) and its ring
+        (geometry/skin_ring_<m>.brep); returns (the body, its own Skin Layer entry Skin<m> with the ring: δ 1, 2/δ,
+        3δ, ratio 1.2, along)."""
+        built = skinring.build(loops, 3.0)
+        write_outline(self.geo(f"vol_{m}.brep"), loops)
+        write_ring(self.geo(f"skin_ring_{m}.brep"), built)
+        entry = dict(skin(f"Skin{m}", mat_ids=(m,)), quads=True, ratio=1.2, along=along)
+        pieces = [{"corners": [list(to_plane(c, "XY")) for c in p.corners]} for p in built.pieces]
+        entry["ring"] = [{"mat_id": m, "file": f"geometry/skin_ring_{m}.brep", "pieces": pieces}]
+        return self.body(m, f"Body{m}", f"vol_{m}.brep", size=4.0), entry
+
+    def group_stats(self, *groups):
+        """{group: (its quads, its lowest minSICN)} of the open mesh."""
+        out = {}
+        for group in groups:
+            quads, every = 0, []
+            for e in gmsh.model.getEntitiesForPhysicalGroup(2, group):
+                types, tags = gmsh.model.mesh.getElements(2, e)[:2]
+                for t, ts in zip(types, tags):
+                    quads += len(ts) if gmsh.model.mesh.getElementProperties(t)[0].startswith("Quadrilateral") else 0
+                    every += [int(x) for x in ts]
+            out[group] = (quads, min(gmsh.model.mesh.getElementQualities(every, "minSICN")))
+        return out
+
+    def nodes_on(self, test):
+        """The nodes of the open mesh whose (x, y, z) passes test."""
+        tags, coords = gmsh.model.mesh.getNodes()[:2]
+        return [coords[3 * k : 3 * k + 3] for k in range(len(tags)) if test(coords[3 * k : 3 * k + 3])]
+
+    def test_two_ringed_bars_touching(self):
+        # bar 1 below y = 5 with 2 mm along its surface, bar 2 above it with 1 mm: the shared side takes 1 mm on both
+        one, skin1 = self.ringed_bar(1, [self.BAR_40], along=2.0)
+        two, skin2 = self.ringed_bar(2, [polygon([(-20, 5), (20, 5), (20, 15), (-20, 15)])], along=1.0)
+        write_rects(self.geo("air.brep"), [(-40, -25, 80, 60)])
+        air = {"name": "Air", "mat_id": 9, "file": "geometry/air.brep", "size": 8.0}
+        r = self.run_job([one, two], air=air, extra={"skin": [skin1, skin2]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("NOTE", r.stderr)
+        self.open_msh()
+        shared = self.nodes_on(lambda p: abs(p[1] - 5) < 1e-9 and -20 - 1e-9 <= p[0] <= 20 + 1e-9)
+        self.assertEqual(len(shared), 41)  # 40 elements of 1 mm
+        stats = self.group_stats(1, 2, 9)
+        # 4 layers: bar 1 has 40 + 20 + 2 x 5 along its sides, bar 2 40 + 40 + 2 x 10
+        self.assertEqual((stats[1][0], stats[2][0]), (4 * 70, 4 * 100), stats)
+        self.assertGreater(min(stats[1][1], stats[2][1]), 0.15, stats)
+        self.assertGreater(stats[9][1], 0, stats)
+
+    def test_transfinite_edges_on_a_layer_curve(self):
+        # 11 nodes asked on the bar's bottom side: 10 quads along that piece, 0.5 mm along the others
+        edge = self.edge_item("Long", [((-20, -5, 0), (20, -5, 0))], 10)
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), job={"transfinite": {"bodies": [], "edges": [edge]}})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("NOTE", r.stderr)
+        stats = self.ring_stats()
+        self.assertEqual((stats["pieces"], stats["mixed"]), (4, 0), stats)
+        self.assertEqual(stats["quads"], 4 * (10 + 80 + 2 * 20), stats)
+        # the core's triangles grow from 0.5 mm and meet the 4 mm steps of that inset: 0.10 there (measured
+        # 2026-12-04), 0.20 in the pieces
+        self.assertGreater(stats["worst"]["pieces"], 0.15, stats)
+        self.assertGreater(min(stats["worst"]["core"], stats["worst"]["air"]), 0, stats)
+        self.open_msh()
+        self.assertEqual(len(self.nodes_on(lambda p: abs(p[1] + 5) < 1e-9 and abs(p[0]) <= 20 + 1e-9)), 11)
+        self.assertEqual(len(self.nodes_on(lambda p: abs(p[1] + 2) < 1e-9 and abs(p[0]) <= 17 + 1e-9)), 11)
+
+    def test_structured_neighbour_sets_the_count(self):
+        # a structured block 10 x 10 (5 elements a side) against the bar's right side: the piece there takes its 5
+        bar, entry = self.ringed_bar(1, [self.BAR_40])
+        write_rects(self.geo("vol_3.brep"), [(20, -5, 10, 10)])
+        write_rects(self.geo("air.brep"), [(-40, -25, 90, 50)])
+        air = {"name": "Air", "mat_id": 9, "file": "geometry/air.brep", "size": 8.0}
+        tf = {
+            "bodies": self.structured(("Block", 3)),
+            "edges": [self.edge_item("tedge_1", square_lines(20, -5, 10, 10), 5)],
+        }
+        block = self.body(3, "Block", "vol_3.brep", size=4.0)
+        r = self.run_job([bar, block], air=air, transfinite=tf, recombine=[3], extra={"skin": [entry]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("NOTE", r.stderr)
+        self.open_msh()
+        nodes1 = set(gmsh.model.mesh.getNodesForPhysicalGroup(2, 1)[0])
+        nodes3 = set(gmsh.model.mesh.getNodesForPhysicalGroup(2, 3)[0])
+        self.assertEqual(len(nodes1 & nodes3), 6, "the shared side has the block's 5 elements")
+        stats = self.group_stats(1, 3)
+        self.assertEqual(stats[3][0], 25, stats)
+        self.assertEqual(stats[1][0], 4 * (80 + 80 + 20 + 5), stats)  # the right piece takes the block's 5
+        self.assertGreater(stats[1][1], 0.15, stats)
+
+    def test_recombined_neighbour_conforms(self):
+        # a recombined block against the bar's right side sees the ring's nodes there, as the air does; with Blossom
+        # full-quad too, which halves the steps of the block's own edges only
+        bar, entry = self.ringed_bar(1, [self.BAR_40])
+        write_rects(self.geo("vol_3.brep"), [(20, -5, 10, 10)])
+        write_rects(self.geo("air.brep"), [(-40, -25, 90, 50)])
+        air = {"name": "Air", "mat_id": 9, "file": "geometry/air.brep", "size": 8.0}
+        block = self.body(3, "Block", "vol_3.brep", size=4.0)
+        for algorithm in (1, 3):  # Blossom, Blossom full-quad
+            with self.subTest(algorithm=algorithm):
+                options = {"Mesh.RecombinationAlgorithm": algorithm}
+                r = self.run_job([bar, block], air=air, recombine=[3], options=options, extra={"skin": [entry]})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("NOTE", r.stderr)
+                gmsh.initialize()
+                try:
+                    gmsh.option.setNumber("General.Terminal", 0)
+                    gmsh.open(os.path.join(self.dir, "pre_geom2D.msh"))
+                    stats = self.group_stats(1, 3)
+                    shared = set(gmsh.model.mesh.getNodesForPhysicalGroup(2, 1)[0])
+                    shared &= set(gmsh.model.mesh.getNodesForPhysicalGroup(2, 3)[0])
+                finally:
+                    gmsh.finalize()
+                self.assertEqual(stats[1][0], 4 * (80 + 80 + 20 + 20), stats)
+                self.assertGreater(min(stats[1][1], stats[3][1]), 0.15, stats)
+                self.assertEqual(len(shared), 21, "the ring's 20 steps of 0.5 mm on the shared side")
+
     # ---- sliding motion: the fixed side goes to pre_geom2D.msh, the moving side to rotor_mesh2D.msh
 
     def files(self):

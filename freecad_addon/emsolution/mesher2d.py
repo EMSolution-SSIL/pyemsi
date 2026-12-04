@@ -39,6 +39,7 @@ from meshcommon import (
     graded_ids,
     apply_quad_layers,
     apply_rings,
+    ring_counts,
     ring_entries,
     quad_layer_curves,
     along_sizes,
@@ -213,6 +214,7 @@ def build(job, folder):
         job.get("air_grading", []), graded, sizes, 2, apart
     )  # (entry, Extend field) pairs
     tf = apply_transfinite(job, mapped, body_faces, 2)
+    ring_counts(ringed, tf[0])  # a ring's layer curve with Transfinite Edges: its inset takes that count
     apply_recombine(job, body_faces, 2, tf, mapped)
     if job.get("periodic"):
         apply_periodic(job["periodic"], 2)
