@@ -470,6 +470,36 @@ def test_skin_on_a_free_object_has_no_quads(motor):
     assert free["skin"][0]["ratio"] == 1.5
 
 
+def test_skin_ring_never_in_a_symmetric_job(motor):
+    """Quad layers ticked on a cell object with corners and on a free bar: the cell job's and the free job's skin
+    entries are today's, with no "ring" key and no ring file (the ring comes to cells in stage 3)."""
+    from emsolution import geometry, validation
+
+    cell = _cell(motor)
+    bar = symcases.add_free(motor, "FreeBar", Part.makePlane(20, 10, App.Vector(120, 0, 0)), _steel(motor))
+    bodies = geometry.study_geometry(motor)[0] + objects.cell_bodies(motor)
+    assert validation.skin_ring(motor, cell, geometry.global_shape(cell), bodies, 6.0)[:2] == (None, "cell")
+    for body in (cell, bar):
+        objects.make_skin_layer(motor, [(body, "")], 2.0).QuadLayers = True
+    path = jobwriter.write_job(motor)
+    with open(path, encoding="utf-8") as fh:
+        job = json.load(fh)
+    group = objects.symmetric_groups(motor)[0]
+    today = {"depth": 2.0, "per_depth": 2.0, "ratio": 1.2, "along": 0.0, "layer": 3.0}
+    n = list(group.Cells).index(cell) + 1
+    assert job["symmetric"]["groups"][0]["job"]["skin"] == [
+        {"name": "SkinLayer", "mat_ids": [n], **today, "quads": True}
+    ]
+    (free,) = [f["job"] for f in job["symmetric"]["free"] if f["side"] == "fixed"]
+    mat_id = int(motor.MatIds[bar.Name])
+    assert free["skin"] == [{"name": "SkinLayer001", "mat_ids": [mat_id], **today, "quads": False}]
+    assert not [f for f in os.listdir(os.path.join(os.path.dirname(path), "geometry")) if "skin_ring" in f]
+
+
+def _steel(study):
+    return symcases.libraries(study)["Steel"]
+
+
 def test_refine_near_on_a_cell_and_a_free_body_goes_to_both_jobs(motor):
     body = _free_ring(motor)
     objects.make_refine_near(motor, [(_cell(motor), "Edge1"), (body, "Edge1")])

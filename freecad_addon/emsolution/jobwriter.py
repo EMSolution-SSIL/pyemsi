@@ -1,7 +1,10 @@
 """Study -> checks -> job.json + BREP files for mesher.py / mesher2d.py."""
 
 import json
+import math
 import os
+
+import Part
 
 from . import airshapes, geometry, objects, sides, sweeps, validation
 from .geometry import global_shape
@@ -405,9 +408,18 @@ def skin_entries(study, ids, quads=True, folder=None, prefix="", group=None):
     [MAT_ID, ...]}, the map refine_entries takes), in tree order. Quad layers only when quads.
     group: the Symmetric Group whose cell job this is; the faces of its cell objects toward the free side
     (validation.free_faces) are written to geometry/<prefix>skin_<item>_<body>_<n>.brep and listed in "faces" with
-    the MAT_ID of their body."""
+    the MAT_ID of their body.
+    In an ordinary 2D job (no group, quads), the first Skin Layer with Quad layers on a body that is not structured or
+    recombined lists in "ring" the body's quad-layer ring (validation.skin_ring), when it gets one: {"mat_id", "file":
+    geometry/<prefix>skin_ring_<item>_<body>.brep, a compound of its inset curves and end lines, "pieces": [{"corners":
+    four [x, y, z]}]}, in the Study's 3D coordinates. Needs folder."""
     entries = []
     swept = swept_names(study, recognised_sweeps(study, ids))
+    rings = quads and group is None and study.Dimension == "2D"
+    layered, plain, bodies = set(), set(), None  # bodies with a ticked Skin Layer; structured or recombined; meshed
+    if rings:
+        plain = {b.Name for t in objects.transfinite_bodies(study) for b, _ in objects.subs_by_body(t)}
+        plain |= {b.Name for t in objects.recombine_items(study) for b, _ in objects.subs_by_body(t)}
     for k, item in enumerate(objects.skin_layers(study), 1):
         mat_ids = [
             mat_id
@@ -438,7 +450,46 @@ def skin_entries(study, ids, quads=True, folder=None, prefix="", group=None):
                     faces += [{"mat_id": ids[body.Name][0], "file": f} for f in files]
                 if faces:
                     entries[-1]["faces"] = faces
+            if rings and item.QuadLayers:
+                found = []
+                whole = {body.Name: body for body, sub in objects.item_refs(item) if sub == "" and body.Name in ids}
+                for j, body in enumerate(whole.values(), 1):
+                    if body.Name in layered or objects.is_air(body) or body.Name in swept:
+                        continue
+                    layered.add(body.Name)
+                    if body.Name in plain:
+                        continue
+                    if bodies is None:
+                        bodies = geometry.study_geometry(study)[0] + objects.cell_bodies(study)
+                    depth = item.LayerDepth * item.SkinDepth.Value
+                    ring, _, to_3d = validation.skin_ring(study, body, global_shape(body), bodies, depth)
+                    if ring is not None:
+                        found.append(_ring_entry(folder, ring, to_3d, ids[body.Name][0], f"{prefix}skin_ring_{k}_{j}"))
+                if found:
+                    entries[-1]["ring"] = found
     return entries
+
+
+def _ring_entry(folder, ring, to_3d, mat_id, name):
+    """The "ring" entry of a body (skin_entries): its inset curves (real lines and arcs) and end lines written as one
+    compound to geometry/<name>.brep, its pieces' corners in 3D."""
+    edges = []
+    for seg in ring.inner:
+        if seg.kind == "arc":
+            (cx, cy), r = seg.centre, math.dist(seg.start, seg.centre)
+            a0 = math.atan2(seg.start[1] - cy, seg.start[0] - cx)
+            a1 = math.atan2(seg.end[1] - cy, seg.end[0] - cx)
+            sweep = ((a1 - a0) if seg.ccw else (a0 - a1)) % (2 * math.pi)  # below pi: skinring splits longer arcs
+            mid = a0 + (sweep / 2 if seg.ccw else -sweep / 2)
+            middle = to_3d((cx + r * math.cos(mid), cy + r * math.sin(mid)))
+            edges.append(Part.Arc(to_3d(seg.start), middle, to_3d(seg.end)).toShape())
+        else:
+            edges.append(Part.LineSegment(to_3d(seg.start), to_3d(seg.end)).toShape())
+    edges += [Part.LineSegment(to_3d(a), to_3d(b)).toShape() for a, b in ring.ends]
+    rel = f"geometry/{name}.brep"
+    Part.Compound(edges).exportBrep(os.path.join(folder, rel))
+    pieces = [{"corners": [list(to_3d(c)) for c in piece.corners]} for piece in ring.pieces]
+    return {"mat_id": mat_id, "file": rel, "pieces": pieces}
 
 
 def write_slides(study, folder, job):
@@ -786,7 +837,7 @@ def _write_job(study):
         grading = air_grading_entries(study, refine_ids)
         if grading:
             job["air_grading"] = grading
-        skin = skin_entries(study, refine_ids)
+        skin = skin_entries(study, refine_ids, folder=folder)
         if skin:
             job["skin"] = skin
         if sliding:

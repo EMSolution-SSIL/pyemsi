@@ -3157,6 +3157,147 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(self.ring_of(wire)[:2], (None, None))
         self.assertFalse(self.skin_texts(item))
 
+    def ring_file(self, entry):
+        return Part.read(os.path.join(jobwriter.scratch_folder(self.study), entry["file"]))
+
+    def test_skin_job_has_ring_for_a_bar(self):
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10, App.Vector(-20, -5, 0)))
+        self.air_around()
+        self.quad_skin(bar)
+        job = self.read_job()
+        (skin,) = job["skin"]
+        (ring,) = skin["ring"]
+        (body,) = job["bodies"]
+        self.assertEqual(ring["mat_id"], body["mat_id"])
+        self.assertEqual(ring["file"], "geometry/skin_ring_1_1.brep")
+        self.assertEqual(len(ring["pieces"]), 4)
+        bottom = [[-20, -5, 0], [20, -5, 0], [17, -2, 0], [-17, -2, 0]]
+        for got, want in zip(ring["pieces"][0]["corners"], bottom):
+            self.assertAlmostEqual(math.dist(got, want), 0, places=9)
+        for piece in ring["pieces"]:
+            self.assertEqual(len(piece["corners"]), 4)
+            self.assertTrue(all(len(c) == 3 and c[2] == 0 for c in piece["corners"]))
+        shape = self.ring_file(ring)
+        self.assertEqual(len(shape.Edges), 8)  # 4 inset lines and 4 mitres
+        self.assertTrue(all(isinstance(e.Curve, (Part.Line, Part.LineSegment)) for e in shape.Edges))
+        points = {tuple(round(c, 9) + 0.0 for c in v.Point) for v in shape.Vertexes}
+        corners = {(x, y, 0.0) for x in (-20.0, 20.0) for y in (-5.0, 5.0)}
+        inset = {(x, y, 0.0) for x in (-17.0, 17.0) for y in (-2.0, 2.0)}
+        self.assertEqual(points, corners | inset)
+
+    def test_skin_job_ring_with_arcs(self):
+        """A D shape (a half disc r 10 on its flat side): the inset of its arc is two real arcs r 7 (the 180° arc is
+        split), not a polyline."""
+        self.make_2d_study()
+        half = Part.Face(
+            Part.Wire(
+                [Part.makeCircle(10, App.Vector(), App.Vector(0, 0, 1), 0, 180), Part.makeLine((-10, 0, 0), (10, 0, 0))]
+            )
+        )
+        body = self.shape_body("Half", half)
+        self.air_around()
+        self.quad_skin(body)
+        (ring,) = self.read_job()["skin"][0]["ring"]
+        shape = self.ring_file(ring)
+        arcs = [e for e in shape.Edges if isinstance(e.Curve, Part.Circle)]
+        self.assertEqual(len(arcs), 2)
+        for arc in arcs:
+            self.assertAlmostEqual(arc.Curve.Radius, 7, places=9)
+            self.assertLess(arc.Curve.Center.Length, 1e-9)
+        # the inset arc runs between its meetings with the inset line y = 3
+        self.assertAlmostEqual(sum(a.Length for a in arcs), 7 * (math.pi - 2 * math.asin(3 / 7)), places=9)
+        self.assertEqual(len(ring["pieces"]), 3)
+
+    def test_skin_job_ring_in_the_zx_plane(self):
+        """A bar in the plane y = 0: the ring's file and corners are in 3D, on the bar."""
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10, App.Vector(), App.Vector(0, -1, 0)))
+        self.quad_skin(bar)
+        (ring,) = self.read_job()["skin"][0]["ring"]
+        self.assertEqual(len(ring["pieces"]), 4)
+        for piece in ring["pieces"]:
+            for corner in piece["corners"]:
+                self.assertEqual(corner[1], 0)
+                self.assertLess(bar.Shape.distToShape(Part.Vertex(App.Vector(*corner)))[0], 1e-9)
+        shape = self.ring_file(ring)
+        self.assertEqual(len(shape.Edges), 8)
+        for v in shape.Vertexes:
+            self.assertLess(bar.Shape.distToShape(v)[0], 1e-9)
+        outline = bar.Shape.Faces[0].OuterWire
+        points = {tuple(round(c, 9) + 0.0 for c in v.Point) for v in shape.Vertexes}
+        depths = sorted(round(outline.distToShape(Part.Vertex(*p))[0], 9) for p in points)
+        self.assertEqual(depths, [0] * 4 + [3] * 4)  # the bar's corners and the inset's, 3 mm inside
+
+    def test_skin_job_ring_only_in_the_first_ticked_layer(self):
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10))
+        self.air_around()
+        first = objects.make_skin_layer(self.study, [(bar, "")], 1.0)
+        second, third = self.quad_skin(bar), self.quad_skin(bar)
+        skins = self.read_job()["skin"]
+        self.assertEqual(["ring" in s for s in skins], [False, True, False])
+        self.assertEqual(skins[1]["ring"][0]["file"], "geometry/skin_ring_2_1.brep")
+        first.QuadLayers = True
+        self.assertEqual(["ring" in s for s in self.read_job()["skin"]], [True, False, False])
+        self.assertTrue(second.QuadLayers and third.QuadLayers)
+
+    def assert_no_ring(self, quads=True):
+        """The job's one skin entry is today's (no "ring" key) and no ring file is written."""
+        job = self.read_job()
+        mat_id = (job.get("bodies") or job.get("volumes"))[0]["mat_id"]
+        want = {
+            "name": "SkinLayer",
+            "mat_ids": [mat_id],
+            "depth": 1.0,
+            "per_depth": 2.0,
+            "ratio": 1.2,
+            "along": 0.0,
+            "layer": 3.0,
+            "quads": quads,
+        }
+        self.assertEqual(job["skin"], [want])
+        self.assertFalse([f for f in os.listdir(self.scratch("geometry")) if f.startswith("skin_ring")])
+
+    def no_ring_bar(self, width=10):
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, width, App.Vector(-20, -5, 0)))
+        self.air_around()
+        return bar, self.quad_skin(bar)
+
+    def test_skin_job_has_no_ring_for_a_round_wire(self):
+        self.make_2d_study()
+        wire = self.disk("Wire", 5)
+        self.air_around()
+        self.quad_skin(wire)
+        self.assert_no_ring()
+
+    def test_skin_job_has_no_ring_with_the_tick_off(self):
+        _, item = self.no_ring_bar()
+        item.QuadLayers = False
+        self.assert_no_ring(quads=False)
+
+    def test_skin_job_has_no_ring_for_a_refused_bar(self):
+        self.no_ring_bar(4)  # 40 x 4 with a 3 mm layer: too deep
+        self.assert_no_ring()
+
+    def test_skin_job_has_no_ring_for_a_recombined_bar(self):
+        bar, _ = self.no_ring_bar()
+        objects.make_recombine(self.study, [bar])
+        self.doc.recompute()
+        self.assert_no_ring()
+
+    def test_skin_job_has_no_ring_for_a_structured_bar(self):
+        bar, _ = self.no_ring_bar()
+        objects.make_transfinite_body(self.study, [bar])
+        objects.make_transfinite_edges(self.study, 6, [(bar, f"Edge{k}") for k in range(1, 5)])
+        self.doc.recompute()
+        self.assert_no_ring()
+
+    def test_skin_job_has_no_ring_in_3d(self):
+        self.quad_skin(self.box("A"))
+        self.assert_no_ring()
+
     def test_layer_edges_without_air(self):
         self.make_2d_study()
         bar = self.shape_body("Bar", Part.makePlane(40, 10))
