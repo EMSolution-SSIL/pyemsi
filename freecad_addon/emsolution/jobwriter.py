@@ -418,6 +418,7 @@ def skin_entries(study, ids, quads=True, folder=None, prefix="", group=None):
     swept = swept_names(study, recognised_sweeps(study, ids))
     rings = quads and study.Dimension == "2D"
     layered, plain, bodies = set(), set(), None  # bodies with a ticked Skin Layer; structured or recombined; meshed
+    known = None  # validation.ring_context, made with bodies
     if rings:
         plain = {b.Name for t in objects.transfinite_bodies(study) for b, _ in objects.subs_by_body(t)}
         plain |= {b.Name for t in objects.recombine_items(study) for b, _ in objects.subs_by_body(t)}
@@ -462,9 +463,11 @@ def skin_entries(study, ids, quads=True, folder=None, prefix="", group=None):
                         continue
                     if bodies is None:
                         bodies = geometry.study_geometry(study)[0] + objects.cell_bodies(study)
+                        known = validation.ring_context(study, bodies)
                     depth = item.LayerDepth * item.SkinDepth.Value
                     first = item.SkinDepth.Value / item.ElementsPerDepth if item.ElementsPerDepth > 0 else 0.0
-                    ring, _, to_3d = validation.skin_ring(study, body, global_shape(body), bodies, depth, first)
+                    shape = global_shape(body)
+                    ring, _, to_3d = validation.skin_ring(study, body, shape, bodies, depth, first, known)
                     if ring is not None:
                         found.append(_ring_entry(folder, ring, to_3d, ids[body.Name][0], f"{prefix}skin_ring_{k}_{j}"))
                 if found:

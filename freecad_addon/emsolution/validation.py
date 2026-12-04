@@ -402,6 +402,7 @@ def _skin_layers(study, included, bodies, r, sections=None):
             if sub == "":
                 ticked.setdefault(b.Name, s)
     ringed = set()  # the bodies with a quad-layer ring whose finer picks _finer_picks has looked at
+    known = None  # ring_context, made for the first body that asks for a ring
     for s in objects.skin_layers(study):
         if not any(b.Name in included for b, _ in s.References):
             continue
@@ -545,7 +546,8 @@ def _skin_layers(study, included, bodies, r, sections=None):
                     continue
                 r.warning(f"Skin Layer {s.Label}: {text}", s, [(b, "")])
             elif ticked.get(b.Name) is s:  # only the first ticked Skin Layer decides the ring
-                ring, reason, _ = skin_ring(study, b, shape, bodies, layer, depth / s.ElementsPerDepth)
+                known = known or ring_context(study, bodies)
+                ring, reason, _ = skin_ring(study, b, shape, bodies, layer, depth / s.ElementsPerDepth, known)
                 if reason:
                     r.warning(f"Skin Layer {s.Label}: {name} {RING_REASONS[reason]}", s, [(b, "")])
                 elif ring and b.Name not in ringed:
@@ -1092,13 +1094,49 @@ RING_REASONS = {  # why a 2D body with corners gets no quad-layer ring (skin_rin
 SNAP = 1e-7  # mm: end points of a body's edges closer than this are one point of its outline (skin_ring)
 
 
-def layer_edges(study, body, shape, bodies):
+def ring_context(study, bodies):
+    """What skin_ring reads of the Study that is the same for every body: its plane (airshapes.study_plane) and the
+    global shape of each of bodies; the Air Region's shape and the bodies' vertices are added when first asked for. A
+    caller with many bodies makes it once and passes it as known."""
+    return {"plane": airshapes.study_plane(study), "shapes": {o.Name: geometry.global_shape(o) for o in bodies}}
+
+
+def _known_shape(known, obj):
+    if obj.Name not in known["shapes"]:
+        known["shapes"][obj.Name] = geometry.global_shape(obj)
+    return known["shapes"][obj.Name]
+
+
+def _known_points(known, obj):
+    """The vertices of obj's global shape, as App.Vector."""
+    points = known.setdefault("points", {})
+    if obj.Name not in points:
+        points[obj.Name] = [v.Point for v in _known_shape(known, obj).Vertexes]
+    return points[obj.Name]
+
+
+def _known_air(study, known):
+    """The Air Region's shape in the Study's plane, or None when there is none or it cannot be made (_air reports
+    it)."""
+    if "air" not in known:
+        known["air"] = None
+        airs = objects.air_regions(study)
+        if airs:
+            try:
+                known["air"] = airshapes.air_shape(airs[0], known["plane"])
+            except ValueError:
+                pass
+    return known["air"]
+
+
+def layer_edges(study, body, shape, bodies, known=None):
     """[(edge, is a layer edge)] for every edge of a 2D body's boundary longer than the tolerance, as the mesher reads
     the surface (meshcommon.real_boundary). A layer edge is shared with another meshed body, or lies inside the Air
     Region's face (not on its outline); in a Study with no Air Region every edge of a body outside the Symmetric
     Groups is a layer edge (the mesher's bare model). For a cell object the edges it shares with the other cell
     objects of its groups (each stretch against one of them) and its edges toward the free side (free_faces), as its
-    cell job sees them: an edge on a seam or against a copy is a cut."""
+    cell job sees them: an edge on a seam or against a copy is a cut. known: ring_context's."""
+    known = known or ring_context(study, bodies)
     tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
     outline = None
     airs = objects.air_regions(study)
@@ -1108,14 +1146,11 @@ def layer_edges(study, body, shape, bodies):
     bare = not cells and not airs
     if cells:
         bodies = [o for o in bodies if o.Name in cells]
-    elif airs:
-        try:
-            outline = Part.Compound(airshapes.air_shape(airs[0], airshapes.study_plane(study)).Edges)
-        except ValueError:  # _air reports it
-            pass
+    elif airs and _known_air(study, known) is not None:
+        outline = Part.Compound(known["air"].Edges)
     box = shape.BoundBox
     box.enlarge(tol)
-    others = [geometry.global_shape(o) for o in bodies if o.Name != body.Name]
+    others = [_known_shape(known, o) for o in bodies if o.Name != body.Name]
     others = [o for o in others if box.intersect(o.BoundBox)]
     face_edges = [e for f in shape.Faces for e in f.Edges]
     edges = [e for e in shape.Edges if e.Length > tol and sum(e.isSame(f) for f in face_edges) == 1]  # the boundary
@@ -1157,7 +1192,7 @@ def _sharp(study, body, shape, bodies, layer, edges=None):
     return False
 
 
-def skin_ring(study, body, shape, bodies, depth, first=0.0):
+def skin_ring(study, body, shape, bodies, depth, first=0.0, known=None):
     """The quad-layer ring of a 2D body with corners (design rules 2 to 9), as (ring, reason, to_3d): (ring, None, _)
     when the body gets it; (None, reason, _) when it has corners but no ring, reason a key of RING_REASONS; (None,
     None, _) when its layer edges are smooth (_sharp false) or it has none. depth: the layer depth, LayerDepth *
@@ -1168,9 +1203,11 @@ def skin_ring(study, body, shape, bodies, depth, first=0.0):
     the cell lies; after the rules above it is refused with "row", "copy" or "ends" (_cell_ring). A 2D Study lies in
     the plane z = 0 or y = 0 (airshapes.study_plane): the ring is in that plane's coordinates, (x, y) or (z, x), and
     to_3d((u, v)) gives the App.Vector of a point of it. The quad-layer conditions of rule 1 (the first Skin Layer with
-    the tick, not structured, recombined or a free object) are the caller's."""
-    to_2d, to_3d = _plane_maps(airshapes.study_plane(study))
-    edges = layer_edges(study, body, shape, bodies)
+    the tick, not structured, recombined or a free object) are the caller's. known: ring_context's, from a caller
+    that asks for many bodies."""
+    known = known or ring_context(study, bodies)
+    to_2d, to_3d = _plane_maps(known["plane"])
+    edges = layer_edges(study, body, shape, bodies, known)
     if not _sharp(study, body, shape, bodies, depth, edges):
         return None, None, to_3d
     if first > depth * (1 + 1e-9):  # meshcommon.ring_steps makes no step
@@ -1190,12 +1227,12 @@ def skin_ring(study, body, shape, bodies, depth, first=0.0):
         why = _cell_ring(body, shape, edges, ring, to_3d, copies)
         if why:
             return None, why, to_3d
-        if _corner_inside(study, body, shape, bodies, edges, (groups, copies)):
+        if _corner_inside(study, body, shape, bodies, edges, known, (groups, copies)):
             return None, "split", to_3d
         return ring, None, to_3d
     if _ends_on_period(study, shape, edges):
         return None, "period", to_3d
-    if _corner_inside(study, body, shape, bodies, edges):
+    if _corner_inside(study, body, shape, bodies, edges, known):
         return None, "split", to_3d
     return ring, None, to_3d
 
@@ -1280,9 +1317,9 @@ def _cell_ring(body, shape, edges, ring, to_3d, copies):
     return None
 
 
-def _corner_inside(study, body, shape, bodies, edges, cell=None):
+def _corner_inside(study, body, shape, bodies, edges, known, cell=None):
     """True when a vertex of another meshed body (bodies) or of the Air Region's outline lies on a layer edge of the 2D
-    body (edges: layer_edges'), not at one of its ends. cell: (groups, copies) for a cell object (copies:
+    body (edges: layer_edges'; known: ring_context's), not at one of its ends. cell: (groups, copies) for a cell object (copies:
     _cell_copies'), whose cell job holds neither the Air Region nor the free objects: there the vertices of the other
     cell objects of its groups where they are drawn count, and the ends of each stretch of a layer edge that a copy of
     a cell object lies against; and a cut (not a layer edge) with a stretch against another cell object where it is
@@ -1294,21 +1331,17 @@ def _corner_inside(study, body, shape, bodies, edges, cell=None):
     if cell:
         groups, copies = cell
         others = {c.Name: c for g in groups for c in g.Cells if c.Name != body.Name}
-        shapes = [geometry.global_shape(o) for o in others.values()]
+        shapes = [_known_shape(known, o) for o in others.values()]
         if any(_shared_edges(e, s, tol) for e, real in edges if not real for s in shapes):
             return True
-        points = [v.Point for s in shapes for v in s.Vertexes]
+        points = [p for o in others.values() for p in _known_points(known, o)]
         for e, real in edges:
             if real:
                 points += [v.Point for _, s, _ in copies for x in _shared_edges(e, s, tol) for v in x.Vertexes]
     else:
-        points = [v.Point for o in bodies if o.Name != body.Name for v in geometry.global_shape(o).Vertexes]
-        airs = objects.air_regions(study)
-        if airs:
-            try:
-                points += [v.Point for v in airshapes.air_shape(airs[0], airshapes.study_plane(study)).Vertexes]
-            except ValueError:  # _air reports it
-                pass
+        points = [p for o in bodies if o.Name != body.Name for p in _known_points(known, o)]
+        if _known_air(study, known) is not None:
+            points += [v.Point for v in known["air"].Vertexes]
     points = [p for p in points if box.isInside(p)]
     for e, real in edges:
         if not real:
