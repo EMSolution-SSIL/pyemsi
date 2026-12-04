@@ -21,6 +21,7 @@ from meshcommon import face_normal, plane_normal
 from meshcommon import air_items
 from meshcommon import AirFailed, PyramidsFailed
 from meshcommon import AlongFailed, along_note, along_again
+from meshcommon import RingFailed, ring_note, ring_again
 from meshcommon import retry_note, _noted
 import meshfrozen
 import meshsym
@@ -574,13 +575,15 @@ def _build_cell(group, contacts, folder, build, dim):
 # meshlayers.apply_layers's, for generate (layer_done: for meshcommon.check_along)
 LAYER_KEYS = ("layer_tags", "layer_hidden", "layered", "layer_seams", "layer_done")
 ALONG_KEYS = ("along", "along_tags", "along_quads", "along_notes")  # the build's, for meshcommon.check_along
+RING_KEYS = ("ringed", "ring_misfit")  # meshcommon.apply_rings's, for generate and check_along
 
 
 def _with_swept(group, built):
     """group, its cell job given the hand-made mesh of its swept cells and the prism layers of its cells that
     build(built) made (meshsweep.apply_swept's swept_tags and swept_add, meshlayers.apply_layers's LAYER_KEYS): build
     works on a copy of the job, and generate needs them; also the MAT_IDs given the size along the surface (ALONG_KEYS),
-    for its check. They are the same objects: the add closures read the lists of the built job, which _layer_seams
+    for its check, and the quad-layer rings built or not fitted (RING_KEYS), for generate's RingFailed and the check of
+    their pieces. They are the same objects: the add closures read the lists of the built job, which _layer_seams
     fills. A swept entry left without its mesh would be meshed in tetrahedra, silently: that is refused (a layered cell
     may fall back, with a note)."""
     swept = group["job"].get("swept", [])
@@ -597,6 +600,7 @@ def _with_swept(group, built):
         carried.update({k: built[k] for k in LAYER_KEYS}, swept_add=built["swept_add"])
     if built.get("along"):  # for meshcommon.check_along after generate
         carried.update({k: built[k] for k in ALONG_KEYS if k in built})
+    carried.update({k: built[k] for k in RING_KEYS if built.get(k)})
     return dict(group, job=dict(group["job"], **carried)) if carried else group
 
 
@@ -750,7 +754,7 @@ def _generate_cell(group, job, dim, late=None):
     settings["swept_group"] = group["name"]  # a failure around its swept cells names the group, not the air
     try:
         generate(settings, dim)
-    except AlongFailed as failed:
+    except (AlongFailed, RingFailed) as failed:
         failed.group = group["name"]  # its MAT_IDs are the cell's own: _mesh_retried keeps them per group
         raise
     except Exception as err:
@@ -787,11 +791,15 @@ def mesh_cell(group, job, folder, build, dim, slide=None):
     Returns Copied: the joined nodes V, the elements of each (row, copy), the cell boundary patches that land on an
     excitation, copied with their copy, whether the cell reaches the sliding interface slide, the contact table of the
     group and the area its copies must share (_expected_area). The cell MAT_IDs whose size along the surface failed on
-    an earlier pass (job["along_off"]: {group name: [MAT_IDs]}, _mesh_retried's) go to the cell job before its build."""
+    an earlier pass (job["along_off"]: {group name: [MAT_IDs]}, _mesh_retried's) go to the cell job before its build;
+    so do those whose quad-layer ring failed (job["ring_off"], the same form)."""
     contacts = None
     off = job.get("along_off", {}).get(group["name"])
     if off:
         group = dict(group, job=dict(group["job"], along_off=off))
+    off = job.get("ring_off", {}).get(group["name"])
+    if off:
+        group = dict(group, job=dict(group["job"], ring_off=off))
     gmsh.model.add(f"cell_{group['name']}")
     try:
         if len(group["transforms"]) > 1 or len(group["cells"]) > 1:
@@ -1853,6 +1861,24 @@ def _side_pool(side, groups_, copied, wholes, offsets):
     return V, pool, tags
 
 
+@contextmanager
+def _ring_net(group, job):
+    """The net of a cell job with quad-layer rings (its skin entries' "ring") that are not all in the group's
+    job["ring_off"]: a JobError, or gmsh's own Exception, raised while its cell is built, paired and meshed or while its
+    copies are checked becomes RingFailed for every one of them not yet off, so _mesh_retried meshes the job again
+    without them (graded triangles) before an error is shown: the pass without them gives it, if it was not theirs.
+    AlongFailed and RingFailed keep their own path; with no ring, or all off, every error passes through."""
+    off = job.get("ring_off", {}).get(group["name"], [])
+    rings = {r["mat_id"]: e["name"] for e in group["job"].get("skin", []) for r in e.get("ring", [])}
+    rings = {m: name for m, name in rings.items() if m not in off}
+    try:
+        yield
+    except Exception as err:
+        if rings and (isinstance(err, JobError) or type(err) is Exception):
+            raise RingFailed(rings, group=group["name"]) from err
+        raise
+
+
 def mesh(job, folder, build, dim):
     """Mesh the cell of every group, copy it, check the copies, mesh the free objects around them and put them all in
     model "full" (current): one entity per (side, MAT_ID) and per (side, SMAT_ID). Returns a Model."""
@@ -1860,16 +1886,17 @@ def mesh(job, folder, build, dim):
     slide = symmetric.get("slide")
     copied, wholes = [], []
     for group in symmetric["groups"]:
-        one = mesh_cell(group, job, folder, build, dim, slide)
-        every = list(one.elements.values())
-        whole = meshfrozen.boundary(one.V, every, dim)
-        if whole.over_used:
-            where = _where(one.V, every, dim)
-            raise JobError(
-                f"the copies of {group['name']} do not fit: a face has more than two elements near ({where})"
-            )
-        if one.contacts is not None:
-            _check_contacts(group, one, whole, dim, folder)
+        with _ring_net(group, job):
+            one = mesh_cell(group, job, folder, build, dim, slide)
+            every = list(one.elements.values())
+            whole = meshfrozen.boundary(one.V, every, dim)
+            if whole.over_used:
+                where = _where(one.V, every, dim)
+                raise JobError(
+                    f"the copies of {group['name']} do not fit: a face has more than two elements near ({where})"
+                )
+            if one.contacts is not None:
+                _check_contacts(group, one, whole, dim, folder)
         copied.append(one)
         wholes.append(whole)
     sides = [{"side": s} for s in ("fixed", "moving")]
@@ -1933,12 +1960,14 @@ def _mesh_retried(job_path, job, folder, build, dim):
     apex pushed out (meshed again without) or fail on the air (its result differs from run to run: meshed once more),
     each time on a fresh gmsh and the job read anew. At most three passes, and one more for each failure of the size
     along the surface (meshcommon.AlongFailed, not counted: its cell MAT_IDs stay in job["along_off"], per group, for
-    every later pass, and cannot fail again). Returns (job, Model). The notes are in the prism layers' words when the
+    every later pass, and cannot fail again) and for each failure of a quad-layer ring (meshcommon.RingFailed, the same
+    way in job["ring_off"]; _ring_net's too). Returns (job, Model). The notes are in the prism layers' words when the
     groups have prism layers and no swept cell."""
     groups = [g["job"] for g in job["symmetric"]["groups"]]
     layers = not any(g.get("swept") for g in groups) and any(e.get("quads") for g in groups for e in g.get("skin", []))
     retried = False
-    kept = {}  # "along_off": {group name: [cell MAT_IDs]}, their size along the surface failed
+    # "along_off": {group name: [cell MAT_IDs]}, their size along the surface failed; "ring_off": their ring failed
+    kept = {}
     while True:
         try:
             return job, mesh(job, folder, build, dim)
@@ -1961,6 +1990,19 @@ def _mesh_retried(job_path, job, folder, build, dim):
                 raise JobError(along_again(name, m)) from failed
             for m, name in new.items():
                 _note(along_note(name, m))
+            off += list(new)
+            extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
+        except RingFailed as failed:
+            if failed.group is None:  # not a cell's: nothing to turn off
+                raise
+            off = kept.setdefault("ring_off", {}).setdefault(failed.group, [])
+            new = {int(m): name for m, name in failed.failed.items() if int(m) not in off}
+            if not new:  # its ring is off already: meshing again would fail the same way
+                m, name = next(iter(failed.failed.items()))
+                raise JobError(ring_again(name, m)) from failed
+            for m, name in new.items():
+                if not failed.noted:
+                    _note(ring_note(name, m))
             off += list(new)
             extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
         terminal = gmsh.option.getNumber("General.Terminal")

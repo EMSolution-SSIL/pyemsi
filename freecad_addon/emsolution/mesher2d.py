@@ -189,7 +189,8 @@ def build(job, folder):
     off = job.get("along_off", ())
     rings = {(k, r["mat_id"]): r["pieces"] for k, r, _ in ring_spans}  # the quad-layer rings of cornered bodies
     long = {} if apart else along_sizes(skins, sizes, [m for _, m in rings], off)
-    ringed, job["ring_misfit"] = apply_rings(skins, body_faces, rings, bare, long)  # misfit: generate raises RingFailed
+    free = {m: skin_faces.get((k, m), {}).get(1, []) for k, m in rings}  # a cell's edges toward the free side
+    ringed, job["ring_misfit"] = apply_rings(skins, body_faces, rings, bare, long, free)  # misfit: RingFailed
     plan = {m: ringed.get(m) for _, m in rings}  # None: the ring was dropped, graded triangles
     curves = {}  # {MAT_ID: layer curves}, looked for only when a skin has a size along the surface
     if not apart and any(e.get("along", 0) > 0 for e in skins):

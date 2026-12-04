@@ -11,8 +11,13 @@ import unittest
 
 import gmsh
 import numpy as np
+import pytest
+
+import FreeCAD as App
 
 from emsolution import meshfrozen
+from emsolution import objects
+from . import symcases
 from .test_mesher import MESHER, write_line, write_point
 from .test_mesher import assert_like_today
 from .test_mesher2d import MESHER2D, clockwise, turn_over, write_arc, write_sectors, add_sector
@@ -20,6 +25,7 @@ from .test_mesher2d import write_rects as write_plane_rects
 from .test_meshsym import chain, compose, mesh_check, mirror_line, rotation
 from .test_meshsym3d import mesh_check_3d, slide_nodes, surface_group, write_face, write_sector_solids
 from .meshreport import groups
+from .test_symmetric_study import _case, _poly, _ring_bodies
 
 sys.path.insert(0, os.path.dirname(MESHER))  # meshgroups imports its neighbours by bare name, as in the mesher process
 import meshcommon  # noqa: E402 - needs the path above
@@ -2498,6 +2504,312 @@ class RefinementFieldsTest(unittest.TestCase):
         made = meshcommon.apply_refinements(items, {}, 3)
         self.assertEqual([e["name"] for e, _ in made], ["A", "B"])
         self.assertTrue(all(gmsh.model.mesh.field.getType(f) == "Distance" for _, f in made))
+
+
+# ---- the quad-layer ring of a cornered cell object (skin corner layers, stage 3): Studies of the plan's geometry table
+# (test_symmetric_study._case: δ 1, 2 per δ, 3 δ deep, ratio 1.2, conductor size 4, iron 8), their jobs written by the
+# job writer, the ring put into the cell job by ring_cell_job, meshed in this process (meshgroups.run)
+
+RING_NOTE = "Skin Layer {}: MAT_ID {} got no clean quad layers at its corners; meshed again with graded triangles"
+FIT_NOTE = "Skin Layer {}: MAT_ID {}: the quad-layer ring did not fit the meshed geometry; graded triangles instead"
+
+
+def _forced_ring(study, body, depth):
+    """The ring skinring.build makes of body's outline, its layer edges as Validate reads them (validation.skin_ring
+    without its refusals): (ring, to_3d)."""
+    from emsolution import airshapes, geometry, skinring, validation
+
+    shape = geometry.global_shape(body)
+    to_2d, to_3d = validation._plane_maps(airshapes.study_plane(study))
+    edges = validation.layer_edges(study, body, shape, _ring_bodies(study))
+    loops = validation._ring_loops(shape.Faces[0], lambda e: any(real and e.isSame(x) for x, real in edges), to_2d)
+    return skinring.build(loops, depth), to_3d
+
+
+def ring_cell_job(study, bodies, forced=False):
+    """Write study's job with the job writer and give each of bodies (cell objects with the ticked Skin Layer) its
+    quad-layer ring in its cell job, as the job writer gives a body of an ordinary job: validation.skin_ring's ring,
+    written by jobwriter._ring_entry into the whole-body skin entry of its cell MAT_ID. forced: a body that skin_ring
+    refuses gets the ring skinring.build makes of its outline all the same (_forced_ring). A copy of the job without
+    its rings is written beside it. Returns (the job's path, the copy's path, {body Name: (group name, cell MAT_ID)})."""
+    from emsolution import geometry, jobwriter, validation
+
+    path = jobwriter.write_job(study)
+    folder = os.path.dirname(path)
+    with open(path, encoding="utf-8") as fh:
+        job = json.load(fh)
+    today = os.path.join(folder, "job_today.json")
+    with open(today, "w", encoding="utf-8") as fh:
+        json.dump(job, fh)
+    (item,) = objects.skin_layers(study)
+    depth, first = item.LayerDepth * item.SkinDepth.Value, item.SkinDepth.Value / item.ElementsPerDepth
+    groups_ = objects.symmetric_groups(study)
+    where = {}
+    for body in bodies:
+        k, group = next((k, g) for k, g in enumerate(groups_) if body in g.Cells)
+        cell_job = job["symmetric"]["groups"][k]["job"]
+        m = list(group.Cells).index(body) + 1
+        ring, reason, to_3d = validation.skin_ring(
+            study, body, geometry.global_shape(body), _ring_bodies(study), depth, first
+        )
+        if ring is None:
+            assert forced and reason, (body.Name, reason)
+            ring, to_3d = _forced_ring(study, body, depth)
+        entry = next(e for e in cell_job["skin"] if m in e["mat_ids"])
+        name = f"g{k + 1}_skin_ring_test_{m}"
+        entry.setdefault("ring", []).append(jobwriter._ring_entry(folder, ring, to_3d, m, name))
+        where[body.Name] = (job["symmetric"]["groups"][k]["name"], m)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(job, fh)
+    return path, today, where
+
+
+@pytest.fixture
+def cell_ring_doc(tmp_path):
+    doc = App.newDocument("CellRingMesh")
+    yield doc, str(tmp_path / "ring.FCStd")
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+
+
+@pytest.fixture
+def cell_spy(monkeypatch):
+    """Records each pass's job["ring_off"] (one entry per mesh_cell: (group name, ring_off)), the build rounds per
+    group (prepare_images) and, after each cell is meshed, per MAT_ID with a ring: its pieces' element types, their
+    lowest minSICN and the nodes of its ends on the cell's boundary."""
+    seen = {"passes": [], "rounds": {}, "cells": []}
+    real_cell, real_generate, real_prepare = meshgroups.mesh_cell, meshgroups._generate_cell, meshgroups.prepare_images
+
+    def mesh_cell(group, job, *args, **kw):
+        seen["passes"].append((group["name"], json.loads(json.dumps(job.get("ring_off")))))
+        return real_cell(group, job, *args, **kw)
+
+    def prepare_images(group, *args, **kw):
+        seen["rounds"][group["name"]] = seen["rounds"].get(group["name"], 0) + 1
+        return real_prepare(group, *args, **kw)
+
+    def generate_cell(group, job, dim, late=None):
+        real_generate(group, job, dim, late)
+        ringed = {}
+        for m, ring in group["job"].get("ringed", {}).items():
+            types = [list(gmsh.model.mesh.getElements(2, f)[0]) for f in ring["pieces"]]
+            ends = []
+            for c, _ in ring["ends"]:
+                if len(gmsh.model.getAdjacencies(1, c)[0]) == 1:  # on the cell's boundary, not a mitre
+                    ends += list(np.reshape(gmsh.model.mesh.getNodes(1, c, includeBoundary=True)[1], (-1, 3)))
+            ringed[m] = {"types": types, "worst": meshcommon._worst(2, ring["pieces"]), "ends": ends}
+        seen["cells"].append({"group": group["name"], "ringed": ringed})
+
+    monkeypatch.setattr(meshgroups, "mesh_cell", mesh_cell)
+    monkeypatch.setattr(meshgroups, "prepare_images", prepare_images)
+    monkeypatch.setattr(meshgroups, "_generate_cell", generate_cell)
+    return seen
+
+
+def mesh_in_process(path):
+    """Mesh the job at path as the mesher does (meshgroups.run, mesher2d.build). Returns the mesh file's path."""
+    import mesher2d
+
+    return meshgroups.run(path, mesher2d.build)["mesh_file"]
+
+
+def mesh_stats(path):
+    """{"elements", "quads", "worst" minSICN} of the 2D elements of a mesh file."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.open(path)
+        types, tags, _ = gmsh.model.mesh.getElements(2)
+        every = [int(t) for ts in tags for t in ts]
+        quads = sum(len(ts) for t, ts in zip(types, tags) if t == meshcommon.QUAD)
+        return {"elements": len(every), "quads": quads, "worst": min(gmsh.model.mesh.getElementQualities(every))}
+    finally:
+        gmsh.finalize()
+
+
+def _last_cells(seen):
+    """{group name: the ringed MAT_IDs of the cell's last pass}."""
+    return {c["group"]: c["ringed"] for c in seen["cells"]}
+
+
+def _passes(seen, group):
+    return [off for name, off in seen["passes"] if name == group]
+
+
+def _ring_case(cell_ring_doc, name, along=0.0):
+    doc, file = cell_ring_doc
+    study, feats, item = _case(doc, name)
+    item.SurfaceSize = along
+    symcases.finish(study, file)
+    bodies = [feats[n] for n in (("LowerCell", "UpperCell") if name == "D" else ("BarCell",))]
+    return study, bodies, item
+
+
+@pytest.mark.parametrize("name", ["A", "B", "C", "D", "F_air", "G"])
+def test_ring_in_a_cell(cell_ring_doc, cell_spy, capsys, name):
+    study, bodies, item = _ring_case(cell_ring_doc, name)
+    path, today_path, where = ring_cell_job(study, bodies)
+    today = mesh_stats(mesh_in_process(today_path))
+    capsys.readouterr()
+    cell_spy["cells"].clear()
+    cell_spy["rounds"].clear()
+    stats = mesh_stats(mesh_in_process(path))  # _check_contacts passes: the run does not raise
+    notes = capsys.readouterr().err
+    assert "graded triangles" not in notes, notes
+    (group,) = {g for g, _ in where.values()}
+    ringed = _last_cells(cell_spy)[group]
+    assert sorted(ringed) == sorted(m for _, m in where.values())
+    for m, r in ringed.items():
+        assert all(t == [meshcommon.QUAD] for t in r["types"]), (m, r["types"])  # only quads in every piece
+        assert r["worst"] > 0, (m, r["worst"])
+    assert stats["worst"] > 0 and stats["quads"] > 0, stats
+    # elements with the ring / without, measured 2026-12-04 as in the spike: A 906 / 946, B 4500 / 4512, C 5376 / 6000,
+    # D 6612 / 6672, F_air 2836 / 3156, G 6872 / 7414; lowest minSICN in the pieces 0.13 (D) to 0.67 (C)
+    assert stats["elements"] < today["elements"], (stats, today)
+    assert cell_spy["rounds"] == {group: 1}  # the ring's points on the sides need no second build
+    if name == "C":  # the ring's ends on the 0 degree side, turned by 30 degrees, are those on the 30 degree side
+        (ends,) = [r["ends"] for r in ringed.values()]
+        zero = [p for p in ends if abs(p[1]) < 1e-9]
+        thirty = [p for p in ends if abs(math.degrees(math.atan2(p[1], p[0])) - 30) < 1e-7]
+        turned = [_polar(math.hypot(p[0], p[1]), 30) for p in zero]
+        assert len(zero) == len(thirty) > 0, (zero, thirty)
+        for a, b in ((turned, thirty), (thirty, turned)):
+            assert all(min(math.dist(p[:2], q[:2]) for q in b) < 1e-6 for p in a)
+
+
+@pytest.mark.parametrize("name", ["A", "C"])
+def test_ring_in_a_cell_with_size_along(cell_ring_doc, cell_spy, name):
+    study, bodies, _ = _ring_case(cell_ring_doc, name, along=2.0)
+    path, today_path, _ = ring_cell_job(study, bodies)
+    today = mesh_stats(mesh_in_process(today_path))
+    stats = mesh_stats(mesh_in_process(path))
+    assert stats["worst"] > 0 and stats["quads"] > 0, stats
+    assert stats["elements"] < 0.5 * today["elements"], (stats, today)  # measured: A 270 / 946, C 1800 / 6000
+
+
+def test_ring_that_does_not_fit_a_cell_falls_back(cell_ring_doc, cell_spy, capsys):
+    """Case G, one corner of one piece moved 1 mm: one restart, graded triangles, the fit note once."""
+    study, bodies, item = _ring_case(cell_ring_doc, "G")
+    path, today_path, where = ring_cell_job(study, bodies)
+    with open(path, encoding="utf-8") as fh:
+        job = json.load(fh)
+    ((group, m),) = where.values()
+    (entry,) = [e for e in job["symmetric"]["groups"][0]["job"]["skin"] if "ring" in e]
+    entry["ring"][0]["pieces"][0]["corners"][0][0] += 1.0
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(job, fh)
+    today = mesh_stats(mesh_in_process(today_path))
+    capsys.readouterr()
+    cell_spy["passes"].clear()
+    stats = mesh_stats(mesh_in_process(path))
+    notes = capsys.readouterr().err
+    assert notes.count(FIT_NOTE.format(item.Label, m)) == 1, notes
+    assert RING_NOTE.format(item.Label, m) not in notes, notes
+    assert _passes(cell_spy, group) == [None, {group: [m]}]
+    assert stats["quads"] == 0
+    assert_like_today(stats["elements"], today["elements"])
+
+
+@pytest.mark.parametrize("name", ["C_asym", "E", "F"])
+def test_ring_refused_by_validate_falls_back_in_the_cell(cell_ring_doc, cell_spy, capsys, name):
+    """A ring that Validate refuses ("ends", "copy", "row"), written all the same: the net meshes the job again as
+    graded triangles, after one restart, with the note."""
+    study, bodies, item = _ring_case(cell_ring_doc, name)
+    path, today_path, where = ring_cell_job(study, bodies, forced=True)
+    ((group, m),) = where.values()
+    today = mesh_stats(mesh_in_process(today_path))
+    capsys.readouterr()
+    cell_spy["passes"].clear()
+    stats = mesh_stats(mesh_in_process(path))
+    notes = capsys.readouterr().err
+    assert notes.count(RING_NOTE.format(item.Label, m)) == 1, notes
+    assert _passes(cell_spy, group) == [None, {group: [m]}]
+    assert stats["quads"] == 0
+    assert_like_today(stats["elements"], today["elements"])
+
+
+def _two_groups(cell_ring_doc):
+    """Case A twice, side by side (bars x -8..8 and 52..68 on the mirror y = 0), each its own Symmetric Group, one
+    ticked Skin Layer on both bars. Returns (study, the two bars, the Skin Layer)."""
+    from emsolution import symmetry
+
+    doc, file = cell_ring_doc
+    study = objects.make_study(doc, "2D")
+    study.MeshSizesGroup.DefaultMeshSize = 8.0
+    libs = symcases.libraries(study)
+    bars = []
+    for k, x in enumerate((0, 60), 1):
+        bar = symcases.feature(doc, f"Bar{k}Cell", _poly((x - 8, 0), (x + 8, 0), (x + 8, 6), (x - 8, 6)))
+        iron_face = _poly((x - 20, 0), (x + 20, 0), (x + 20, 16), (x - 20, 16)).cut(bar.Shape).Faces[0]
+        iron = symcases.feature(doc, f"Iron{k}Cell", iron_face)
+        count = len(symmetry.transforms([symcases.mirror_rule(0)]))
+        rows = {c.Name: {"mode": "table", "table": [c.Name[:-4]] * count} for c in (iron, bar)}
+        lib = {iron.Name: libs["Steel"], bar.Name: libs["Copper"]}
+        symcases.group(study, f"G{k}", [iron, bar], [symcases.mirror_rule(0)], rows=rows, lib=lib)
+        bars.append(bar)
+    objects.make_mesh_size(study, 4.0, [(b, "") for b in bars])
+    item = objects.make_skin_layer(study, [(b, "") for b in bars], 1.0)
+    item.ElementsPerDepth, item.LayerDepth, item.QuadLayers = 2, 3.0, True
+    symcases.finish(study, file)
+    return study, bars, item
+
+
+def test_ring_off_is_kept_per_group(cell_ring_doc, cell_spy, capsys):
+    """Two groups whose cells both carry a ring of cell MAT_ID 2; the first one's does not fit: only the first group's
+    MAT_ID goes into ring_off, the second keeps its quads."""
+    study, bars, item = _two_groups(cell_ring_doc)
+    path, _, where = ring_cell_job(study, bars)
+    (first, m), (second, m2) = where[bars[0].Name], where[bars[1].Name]
+    assert m == m2 and first != second
+    with open(path, encoding="utf-8") as fh:
+        job = json.load(fh)
+    (entry,) = [e for e in job["symmetric"]["groups"][0]["job"]["skin"] if "ring" in e]
+    entry["ring"][0]["pieces"][0]["corners"][0][0] += 1.0
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(job, fh)
+    mesh_in_process(path)
+    notes = capsys.readouterr().err
+    assert notes.count(FIT_NOTE.format(item.Label, m)) == 1, notes
+    assert _passes(cell_spy, first) == [None, {first: [m]}]
+    assert _passes(cell_spy, second) == [{first: [m]}]  # the first group fails before the second is meshed
+    cells = _last_cells(cell_spy)
+    assert cells[first] == {}
+    assert all(t == [meshcommon.QUAD] for t in cells[second][m]["types"]), cells[second]
+
+
+def test_cell_failing_again_without_its_ring_shows_its_own_error(cell_ring_doc, cell_spy, capsys, monkeypatch):
+    """The check of the copies fails every time (patched): with the ring, the net meshes the job again without it,
+    and the error is the check's own; without a ring it is shown at once, as today."""
+    study, bodies, item = _ring_case(cell_ring_doc, "A")
+    path, today_path, where = ring_cell_job(study, bodies)
+    ((group, m),) = where.values()
+    error = f"the copies of {group} do not match near (0, 0): patched"
+
+    def check_contacts(*args):
+        raise meshcommon.JobError(error)
+
+    monkeypatch.setattr(meshgroups, "_check_contacts", check_contacts)
+    with pytest.raises(meshcommon.JobError) as failed:
+        mesh_in_process(path)
+    assert str(failed.value) == error
+    notes = capsys.readouterr().err
+    assert notes.count(RING_NOTE.format(item.Label, m)) == 1, notes
+    assert _passes(cell_spy, group) == [None, {group: [m]}]
+    cell_spy["passes"].clear()
+    with pytest.raises(meshcommon.JobError) as failed:
+        mesh_in_process(today_path)
+    assert str(failed.value) == error
+    assert "quad layers at its corners" not in capsys.readouterr().err
+    assert _passes(cell_spy, group) == [None]
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(meshgroups, "_check_contacts", interrupted)
+    cell_spy["passes"].clear()
+    with pytest.raises(KeyboardInterrupt):
+        mesh_in_process(path)
+    assert _passes(cell_spy, group) == [None]
 
 
 if __name__ == "__main__":

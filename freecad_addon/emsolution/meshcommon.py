@@ -429,11 +429,13 @@ def _ring_piece(corners, faces, tol):
     return None
 
 
-def apply_rings(entries, body_tags, rings, bare=False, along=None):
+def apply_rings(entries, body_tags, rings, bare=False, along=None, free=None):
     """2D: the quad-layer rings of the bodies with corners, after the fragment that split their faces with the rings'
     curves. rings: {(index of the skin entry, MAT_ID): the job's pieces ({"corners": four [x, y, z]})}. Each piece's
     face is found among body_tags[m] by its corners, and the pieces' outer sides must be the body's real surface
-    (real_boundary; bare: as there). Each piece becomes a structured grid of quads: across it the layers of ring_steps
+    (real_boundary; bare: as there) with the curves of free ({MAT_ID: [curve tags]}: in a cell job, those of the
+    skin's "faces" files, the cell's edges toward the free side, which the cell's model holds nothing beyond). Each
+    piece becomes a structured grid of quads: across it the layers of ring_steps
     (a Progression law, which makes exactly those steps), along it the size along the surface (along: {MAT_ID: long
     size}, along_sizes; else the first layer height), counted on its outer side; a layer curve that two rings share
     (two touching conductors) takes the smaller of their two sizes, on both pieces. A ring that does not fit (or whose
@@ -455,7 +457,8 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
         tags = body_tags.get(m, [])
         found = [_ring_piece(p["corners"], tags, tol) for p in pieces] if steps else [None]
         outer = sorted(sides["outer"] for _, _, sides in filter(None, found))
-        if None in found or m in fitted or m in misfit or outer != sorted(real_boundary(2, tags, bare)):
+        surface = sorted(set(real_boundary(2, tags, bare)) | set((free or {}).get(m, [])))
+        if None in found or m in fitted or m in misfit or outer != surface:
             _note(fit_note(e["name"], m))
             fitted.pop(m, None)
             misfit[m] = e["name"]
@@ -1451,12 +1454,14 @@ def along_note(name, m):
 class RingFailed(Exception):
     """MAT_IDs with a quad-layer ring (job["ringed"]) got no clean quad layers, or their ring did not fit (noted: its
     note is given already): run meshes the job again from the start with them in job["ring_off"], so they get graded
-    triangles. failed: {MAT_ID: skin name}."""
+    triangles. failed: {MAT_ID: skin name}; group: the Symmetric Group whose cell job it is (its MAT_IDs are the
+    cell's own; meshgroups._mesh_retried keeps them in job["ring_off"] per group), None in an ordinary job."""
 
-    def __init__(self, failed, noted=False):
+    def __init__(self, failed, noted=False, group=None):
         super().__init__(", ".join(f"MAT_ID {m}" for m in failed))
         self.failed = dict(failed)
         self.noted = noted
+        self.group = group
 
 
 def ring_note(name, m):
