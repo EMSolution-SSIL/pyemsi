@@ -73,13 +73,13 @@ class Layered:
     faces: dict = field(default_factory=dict)
 
 
-def heights(depth, per_depth, layer):
-    """The cumulative heights of the layers: steps depth / per_depth growing by RATIO, as many (at least one) as make
+def heights(depth, per_depth, layer, ratio=RATIO):
+    """The cumulative heights of the layers: steps depth / per_depth growing by ratio, as many (at least one) as make
     the sum nearest layer * depth, scaled so the last one is exactly layer * depth."""
     total, step, out = layer * depth, depth / per_depth, []
     while not out or out[-1] < total:
         out.append((out[-1] if out else 0.0) + step)
-        step *= RATIO
+        step *= ratio
     if len(out) > 1 and total - out[-2] <= out[-1] - total:
         out.pop()
     return [h * total / out[-1] for h in out]
@@ -563,7 +563,7 @@ def _layer_add(job, entry, m, vol, faces, rim_face, hidden, size_out):
         try:
             tags, X, tris = _surface(real, signs)
             rims = _rims(cuts, rim_face, signs, tags, X)
-            hs = heights(entry["depth"], entry["per_depth"], entry["layer"])
+            hs = heights(entry["depth"], entry["per_depth"], entry["layer"], entry.get("ratio", RATIO))
             layered = build(X, tris, rims, hs, None, size_out, seams)
             _inward(vol, layered, len(X), len(hs))
         except LayerFailed as failed:

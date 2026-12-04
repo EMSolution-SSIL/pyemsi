@@ -218,7 +218,7 @@ def _structured(face, real, entry, label, fixed, chosen, sizes, recombine):
         graded_ends = (sides[k - 1][-1][0] in real, sides[(k + 1) % n][0][0] in real)
         if skin and any(graded_ends):
             first, depth = skin["depth"] / skin["per_depth"], skin["layer"] * skin["depth"]
-            return graded_positions(mean, z, first, depth, RATIO, graded_ends)
+            return graded_positions(mean, z, first, depth, skin.get("ratio", RATIO), graded_ends)
         return graded_positions(mean, z)
 
     def size_of(*ks):

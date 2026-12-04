@@ -95,6 +95,24 @@ def test_heights():
     assert h[-1] == pytest.approx(1.0)
 
 
+def test_heights_with_a_ratio():
+    assert meshlayers.heights(1.0, 2.0, 3.0, 1.0) == pytest.approx([0.5, 1, 1.5, 2, 2.5, 3])
+    h = meshlayers.heights(1.0, 2.0, 3.0, 2.0)  # sums 0.5, 1.5, 3.5: 3.5 is nearer 3 than 1.5 is
+    assert len(h) == 3 and h[-1] == pytest.approx(3.0)
+    assert meshlayers.heights(1.0, 2.0, 3.0) == pytest.approx(meshlayers.heights(1.0, 2.0, 3.0, 1.2))
+
+
+@pytest.mark.parametrize("per_depth", [0.5, 1.0, 2.0, 4.0])
+@pytest.mark.parametrize("layer", [0.5, 1.0, 3.0, 5.0])
+@pytest.mark.parametrize("ratio", [1.0, 1.2, 1.5, 2.0, 5.0])
+def test_the_readout_is_what_the_prism_layers_are(per_depth, layer, ratio):
+    from emsolution import objects  # GUI-free, as the other imports of the tests
+
+    assert objects.skin_layer_heights(0.7, per_depth, layer, ratio, "3D") == pytest.approx(
+        meshlayers.heights(0.7, per_depth, layer, ratio)
+    )
+
+
 def test_sphere_layers(session):
     X, tris, _, _ = surface(lambda: gmsh.model.occ.addSphere(0, 0, 0, 5), 1.0)
     layered = meshlayers.build(X, tris, {}, meshlayers.heights(1, 2, 2), 1.0, 3.0)

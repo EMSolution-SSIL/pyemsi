@@ -154,6 +154,18 @@ def test_section_with_straight_spline_sides_is_a_graded_grid(tmp_path):
         assert d[0] == pytest.approx(0.5) and d[-1] == pytest.approx(0.5)
 
 
+def test_section_skin_steps_follow_the_ratio(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=grid_entry("bar.brep", skin=dict(SKIN, ratio=1.0)))
+    assert len(s.tri) == 0
+    for y, length in ((-2, 10), (2, 10)):
+        d = np.diff(np.sort(s.xyz[on(s, 1, y), 0]))
+        assert d == pytest.approx(np.diff(meshsweep.graded_positions(length, 2.0, 0.5, 3.0, 1.0)))
+        assert d[:6] == pytest.approx([0.5] * 6)  # equal steps down to the layer depth 3
+    default = section("bar.brep", [0, 1, 2, 3], tmp_path, e=grid_entry("bar.brep"))
+    assert np.diff(np.sort(default.xyz[on(default, 1, 2), 0]))[1] == pytest.approx(0.6)  # no ratio: 1.2
+
+
 def test_section_of_a_wire_has_quad_layers(tmp_path):
     """Quad rows when the skin asks for them: along the round outline, triangles inside. The rows of a wire of radius 3
     are those measured on f09d194 (before the section blocks), when every skinned wire had them."""

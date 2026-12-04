@@ -230,7 +230,7 @@ def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False)
                 CurvesList=curves,
                 ExcludedSurfacesList=others,
                 Size=depth / e["per_depth"],
-                Ratio=1.2,
+                Ratio=e.get("ratio", 1.2),
                 Thickness=layer * depth,
                 Quads=1,
             )

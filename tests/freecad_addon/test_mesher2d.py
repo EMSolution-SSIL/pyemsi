@@ -11,7 +11,7 @@ import unittest
 
 import gmsh
 
-from emsolution import meshcommon
+from emsolution import meshcommon, objects
 
 from .test_mesher import air_grading, band_edge, facets, simplices, write_line, write_point, skin, depth_edge
 from .meshreport import report
@@ -1241,6 +1241,36 @@ class Mesher2DTest(unittest.TestCase):
         counts = self.element_counts(1)
         self.assertTrue(100 < counts.get("Quadrilateral 4", 0) < 400, counts)  # one skin: 252 quads
         self.assertGreater(counts.get("Triangle 3", 0), 0, counts)
+
+    def check_wire_layers(self, ratio):
+        """Mesh the round wire with quad layers, with "ratio" on the skin entry unless it is None: the quad nodes lie at
+        the layers of objects.skin_layer_heights (2D) below the surface, in rows of one quad per mesh edge of the wire's
+        boundary."""
+        write_sectors(self.geo("vol_1.brep"), (0, 5))
+        write_rects(self.geo("air.brep"), [(-60, -60, 120, 120)])
+        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 6.0}
+        entry = dict(skin(), quads=True, **({} if ratio is None else {"ratio": ratio}))
+        r = self.run_job([self.body(1, "Wire", "vol_1.brep", size=3.0)], air=air, extra={"skin": [entry]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.open_msh()
+        quads = self.quads_of(1)
+        layers = len(objects.skin_layer_heights(1.0, 2.0, 3.0, 1.2 if ratio is None else ratio, "2D"))
+        on_wire = lambda p: abs(self.wire_depth(p)) < 1e-6  # noqa: E731
+        edges = sum(on_wire(q[k]) and on_wire(q[(k + 1) % 4]) for q in quads for k in range(4))
+        # a full row of quads for each layer; gmsh may turn a few of the innermost row's into the core's triangles
+        self.assertTrue((layers - 1) * edges < len(quads) <= layers * edges, (layers, edges, len(quads)))
+        levels = {round(self.wire_depth(p), 6) for q in quads for p in q}
+        self.assertEqual(len(levels), layers + 1, sorted(levels))
+        return layers
+
+    def test_quad_layers_with_ratio_1(self):
+        self.assertEqual(self.check_wire_layers(1.0), 6)
+
+    def test_quad_layers_with_ratio_1_5(self):
+        self.assertEqual(self.check_wire_layers(1.5), 3)
+
+    def test_quad_layers_without_a_ratio_grow_by_1_2(self):
+        self.assertEqual(self.check_wire_layers(None), 4)
 
     # the mesher's first gmsh.model.mesh.generate raises, as gmsh does when it cannot build a layer at a corner. A bar
     # with its corners let through the smooth check does that only sometimes: as often it hangs in gmsh
