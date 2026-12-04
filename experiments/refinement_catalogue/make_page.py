@@ -71,6 +71,8 @@ def card(r):
                 caption = "today (no section items)" if side == "today" else "new (section items)"
             if r["id"].startswith("PL-"):
                 caption = "today (graded skin)" if side == "today" else "new (prism layers)"
+            if r["id"].startswith("SA-"):
+                caption = "today (size along the surface 0)" if side == "today" else "new (size along the surface)"
             out.append(f'<figure><img alt="{side} mesh of {e(r["id"])}" src="{picture(p.get("png"))}">')
             out.append(f"<figcaption>{caption}, {p.get('seconds', '?')} s</figcaption></figure>")
         out.append("</div>")

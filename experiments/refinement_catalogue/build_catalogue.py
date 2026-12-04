@@ -5,6 +5,7 @@ on a section face back on the whole body with Prism layers off, so it keeps the 
 An SS row's today copy deletes the items that pick on the section (for a closed ring, its whole-body Skin Layer) and
 keeps the Swept Body.
 A PL row's today copy keeps its Skin Layers with Prism layers off.
+An SA row's today copy keeps every item and sets each Skin Layer's size along the surface (SurfaceSize) to 0.
 
 Run: pixi run -e addon python experiments/refinement_catalogue/build_catalogue.py [--only ID ...]
 Output: experiments/refinement_catalogue/<id>/<id>.FCStd, the set-up Study (git-ignored; rebuild it with this script),
@@ -124,6 +125,10 @@ def run(row):
                 items = []
                 for skin in objects.skin_layers(study):
                     skin.QuadLayers = False
+            if name.startswith("SA-"):  # today for the size along the surface: the same items, the size 0
+                items, swept = [], []
+                for skin in objects.skin_layers(study):
+                    skin.SurfaceSize = 0
             for item in items + swept:
                 study.Document.removeObject(item.Name)
             study.Document.recompute()

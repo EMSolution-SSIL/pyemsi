@@ -1,7 +1,8 @@
 """The rows of the refinement catalogue (spec 9): Stage 1 (RN-01..RN-10), Refine Near in ordinary Studies, and Stage 2
 (RN-S1..RN-S6), Refine Near in Studies with Symmetric Groups, Stage 3 (AG-01..AG-S2), Air Grading, and Stage 4
 (SL-01..SL-10), Skin Layer, Swept Body Stages 1 to 4 (SW-01..SW-14, SW-S1..SW-S3), the Swept Body catalogue of the
-swept section mesh's Stage 1 (SW-15..SW-25d) and 3D prism layers (PL-01..PL-04, PL-S1). Each row is (id, title, build,
+swept section mesh's Stage 1 (SW-15..SW-25d), 3D prism layers (PL-01..PL-04, PL-S1) and the Skin Layer's size along the
+surface (SA-01a..SA-10, SA-S1..SA-S3). Each row is (id, title, build,
 expected, picture): build() makes the Study in a new document and returns it;
 expected is "meshes" or a phrase of the refusal; picture holds the hints of render.render ({"clip": axis, "at": value}
 cuts a 3D mesh at axis = value, {"zoom": (x0, y0, x1, y1)} shows that box of the drawing's plane). A row may also carry
@@ -925,10 +926,10 @@ BAR = (22.0, 11.25, 3.0)  # SL-06's round bar in the rotor iron cell: centred at
 BAR_DEPTH = 0.5
 
 
-def sl06():
+def sl06(name="SL-06"):
     """The 2D motor of RN-S1 (default size 5) with a copper round bar in its rotor iron cell, a cell of its own in
     the rotor's Symmetric Group (16 copies); a Skin Layer δ 0.5 on the bar cell."""
-    study = motor("SL-06")
+    study = motor(name)
     doc = study.Document
     r, a, radius = BAR
     bar_face = disc(radius, r * math.cos(math.radians(a)), r * math.sin(math.radians(a)))
@@ -2480,11 +2481,11 @@ def pl04():
     return bar_study("PL-04", pl_items, size=2, pad=20, shape=Part.makeCylinder(6, 3), air_size=8, label="Disc")
 
 
-def pls1():
+def pls1(name="PL-S1"):
     """A copper round ring R 20, r 3: its quarter (0..90 deg) the cell of 4 rotations by 90 deg, size 1, in a Padding
     Box Air Region (6 mm, Mesh Size 4), with prism layers on the cell."""
     section = Part.Face(Part.Wire(Part.makeCircle(3, V(20, 0, 0), V(0, 1, 0))))
-    doc = App.newDocument("PL_S1")
+    doc = App.newDocument(name.replace("-", "_"))
     study, (ring,) = cases.new_study(doc, "3D", [("Ring", section.revolve(V(0, 0, 0), V(0, 0, 1), 90))])
     study.MeshSizesGroup.DefaultMeshSize = 1.0
     lib = symcases.libraries(study)
@@ -2965,5 +2966,383 @@ AFTER.update(
         "SS-13": catalogue_after(PRISMS),
         "SS-14": ss10_after,
         "SS-15": ss15_after,
+    }
+)
+
+
+# --- Skin Layer: size along the surface ------------------------------------------------------------------------------
+# A Skin Layer with Quad layers (2D) or Prism layers (3D) ticked and a Size along surface (SurfaceSize): the layers keep
+# their heights and get long, flat elements along the surface. Today's copy (build_catalogue) is the same Study with
+# every SurfaceSize 0. The after-checks print the conductor's elements, new and today, its lowest minSICN in new, the
+# Validate warnings about the size and the mesher's Skin Layer notes (the mesher is run again on the new job); they fail
+# on an inverted element, and on a "meshed again" note unless the row expects one.
+
+AGAIN = "meshed again without it"
+FACETED = "the surface will look faceted"
+LARGER = "that size is used"
+
+
+def along(item, size):
+    """item (a Skin Layer) with Quad / Prism layers ticked and its size along the surface size mm."""
+    item.QuadLayers = True
+    item.SurfaceSize = size
+    item.Document.recompute()
+    return item
+
+
+def first_height(item):
+    return item.SkinDepth.Value / item.ElementsPerDepth
+
+
+def sa_wire(name, size_along, r=20.0, depth=1.0):
+    """A 2D round wire of radius r at size 4 in a Padding Box Air Region (50 %), Skin Layer δ depth, 2/δ, 3δ."""
+    study = sl_wire(name, r, SIZE, depth=depth)
+    along(objects.skin_layers(study)[0], size_along)
+    return study
+
+
+def sa02():
+    """The half of the wire R 20 above y = 0, its straight edge on the Air Region's side (Padding 0 below)."""
+    edges = [Part.makeCircle(20, V(0, 0, 0), V(0, 0, 1), 0, 180), Part.makeLine((-20, 0, 0), (20, 0, 0))]
+    doc, study, (wire,) = study_of("SA-02", "2D", [("Wire", Part.Face(Part.Wire(edges)))])
+    air = cases.fit_air(study, [wire], 50)
+    air.PadYMinusPercent = 0
+    done(study, [wire], air)
+    along(skin(study, wire, depth=1), 2)
+    return study
+
+
+def sa03():
+    """Two wires R 10 at x -10.25 and 10.25 (0.5 mm apart), one Skin Layer on both."""
+    shapes = [("WireA", disc(10, -10.25)), ("WireB", disc(10, 10.25))]
+    doc, study, bodies = study_of("SA-03", "2D", shapes)
+    done(study, bodies, cases.fit_air(study, bodies, 50))
+    item = objects.make_skin_layer(study, [(b, "") for b in bodies], 1.0)
+    along(item, 2)
+    return study
+
+
+def sa04():
+    """A 2D bar 40 x 10 at size 4: sharp corners, so graded triangles whatever the size along the surface."""
+    doc, study, (bar,) = study_of("SA-04", "2D", [("Bar", cases.face(cases.rect(-20, -5, 20, 5)))])
+    done(study, [bar], cases.fit_air(study, [bar], 50))
+    along(skin(study, bar, depth=1), 2)
+    return study
+
+
+def sa_sphere(name, size_along):
+    """A 3D sphere R 10 at size 4 in a Padding Box Air Region (10 mm, size 8), Skin Layer δ 1, 2/δ, 3δ."""
+
+    def items(study, body):
+        along(skin(study, body, depth=1), size_along)
+
+    return bar_study(name, items, size=4, pad=10, shape=Part.makeSphere(10), air_size=8, label="Sphere")
+
+
+def sa08():
+    """A 3D torus R 20, r 3 at size 2 in a Padding Box Air Region (8 mm, size 6), Skin Layer δ 0.5 (first 0.25)."""
+
+    def items(study, body):
+        along(skin(study, body, depth=0.5), 2)
+
+    return bar_study("SA-08", items, size=2, pad=8, shape=Part.makeTorus(20, 3), air_size=6, label="Ring")
+
+
+def sa09():
+    """A 3D wire r 5 x 40 (z 0..40) at size 4, its ends on the Air Region's faces (Padding 0 along z), Skin Layer δ 1."""
+
+    def items(study, body):
+        (air,) = [o for o in study.Document.Objects if hasattr(o, "PadZPlus")]
+        air.PadZPlus = air.PadZMinus = 0
+        along(skin(study, body, depth=1), 2)
+
+    return bar_study("SA-09", items, size=4, pad=10, shape=Part.makeCylinder(5, 40), air_size=8, label="Wire")
+
+
+def sa10():
+    """SS-10's swept wire r 3 x 100 (size 2, path 5): the section's Skin Layer 10 kHz with Prism layers, along 2 x its
+    first layer height."""
+
+    def then(study, body, start):
+        item = section_skin(study, body, start, 10000)
+        along(item, 2 * first_height(item))
+
+    return ss_wire("SA-10", then)
+
+
+def sas1():
+    """SL-06 (the 2D motor with a copper round bar r 3 in its rotor iron cell, Skin Layer δ 0.5 on the bar cell) with
+    Quad layers, along 4 x the first layer height (1 mm)."""
+    study = sl06("SA-S1")
+    item = objects.skin_layers(study)[0]
+    along(item, 4 * first_height(item))
+    return study
+
+
+def sas2():
+    """PL-S1's Study (the ring R 20, r 3 in quarters, size 1, Skin Layer 10 kHz with Prism layers), along 4 x the first
+    layer height (1.32 mm, above the ring's size 1, which is used)."""
+    study = pls1("SA-S2")
+    item = objects.skin_layers(study)[0]
+    along(item, 4 * first_height(item))
+    return study
+
+
+def sas3():
+    """The 2D motor of RN-S1 in a Sector Air Region r 60..90 with a free copper wire r 5 at x 75 in the air: Skin Layer
+    δ 0.5 with Quad layers, along 2. A free object of a Study with Symmetric Groups gets no layers: today's grading."""
+    study = motor("SA-S3")
+    lib = symcases.libraries(study)
+    symcases.add_air_region(study, lib["Air"], AirShape="Sector", InnerRadius=60, OuterRadius=90)
+    wire = symcases.add_free(study, "Wire", disc(5, 75), lib["Copper"])
+    along(skin(study, wire, depth=0.5), 2)
+    return study
+
+
+def sa_files(folder, which, dim):
+    """The mesh files of folder/which: the 3D mesh, or the 2D mesh and the sliding rotor's when there is one."""
+    names = ("pre_geom.msh",) if dim == 3 else ("pre_geom2D.msh", "rotor_mesh2D.msh")
+    return [p for p in (os.path.join(folder, which, n) for n in names) if os.path.exists(p)]
+
+
+def part_quality(msh_files, names, dim):
+    """(elements, lowest minSICN, {element type name: elements}) of the physical groups names of dimension dim."""
+    import gmsh
+
+    count, worst, types = 0, 1.0, {}
+    for msh in msh_files:
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(msh)
+            for d, tag in gmsh.model.getPhysicalGroups(dim):
+                if gmsh.model.getPhysicalName(d, tag) not in names:
+                    continue
+                for ent in gmsh.model.getEntitiesForPhysicalGroup(d, tag):
+                    for etype, elements, _ in zip(*gmsh.model.mesh.getElements(dim, ent)):
+                        if not len(elements):
+                            continue
+                        key = gmsh.model.mesh.getElementProperties(etype)[0]
+                        types[key] = types.get(key, 0) + len(elements)
+                        count += len(elements)
+                        worst = min(worst, float(min(gmsh.model.mesh.getElementQualities(elements, "minSICN"))))
+        finally:
+            gmsh.finalize()
+    return count, worst, types
+
+
+def sa_after(names, dim=2, fewer=True, again=False, extra=None):
+    """after(folder) of an SA row: the elements of the parts names (the conductor) new and today, the lowest minSICN in
+    new, the Validate warnings about the size, and the mesher's Skin Layer notes. Passes with no inverted element, new
+    fewer than today when fewer (the same when not), a "meshed again" note only when again, and extra(folder, info)
+    when given: (passed, text) of info {"new", "today", "types", "notes", "warnings"}."""
+
+    def after(folder):
+        name = os.path.basename(folder)
+        new, worst, types = part_quality(sa_files(folder, "new", dim), names, dim)
+        today, _, today_types = part_quality(sa_files(folder, "today", dim), names, dim)
+        warnings = [x for x in new_warnings(folder, name) if "along the surface" in x]
+        notes = [x for x in (mesher_notes if dim == 2 else mesher_notes_3d)(folder) if "Skin Layer" in x]
+        restarted = any(AGAIN in x for x in notes)
+        ok = new > 0 and worst > 0 and restarted == again and (new < today if fewer else new == today)
+        text = (
+            f"{' + '.join(names)} elements: new {new} {types}, today {today} {today_types}; lowest minSICN new"
+            f" {worst:.3f}; meshed again: {'yes' if restarted else 'no'}; Validate: {' | '.join(warnings) or '-'};"
+            f" mesher: {' | '.join(notes) or '-'}"
+        )
+        if extra is not None:
+            info = {"new": new, "today": today, "types": types, "notes": notes, "warnings": warnings}
+            passed, more = extra(folder, info)
+            ok, text = ok and passed, text + "; " + more
+        return ok, text
+
+    return after
+
+
+def sa_quads(folder, info):
+    quads = info["types"].get("Quadrilateral 4", 0)
+    return quads > 0, f"quads: {quads}"
+
+
+def sa04_extra(folder, info):
+    quads = info["types"].get("Quadrilateral 4", 0)
+    return quads == 0, f"quads: {quads}"
+
+
+def sa05_extra(folder, info):
+    """The size 6 is clamped to the wire's 4: the same elements as SA-01d (from its last build, beside this row)."""
+    other = sa_files(os.path.join(os.path.dirname(folder), "SA-01d"), "new", 2)
+    larger = any(LARGER in x for x in info["warnings"])
+    if not other:
+        return larger, "SA-01d not built, see that row"
+    n = part_quality(other, ("Wire",), 2)[0]
+    return larger and n == info["new"], f"SA-01d (along 4): {n} elements"
+
+
+def sa06_extra(folder, info):
+    return any(FACETED in x for x in info["notes"]), "faceting note: " + str(any(FACETED in x for x in info["notes"]))
+
+
+def sa_prisms(folder, info):
+    prisms = info["types"].get("Prism 6", 0)
+    return prisms > 0, f"prisms: {prisms}"
+
+
+def sa_hexahedra(folder, info):
+    hexahedra = info["types"].get("Hexahedron 8", 0)
+    return hexahedra > 0, f"hexahedra (the quad rows swept): {hexahedra}"
+
+
+SA_WIRE = {"zoom": (2, 2, 22, 22)}
+SA_SPHERE = {"clip": "y", "at": 0.0, "zoom": (-12, -12, 12, 12)}
+SA_ROUND = "2D round wire R 20 (size 4), Skin Layer δ 1, 2/δ, 3δ with Quad layers"
+SA_BALL = "3D sphere R 10 (size 4), Skin Layer δ 1, 2/δ, 3δ with Prism layers"
+CASES += [
+    (
+        "SA-01a",
+        f"{SA_ROUND}, along 0: today's quads (the baseline; both sides the same)",
+        lambda: sa_wire("SA-01a", 0),
+        "meshes",
+        SA_WIRE,
+    ),
+    ("SA-01b", f"{SA_ROUND}, along 1 (2 : 1)", lambda: sa_wire("SA-01b", 1), "meshes", SA_WIRE),
+    ("SA-01c", f"{SA_ROUND}, along 2 (4 : 1)", lambda: sa_wire("SA-01c", 2), "meshes", SA_WIRE),
+    ("SA-01d", f"{SA_ROUND}, along 4 (8 : 1, the wire's size)", lambda: sa_wire("SA-01d", 4), "meshes", SA_WIRE),
+    (
+        "SA-02",
+        "2D half wire R 20 on the Air Region's side y = 0 (a symmetry line), δ 1 with Quad layers, along 2: the cut"
+        " line keeps the first layer height where it meets the layers, no inverted element",
+        sa02,
+        "meshes",
+        {"zoom": (-24, -2, 24, 22)},
+    ),
+    (
+        "SA-03",
+        "2D two wires R 10, 0.5 mm apart, one Skin Layer δ 1 with Quad layers, along 2; the gap",
+        sa03,
+        "meshes",
+        {"zoom": (-6, -4.8, 6, 4.8)},
+    ),
+    (
+        "SA-04",
+        "2D bar 40 x 10 (size 4), δ 1 with Quad layers, along 2: sharp corners, so graded triangles and today's count",
+        sa04,
+        "meshes",
+        {"zoom": (-24, -8, 24, 8)},
+    ),
+    (
+        "SA-05",
+        f"{SA_ROUND}, along 6: larger than the wire's size 4, so 4 is used (Validate warning); meshes as SA-01d",
+        lambda: sa_wire("SA-05", 6),
+        "meshes",
+        SA_WIRE,
+    ),
+    (
+        "SA-06",
+        "2D wire R 3 (size 4), δ 0.2 with Quad layers, along 2: more than half the radius, the faceting note",
+        lambda: sa_wire("SA-06", 2, r=3, depth=0.2),
+        "meshes",
+        {"zoom": (-4, -3.2, 4, 3.2)},
+    ),
+    (
+        "SA-07a",
+        f"{SA_BALL}, along 0 (the baseline; both sides the same); cut at y = 0",
+        lambda: sa_sphere("SA-07a", 0),
+        "meshes",
+        SA_SPHERE,
+    ),
+    ("SA-07b", f"{SA_BALL}, along 2 (4 : 1); cut at y = 0", lambda: sa_sphere("SA-07b", 2), "meshes", SA_SPHERE),
+    (
+        "SA-07c",
+        f"{SA_BALL}, along 4 (8 : 1, the sphere's size); cut at y = 0",
+        lambda: sa_sphere("SA-07c", 4),
+        "meshes",
+        SA_SPHERE,
+    ),
+    (
+        "SA-08",
+        "3D torus R 20, r 3 (size 2), Skin Layer δ 0.5 with Prism layers, along 2 (8 : 1); cut at z = 0 and across at"
+        " y = 0",
+        sa08,
+        "meshes",
+        {
+            "clip": "z",
+            "at": 0.0,
+            "zoom": (-25, -25, 25, 25),
+            "across": {"clip": "y", "at": 0.0, "zoom": (16, -4, 24, 4)},
+        },
+    ),
+    (
+        "SA-09",
+        "3D wire r 5 x 40 (size 4) cut by the Air Region's faces at z 0 and 40, Skin Layer δ 1 with Prism layers, along"
+        " 2; cut at y = 0 and across at z = 20",
+        sa09,
+        "meshes",
+        {
+            "clip": "y",
+            "at": 0.0,
+            "zoom": (-8, -2, 8, 42),
+            "across": {"clip": "z", "at": 20.0, "zoom": (-6, -6, 6, 6)},
+        },
+    ),
+    (
+        "SA-10",
+        "SS-10's swept wire r 3 x 100 (size 2, path 5): the section's Skin Layer 10 kHz (δ 0.66) with Prism layers,"
+        " along 2 x the first layer height (0.66): flat quad rows swept to hexahedra; cut at y = 0 and across at z = 50",
+        sa10,
+        "meshes",
+        SS_WIRE_CUT,
+    ),
+    (
+        "SA-S1",
+        "SL-06 (2D motor, copper round bar r 3 in the rotor iron cell, 16 copies) with Quad layers on the bar cell, along"
+        " 4 x the first layer height (1 mm); the row says whether the job was meshed again",
+        sas1,
+        "meshes",
+        {"zoom": (17, 0, 26, 7.2)},
+    ),
+    (
+        "SA-S2",
+        "PL-S1's Study (3D ring R 20, r 3 in quarters, size 1) with the Skin Layer along 4 x the first layer height"
+        " (1.32, so the ring's size 1 is used); the row says whether the job was meshed again; cut at z = 0 and across"
+        " at y = 0",
+        sas2,
+        "meshes",
+        {
+            "clip": "z",
+            "at": 0.0,
+            "zoom": (-25, -25, 25, 25),
+            "across": {"clip": "y", "at": 0.0, "zoom": (16, -4, 24, 4)},
+        },
+    ),
+    (
+        "SA-S3",
+        "2D motor in a Sector Air Region r 60..90 with a free copper wire r 5 in the air: Skin Layer δ 0.5 with Quad"
+        " layers, along 2: a free object gets no layers, so today's count",
+        sas3,
+        "meshes",
+        {"zoom": (68, -5.6, 82, 5.6)},
+    ),
+]
+AFTER.update(
+    {
+        "SA-01a": sa_after(("Wire",), fewer=False, extra=sa_quads),
+        "SA-01b": sa_after(("Wire",), extra=sa_quads),
+        "SA-01c": sa_after(("Wire",), extra=sa_quads),
+        "SA-01d": sa_after(("Wire",), extra=sa_quads),
+        "SA-02": sa_after(("Wire",), extra=sa_quads),
+        "SA-03": sa_after(("WireA", "WireB"), extra=sa_quads),
+        "SA-04": sa_after(("Bar",), fewer=False, extra=sa04_extra),
+        "SA-05": sa_after(("Wire",), extra=sa05_extra),
+        "SA-06": sa_after(("Wire",), extra=sa06_extra),
+        "SA-07a": sa_after(("Sphere",), dim=3, fewer=False, extra=sa_prisms),
+        "SA-07b": sa_after(("Sphere",), dim=3, extra=sa_prisms),
+        "SA-07c": sa_after(("Sphere",), dim=3, extra=sa_prisms),
+        "SA-08": sa_after(("Ring",), dim=3, extra=sa_prisms),
+        "SA-09": sa_after(("Wire",), dim=3, extra=sa_prisms),
+        "SA-10": sa_after(("Body",), dim=3, extra=sa_hexahedra),
+        "SA-S1": sa_after(("Bar",), extra=sa_quads),
+        "SA-S2": sa_after(("Ring",), dim=3, extra=sa_prisms),
+        "SA-S3": sa_after(("Wire",), fewer=False),
     }
 )
