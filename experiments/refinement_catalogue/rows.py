@@ -3173,8 +3173,8 @@ def sa05_extra(folder, info):
     """The size 6 is clamped to the wire's 4: the same elements as SA-01d (from its last build, beside this row)."""
     other = sa_files(os.path.join(os.path.dirname(folder), "SA-01d"), "new", 2)
     larger = any(LARGER in x for x in info["warnings"])
-    if not other:
-        return larger, "SA-01d not built, see that row"
+    if not other:  # the warning alone does not show the clamp
+        return False, "the comparison row SA-01d is not built: build it first"
     n = part_quality(other, ("Wire",), 2)[0]
     return larger and n == info["new"], f"SA-01d (along 4): {n} elements"
 
