@@ -582,6 +582,7 @@ def _layer_add(job, entry, m, vol, faces, rim_face, hidden, size_out):
             print(f"LAYERS {vol} prisms {len(layered.prisms)} tets {len(layered.tets)}", file=sys.stderr)
         if m not in job["layered"]:
             job["layered"].append(m)
+        job["layer_done"].append(vol)  # for meshcommon.check_along
 
     return add
 
@@ -596,18 +597,11 @@ def _periodic_faces():
     return out
 
 
-def apply_layers(job, body_vols, sizes, skin_faces=None):
-    """3D prism layers in the skins with "quads" (job["skin"] entries), at the end of mesher.build: the first such skin
-    in job order makes them per MAT_ID (not swept, structured or recombined), each volume of it on its own. A volume
-    that is not smooth, whose cuts are not flat and square (spec 6) or that a periodic boundary cuts keeps the graded
-    tetrahedra, with a note.
-    body_vols: {MAT_ID: final tags}; sizes: {MAT_ID: size}; skin_faces: {(index of the skin entry, MAT_ID): {dim:
-    [final tags]}}, a cell's faces toward the free side. job gets "layer_tags" (the volumes), "layer_hidden" (each
-    volume and its cut faces, which meshcommon.generate hides), "layer_seams" (seam pairs of cells, filled by
-    meshgroups), "layered" (the MAT_IDs that got layers, filled while meshing) and one add(d) per volume in
-    "swept_add". Returns the volumes."""
-    job["layer_tags"], job["layer_hidden"], job["layer_seams"], job["layered"] = [], [], [], []
-    adds = []
+def _layer_mats(job, body_vols, skin_faces):
+    """The MAT_IDs that a skin with "quads" makes prism layers for, the first such skin in job order, swept bodies
+    left out: (the entry, MAT_ID, vols) each, vols None for a structured or recombined MAT_ID, else (vol, faces, why,
+    rim_face) for each volume of it with a real surface (faces: _layer_faces; why, rim_face: _check). A generator: the
+    checks of a MAT_ID run when it is reached. No notes."""
     entries = job.get("skin", [])
     swept = {e["mat_id"] for e in job.get("swept", [])}
     tf = {b["mat_id"] for b in (job.get("transfinite") or {}).get("bodies", [])}
@@ -619,7 +613,6 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
     # and Validate refuses a swept body touching a body that gets prism layers (validation._swept_bodies)
     cut_against = {t for m in skins - layering - swept for t in body_vols.get(m, [])}
     images = {t for v in job.get("volumes", []) if v.get("image") for t in body_vols.get(v["mat_id"], [])}
-    periodic = _periodic_faces() if any(e.get("quads") for e in entries) else set()
     done = set()
     for k, e in enumerate(entries):
         if not e.get("quads"):
@@ -629,30 +622,64 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
                 continue
             done.add(m)
             if m in recombined:
-                _note(f"Skin Layer {e['name']}: MAT_ID {m} is structured or recombined; no prism layers")
+                yield e, m, None
                 continue
             extra = set((skin_faces or {}).get((k, m), {}).get(2, []))
-            noted = set()
+            vols = []
             for vol in body_vols.get(m, []):
                 faces = _layer_faces(vol, cut_against, images, extra, job.get("bare", False))
-                if not faces[0]:  # no real surface: apply_refinements said so
-                    continue
-                why, rim_face = _check(*faces)
-                if not why and periodic.intersection(faces[1]):  # each cut capped on its own: no periodic copy
-                    why = "periodic"
-                if why:
-                    if why not in noted:
-                        noted.add(why)
-                        what = {
-                            "sharp": "has a sharp edge on its surface",
-                            "cut": "is cut by a curved face or at a slant",
-                            "periodic": "is cut by a periodic boundary",
-                        }[why]
-                        _note(f"Skin Layer {e['name']}: MAT_ID {m} {what}; graded tetrahedra instead of prism layers")
-                    continue
-                hidden = [(3, vol)] + [(2, c) for c in faces[1]]
-                job["layer_tags"].append(vol)
-                job["layer_hidden"] += hidden
-                adds.append(_layer_add(job, e, m, vol, faces, rim_face, hidden, sizes[m]))
+                if faces[0]:  # else no real surface: apply_refinements said so
+                    vols.append((vol, faces, *_check(*faces)))
+            yield e, m, vols
+
+
+def layer_candidates(job, body_vols, skin_faces=None):
+    """{MAT_ID: its volumes with a real surface} of the MAT_IDs that apply_layers would give prism layers in every
+    such volume, as far as is known before the periodic setup (_layer_mats: not swept, structured or recombined;
+    smooth, the cuts flat and square). For mesher.build's size along the surface; no notes, nothing written to job."""
+    out = {}
+    for _, m, vols in _layer_mats(job, body_vols, skin_faces):
+        if vols and all(why is None for _, _, why, _ in vols):
+            out[m] = [vol for vol, _, _, _ in vols]
+    return out
+
+
+def apply_layers(job, body_vols, sizes, skin_faces=None):
+    """3D prism layers in the skins with "quads" (job["skin"] entries), at the end of mesher.build: the first such skin
+    in job order makes them per MAT_ID (not swept, structured or recombined), each volume of it on its own. A volume
+    that is not smooth, whose cuts are not flat and square (spec 6) or that a periodic boundary cuts keeps the graded
+    tetrahedra, with a note.
+    body_vols: {MAT_ID: final tags}; sizes: {MAT_ID: size}; skin_faces: {(index of the skin entry, MAT_ID): {dim:
+    [final tags]}}, a cell's faces toward the free side. job gets "layer_tags" (the volumes), "layer_hidden" (each
+    volume and its cut faces, which meshcommon.generate hides), "layer_seams" (seam pairs of cells, filled by
+    meshgroups), "layered" (the MAT_IDs that got layers) and "layer_done" (the volumes that got them), both filled
+    while meshing, and one add(d) per volume in "swept_add". Returns the volumes."""
+    job["layer_tags"], job["layer_hidden"], job["layer_seams"], job["layered"] = [], [], [], []
+    job["layer_done"] = []
+    adds = []
+    entries = job.get("skin", [])
+    periodic = _periodic_faces() if any(e.get("quads") for e in entries) else set()
+    for e, m, vols in _layer_mats(job, body_vols, skin_faces):
+        if vols is None:
+            _note(f"Skin Layer {e['name']}: MAT_ID {m} is structured or recombined; no prism layers")
+            continue
+        noted = set()
+        for vol, faces, why, rim_face in vols:
+            if not why and periodic.intersection(faces[1]):  # each cut capped on its own: no periodic copy
+                why = "periodic"
+            if why:
+                if why not in noted:
+                    noted.add(why)
+                    what = {
+                        "sharp": "has a sharp edge on its surface",
+                        "cut": "is cut by a curved face or at a slant",
+                        "periodic": "is cut by a periodic boundary",
+                    }[why]
+                    _note(f"Skin Layer {e['name']}: MAT_ID {m} {what}; graded tetrahedra instead of prism layers")
+                continue
+            hidden = [(3, vol)] + [(2, c) for c in faces[1]]
+            job["layer_tags"].append(vol)
+            job["layer_hidden"] += hidden
+            adds.append(_layer_add(job, e, m, vol, faces, rim_face, hidden, sizes[m]))
     job["swept_add"] = list(job.get("swept_add", [])) + adds
     return job["layer_tags"]

@@ -1255,11 +1255,17 @@ def _worst(dim, tags):
 def check_along(job, dim):
     """After meshing: every MAT_ID of job["along"] ({MAT_ID: skin name}, the build's, with its entities in
     job["along_tags"]) has its layers and no inverted element (minSICN at or below 0); else AlongFailed with every
-    MAT_ID that fails. 2D: each of its faces holds quads. 3D: nothing is recorded yet, so nothing fails."""
+    MAT_ID that fails. 2D: each of its faces holds quads. 3D: each of its volumes (meshlayers.layer_candidates') got
+    prism layers (job["layer_done"], filled by meshlayers' add: not a volume that fell back to graded tetrahedra, or
+    that apply_layers or meshgroups._layer_seams left out)."""
     failed = {}
+    done = set(job.get("layer_done", []))
     for m, name in job.get("along", {}).items():
         tags = job.get("along_tags", {}).get(m, [])
-        layers = all(QUAD in gmsh.model.mesh.getElements(2, t)[0] for t in tags) if dim == 2 else True
+        if dim == 2:
+            layers = all(QUAD in gmsh.model.mesh.getElements(2, t)[0] for t in tags)
+        else:
+            layers = done.issuperset(tags)
         if not layers or _worst(dim, tags) <= 0:
             failed[m] = name
     if failed:
@@ -1423,9 +1429,10 @@ def run(job_path, build, dim):
         gmsh.model.add(job["model_name"])
         split = build(job, folder)
         retried = False
-        kept = {"along_off": []}  # every later pass keeps the MAT_IDs whose size along the surface failed
+        kept = {}  # every later pass keeps "along_off": the MAT_IDs whose size along the surface failed
         # at most once more without the pyramids pushed out and once more after a failed air mesh; and once more for
-        # each failure of the size along the surface, not counted: a MAT_ID in along_off cannot fail again
+        # each failure of the size along the surface, not counted: a MAT_ID in along_off cannot fail again (if one
+        # does, the job fails)
         while True:
             try:
                 generate(job, dim)
@@ -1440,9 +1447,13 @@ def run(job_path, build, dim):
                 _note(retry_note("air", layers_only(job)))
                 extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
             except AlongFailed as failed:
-                for m, name in failed.failed.items():
+                off = kept.setdefault("along_off", [])
+                new = {int(m): name for m, name in failed.failed.items() if int(m) not in off}
+                if not new:  # nothing more to turn off: meshing again would fail the same way
+                    raise
+                for m, name in new.items():
                     _note(along_note(name, m))
-                kept["along_off"] += [int(m) for m in failed.failed]
+                off += list(new)
                 extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
             gmsh.finalize()  # a fresh gmsh: meshing again after the failure leaves the volumes empty
             gmsh.initialize()

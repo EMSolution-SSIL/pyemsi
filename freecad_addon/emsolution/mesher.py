@@ -32,6 +32,7 @@ from meshcommon import (
     slide_split,
     apply_refinements,
     skin_refinements,
+    along_sizes,
     graded_air,
     apply_air_grading,
     graded_ids,
@@ -226,8 +227,16 @@ def build(job, folder):
                 name = job["skin"][k]["name"]
                 raise JobError(f"skin layer {name}: {os.path.basename(path)} did not merge with the bodies")
             skin_faces.setdefault((k, m), {}).setdefault(d, []).append(t)
-    picks += skin_refinements(job.get("skin", []), sizes, skin_faces)  # graded skins of conductors
     apart = job.get("copies_apart", False)  # set by meshgroups.mesh_free
+    skins = job.get("skin", [])
+    cands = {}  # {MAT_ID: volumes} that get prism layers, looked for only when a skin has a size along the surface
+    if not apart and any(e.get("along", 0) > 0 for e in skins):
+        cands = meshlayers.layer_candidates(job, body_vols, skin_faces)
+    along = {} if apart else along_sizes(skins, sizes, cands, job.get("along_off", ()))  # {MAT_ID: long size}
+    picks += skin_refinements(skins, sizes, skin_faces, along)  # graded skins of conductors
+    # for the check after meshing (meshcommon.check_along): their skin's name and their volumes
+    job["along"] = {m: next(e["name"] for e in skins if m in e["mat_ids"]) for m in along}
+    job["along_tags"] = {m: list(cands[m]) for m in along}
     bare = job.get("bare", False)  # set by meshcommon.run: no air around the bodies
     job["refine_fields"] = apply_refinements(picks, body_vols, 3, sliding_air, apart, bare)  # (entry, Distance field)
     job["air_grading_fields"] = apply_air_grading(

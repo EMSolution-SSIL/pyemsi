@@ -1502,6 +1502,21 @@ class Mesher2DTest(unittest.TestCase):
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
         self.assertEqual(elements, today)
 
+    # every pass fails on the size along the surface of MAT_ID 1, even once it is off
+    ALONG_ALWAYS = "exec(%r)" % (
+        "def generate(job, dim):\n    raise meshcommon.AlongFailed({1: 'Skin'})\nmeshcommon.generate = generate\n"
+    )
+
+    def test_along_failing_again_is_an_error(self):
+        # the second failure names no MAT_ID that is not off already: the job fails instead of meshing again forever
+        write_sectors(self.geo("vol_1.brep"), (0, 20))
+        entry = dict(skin(), quads=True, along=2.0)
+        r = self.run_job(
+            [self.body(1, "Wire", "vol_1.brep", size=4.0)], extra={"skin": [entry]}, patch=self.ALONG_ALWAYS
+        )
+        self.assertEqual(self.last_error(r), "ERROR: MAT_ID 1")
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+
     def test_along_off_key_in_job_is_today(self):
         today = self.along_mesh(0)[1]
         r, elements, _, _ = self.along_mesh(2, job={"along_off": [1]})

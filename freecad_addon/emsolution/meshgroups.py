@@ -571,7 +571,8 @@ def _build_cell(group, contacts, folder, build, dim):
     )
 
 
-LAYER_KEYS = ("layer_tags", "layer_hidden", "layered", "layer_seams")  # meshlayers.apply_layers's, for generate
+# meshlayers.apply_layers's, for generate (layer_done: for meshcommon.check_along)
+LAYER_KEYS = ("layer_tags", "layer_hidden", "layered", "layer_seams", "layer_done")
 
 
 def _with_swept(group, built):
@@ -1936,7 +1937,7 @@ def _mesh_retried(job_path, job, folder, build, dim):
     groups = [g["job"] for g in job["symmetric"]["groups"]]
     layers = not any(g.get("swept") for g in groups) and any(e.get("quads") for g in groups for e in g.get("skin", []))
     retried = False
-    kept = {"along_off": {}}  # {group name: [cell MAT_IDs]}: their size along the surface failed
+    kept = {}  # "along_off": {group name: [cell MAT_IDs]}, their size along the surface failed
     while True:
         try:
             return job, mesh(job, folder, build, dim)
@@ -1950,9 +1951,15 @@ def _mesh_retried(job_path, job, folder, build, dim):
             _note(retry_note("air", layers))
             extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
         except AlongFailed as failed:
-            for m, name in failed.failed.items():
+            if failed.group is None:  # not a cell's: nothing to turn off
+                raise
+            off = kept.setdefault("along_off", {}).setdefault(failed.group, [])
+            new = {int(m): name for m, name in failed.failed.items() if int(m) not in off}
+            if not new:  # nothing more to turn off: meshing again would fail the same way
+                raise
+            for m, name in new.items():
                 _note(along_note(name, m))
-            kept["along_off"].setdefault(failed.group, []).extend(int(m) for m in failed.failed)
+            off += list(new)
             extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
         terminal = gmsh.option.getNumber("General.Terminal")
         gmsh.finalize()  # a fresh gmsh: meshing again after the failure leaves the volumes empty

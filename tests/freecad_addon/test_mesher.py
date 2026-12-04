@@ -615,6 +615,7 @@ class MesherTest(unittest.TestCase):
         recombine=None,
         air=None,
         extra=None,
+        patch=None,
     ):
         job = {
             "model_name": "Model",
@@ -635,7 +636,15 @@ class MesherTest(unittest.TestCase):
         path = os.path.join(self.dir, "job.json")
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(job, fh)
-        return subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
+        cmd = [sys.executable, MESHER, path]
+        if patch:  # code run in the mesher process before it meshes, e.g. to replace a check
+            folder = os.path.dirname(os.path.abspath(MESHER))
+            code = (
+                f"import runpy, sys; sys.path.insert(0, {folder!r}); import meshcommon; {patch}; "
+                f"sys.argv = {cmd[1:]!r}; runpy.run_path({MESHER!r}, run_name='__main__')"
+            )
+            cmd = [sys.executable, "-c", code]
+        return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
 
     def edge_item(self, name, lines, n):
         files = []
@@ -2166,11 +2175,11 @@ class MesherTest(unittest.TestCase):
 
     # ---- prism layers (a Skin Layer with QuadLayers) on the cells of a Symmetric Group (meshlayers, meshgroups)
 
-    def cell_skin(self, prefix, keep, quads, depth=0.66, per_depth=2.0, layer=2.0, name="Skin"):
+    def cell_skin(self, prefix, keep, quads, depth=0.66, per_depth=2.0, layer=2.0, name="Skin", along=None):
         """A Skin Layer entry of the cell job on MAT_ID 1 with its faces toward the free side: the faces of cell_1.brep
         whose centres keep accepts, written as geometry/<prefix>_<n>.brep."""
         files = write_faces(self.geo("cell_1.brep"), os.path.join(self.dir, "geometry"), prefix, keep)
-        entry = layer_skin(name, (1,), depth, per_depth, layer, quads)
+        entry = layer_skin(name, (1,), depth, per_depth, layer, quads, along)
         entry["faces"] = [{"mat_id": 1, "file": "geometry/" + f} for f in files]
         return entry
 
@@ -2273,6 +2282,56 @@ class MesherTest(unittest.TestCase):
         self.assertEqual(r.stderr.count("meets a copy of another cell"), 1)
         for c in range(3):
             self.assertEqual(set(self.element_counts(5 + c)), {"Tetrahedron 4"})
+
+    ALONG_NOTE = (
+        "NOTE: Skin Layer Skin: MAT_ID 1 got no clean layers with the size along the surface; meshed again without it"
+    )
+
+    def ring_measured(self, along, angle=90, tooth=False):
+        """run_ring's job of ring_cell(angle) with the size along the surface along, and with test_layered_cell_against_
+        other_cell_falls_back's tooth when tooth; the copies fit (no inner free faces). Returns (the run, the element
+        counts of each copy, their lowest minSICN); the mesh is closed again."""
+        cell, entry = self.ring_cell(angle=angle, along=along)
+        cells = []
+        if tooth:
+            write_round_ring(self.geo("cell_2.brep"), 20, 3, 60)
+            write_turned(self.geo("cell_2.brep"), self.geo("cell_2.brep"), 180)
+            cells = [self.vol(2, "Tooth", "cell_2.brep", size=1.0)]
+        step = 2 * angle if tooth else angle
+        n = 360 // step
+        transforms = [turn_z(step * k) for k in range(n)]
+        r = self.group_job(cell, transforms, self.RING_BOX, per_copy=True, cells=cells, skins=[entry])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(self.msh())
+            self.assertEqual(inner_free_faces(self.RING_BOX), [])
+            return r, [self.element_counts(5 + c) for c in range(n)], min(min_sicn(5 + c) for c in range(n))
+        finally:
+            gmsh.finalize()
+
+    def test_layered_ring_cells_take_along(self):
+        # the size along the surface 1 (the cell's size; 3 x the first layer height 0.33): fewer elements, prism layers
+        # in every copy, the copies still fit
+        _, today, _ = self.ring_measured(0)
+        r, counts, worst = self.ring_measured(1.0)
+        self.assertNotIn("meshed again", r.stderr)
+        self.assertNotIn("graded tetrahedra instead", r.stderr)
+        self.assertEqual(set(counts[0]), {"Prism 6", "Tetrahedron 4"})
+        self.assertEqual(counts, [counts[0]] * 4)
+        self.assertLess(sum(counts[0].values()), sum(today[0].values()))
+        self.assertGreater(worst, 0)
+
+    def test_layered_cell_against_other_cell_restarts_with_along(self):
+        # test_layered_cell_against_other_cell_falls_back with the size along the surface: the cell's volume passes
+        # the checks before meshing, but _layer_seams drops it (note N5), so the job is meshed again without it
+        _, today, _ = self.ring_measured(0, 60, tooth=True)
+        r, counts, worst = self.ring_measured(1.0, 60, tooth=True)
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+        self.assertEqual(r.stderr.count("meets a copy of another cell"), 1)
+        self.assertEqual(counts, today)
+        self.assertGreater(worst, 0)
 
     # ---- sliding motion: the fixed side goes to pre_geom.msh, the moving side to rotor_mesh.msh
 
@@ -2595,9 +2654,12 @@ def write_slanted(path, make, c):
     write_occ(path, cut)
 
 
-def layer_skin(name="Skin", mat_ids=(1,), depth=1.0, per_depth=2.0, layer=2.0, quads=True):
-    """An entry of job["skin"] with prism layers (quads)."""
-    return dict(skin(name, mat_ids, depth, per_depth, layer), quads=quads)
+def layer_skin(name="Skin", mat_ids=(1,), depth=1.0, per_depth=2.0, layer=2.0, quads=True, along=None):
+    """An entry of job["skin"] with prism layers (quads), and its size along the surface unless along is None."""
+    entry = dict(skin(name, mat_ids, depth, per_depth, layer), quads=quads)
+    if along is not None:
+        entry["along"] = along
+    return entry
 
 
 def faces_of(group, keep):
@@ -2615,6 +2677,12 @@ def faces_of(group, keep):
                     count[key] = count.get(key, 0) + 1
     once = [f for f, c in count.items() if c == 1 and all(keep(at[t]) for t in f)]
     return [f for f in once if len(f) == 4], [f for f in once if len(f) == 3]
+
+
+def min_sicn(group):
+    """The lowest minSICN of the 3D elements of a physical group of the open model."""
+    tags = [t for e in gmsh.model.getEntitiesForPhysicalGroup(3, group) for t in gmsh.model.mesh.getElements(3, e)[1]]
+    return min(float(gmsh.model.mesh.getElementQualities(t, "minSICN").min()) for t in tags if len(t))
 
 
 class LayerTest(unittest.TestCase):
@@ -2650,16 +2718,19 @@ class LayerTest(unittest.TestCase):
         self.open_msh()
         self.assertEqual(self.node_hash(), "62ae2a383b9e0c1cd5e6733a0f15b228fa3a68d0ea8937e9037e1e8f64842988")
 
-    def layered(self, make, name="Copper", size=2.0, box=BOX, air_size=4.0, skins=None, volumes=(), open_=True):
+    def layered(
+        self, make, name="Copper", size=2.0, box=BOX, air_size=4.0, skins=None, volumes=(), open_=True, patch=None
+    ):
         """The body make(occ) (MAT_ID 1) in the air box at air_size (MAT_ID 2), with skins (default: one Skin Layer
-        with prism layers on it, δ 1, 2 per depth, LayerDepth 2). Returns the run, the mesh open if open_; meshlayers
-        prints what it built (EMS_LAYER_DEBUG)."""
+        with prism layers on it, δ 1, 2 per depth, LayerDepth 2); patch: as run_job's. Returns the run, the mesh open
+        if open_; meshlayers prints what it built (EMS_LAYER_DEBUG)."""
         write_occ(self.geo("vol_1.brep"), make)
         write_box(self.geo("air.brep"), *box)
         air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": air_size}
         extra = {"skin": list(skins or [layer_skin()])}
         with mock.patch.dict(os.environ, {"EMS_LAYER_DEBUG": "1"}):
-            r = self.run_job([self.vol(1, name, "vol_1.brep", size=size), *volumes], air=air, extra=extra)
+            vols = [self.vol(1, name, "vol_1.brep", size=size), *volumes]
+            r = self.run_job(vols, air=air, extra=extra, patch=patch)
         self.assertEqual(r.returncode, 0, r.stderr)
         if open_:
             self.open_msh()
@@ -2851,6 +2922,116 @@ class LayerTest(unittest.TestCase):
         )
         self.open_msh()
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+
+    # ---- the size along the surface ("along" on a Skin Layer with prism layers): long, flat prisms (3D)
+
+    ALONG_NOTE = (
+        "NOTE: Skin Layer Skin: MAT_ID 1 got no clean layers with the size along the surface; meshed again without it"
+    )
+    # meshlayers' build fails once, as on a fold: _layer_add shows the volume again for gmsh's graded tetrahedra
+    FOLD_ONCE = "import meshlayers; exec(%r)" % (
+        "real = meshlayers.build\n"
+        "def build(*args):\n"
+        "    meshlayers.build = real\n"
+        "    raise meshlayers.LayerFailed('fold', 'test')\n"
+        "meshlayers.build = build\n"
+    )
+
+    def along_layered(self, make, along, skin_=None, patch=None, **kw):
+        """layered(make, **kw) with one Skin Layer with prism layers (layer_skin(**skin_)) given along, the mesh closed
+        again. Returns (the run, MAT_ID 1's element counts, their lowest minSICN, the prism rows: its prisms per
+        triangle shared with the air, 0 without prisms)."""
+        r = self.layered(make, skins=[layer_skin(along=along, **(skin_ or {}))], open_=False, patch=patch, **kw)
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(os.path.join(self.dir, "pre_geom.msh"))
+            counts = self.element_counts(1)
+            shared = len(self.shared_triangles())
+            return r, counts, min_sicn(1), counts.get("Prism 6", 0) / shared if shared else 0
+        finally:
+            gmsh.finalize()
+
+    def test_along_sphere_fewer_elements_same_layers(self):
+        # the spike's sphere R 10 (size 4), δ 1, 2/δ, 3 δ deep: 80 821 elements today, 4 743 at 2 mm along the surface
+        def sphere(occ):
+            occ.addSphere(0, 0, 0, 10)
+
+        _, today, today_worst, rows = self.along_layered(sphere, 0, {"layer": 3.0}, name="Sphere", size=4.0)
+        r, counts, worst, along_rows = self.along_layered(sphere, 2.0, {"layer": 3.0}, name="Sphere", size=4.0)
+        numbers = (today, today_worst, counts, worst)
+        self.assertNotIn("meshed again", r.stderr)
+        self.assertIn("Prism layers    Sphere", r.stdout)
+        self.assertGreater(rows, 0)
+        self.assertEqual(along_rows, rows, numbers)  # the same number of layers
+        self.assertLess(counts["Prism 6"], today["Prism 6"], numbers)  # fewer prisms in each
+        self.assertLess(sum(counts.values()), 0.2 * sum(today.values()), numbers)
+        self.assertGreater(worst, 0, numbers)
+
+    def test_along_missing_is_today_3d(self):
+        # no "along", and one not above the first layer height 0.5: the cells of today's mesh
+        def sphere(occ):
+            occ.addSphere(0, 0, 0, 5)
+
+        self.layered(sphere, name="Sphere", open_=False)
+        today = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)
+        r = self.layered(sphere, name="Sphere", skins=[layer_skin(along=0.5)], open_=False)
+        self.assertEqual(group_cells(os.path.join(self.dir, "pre_geom.msh"), 1), today)
+        self.assertNotIn("meshed again", r.stderr)
+
+    def test_along_ignored_on_block(self):
+        # a box has sharp edges: no prism layers, and its graded tetrahedra keep today's sizes
+        def block(occ):
+            occ.addBox(-3, -3, -3, 6, 6, 6)
+
+        self.along_layered(block, 0, name="Block")
+        today = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)
+        r, counts, _, _ = self.along_layered(block, 2.0, name="Block")
+        self.assertIn("Skin Layer Skin: MAT_ID 1 has a sharp edge on its surface", r.stderr)
+        self.assertNotIn("meshed again", r.stderr)
+        self.assertEqual(set(counts), {"Tetrahedron 4"})
+        self.assertEqual(group_cells(os.path.join(self.dir, "pre_geom.msh"), 1), today)
+
+    def test_along_wire_cut_by_the_model_boundary(self):
+        # a wire R 5 along x through the air box, cut flat by its faces x = -10 and 10: prism layers, rows on the cuts
+        box = (-10, -10, -10, 20, 20, 20)
+        skins = [layer_skin(layer=3.0, along=2.0)]
+        r = self.layered(lambda occ: occ.addCylinder(-10, 0, 0, 20, 0, 0, 5), "Wire", 2.0, box, 3.0, skins)
+        self.assertNotIn("meshed again", r.stderr)
+        self.assertNotIn("graded tetrahedra instead", r.stderr)
+        self.assertGreater(self.element_counts(1)["Prism 6"], 0)
+        self.assertGreater(min_sicn(1), 0)
+        self.assertEqual(inner_free_faces(box), [])
+        for x in (-10, 10):
+            quads, _ = faces_of(1, lambda p: abs(p[0] - x) < 1e-9)
+            self.assertGreater(len(quads), 0, x)
+
+    def test_along_restart_when_the_prisms_fold(self):
+        # the prisms fold on the first pass: graded tetrahedra with the long size is no clean layer, so the job is
+        # meshed again without it, and gets today's prism layers
+        def sphere(occ):
+            occ.addSphere(0, 0, 0, 5)
+
+        _, today, _, _ = self.along_layered(sphere, 0, name="Sphere")
+        r, counts, worst, _ = self.along_layered(sphere, 2.0, name="Sphere", patch=self.FOLD_ONCE)
+        self.assertIn("Skin Layer Skin: MAT_ID 1: the prism layers would fold", r.stderr)
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+        self.assertGreater(counts.get("Prism 6", 0), 0)
+        self.assertEqual(counts, today)
+        self.assertGreater(worst, 0)
+
+    def test_along_two_volumes_all_or_nothing(self):
+        # one MAT_ID of a sphere and a box: the box fails the checks, so the sphere gets no long size either
+        def pair(occ):
+            occ.addSphere(-5, 0, 0, 3)
+            occ.addBox(3, -2, -2, 4, 4, 4)
+
+        self.along_layered(pair, 0, name="Pair")
+        today = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)
+        r, counts, _, _ = self.along_layered(pair, 2.0, name="Pair")
+        self.assertNotIn("meshed again", r.stderr)
+        self.assertEqual(set(counts), {"Prism 6", "Tetrahedron 4"})  # the sphere still gets its layers
+        self.assertEqual(group_cells(os.path.join(self.dir, "pre_geom.msh"), 1), today)
 
 
 if __name__ == "__main__":
