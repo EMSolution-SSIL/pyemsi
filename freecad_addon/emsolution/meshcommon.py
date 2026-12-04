@@ -374,6 +374,29 @@ def ring_steps(depth, per_depth, layer, ratio):
     return [h / out[-1] for h in out]
 
 
+def fit_note(name, m):
+    """The note of a ring that is not built, so its body gets graded triangles (ring_entries, apply_rings)."""
+    return (
+        f"Skin Layer {name}: MAT_ID {m}: the quad-layer ring did not fit the meshed geometry; graded triangles instead"
+    )
+
+
+def ring_entries(entries, off=()):
+    """The (index of the skin entry, its "ring" entry) pairs whose ring files build imports: not a MAT_ID of off
+    (job["ring_off"]: its ring failed on an earlier pass, so it meshes as a job without it), nor one whose first layer
+    is higher than its layer depth (ring_steps is []: noted, graded triangles)."""
+    out = []
+    for k, e in enumerate(entries):
+        for r in e.get("ring", []):
+            if r["mat_id"] in off:
+                continue
+            if not ring_steps(e["depth"], e["per_depth"], e["layer"], e.get("ratio", 1.2)):
+                _note(fit_note(e["name"], r["mat_id"]))
+                continue
+            out.append((k, r))
+    return out
+
+
 def _ring_piece(corners, faces, tol):
     """The face of faces whose four boundary curves join the four corners [outer.start, outer.end, inner.end,
     inner.start] (within tol), as (face, corner point tags, {"outer": curve, "inner": curve, "ends": [(curve, True when
@@ -407,12 +430,14 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
     face is found among body_tags[m] by its corners, and the pieces' outer sides must be the body's real surface
     (real_boundary; bare: as there). Each piece becomes a structured grid of quads: across it the layers of ring_steps
     (a Progression law, which makes exactly those steps), along it the size along the surface (along: {MAT_ID: long
-    size}, along_sizes; else the first layer height), counted on its outer side. A ring that does not fit, or whose first layer is higher than its layer depth, is dropped with a note:
-    the body keeps graded triangles. Returns {MAT_ID: {"name": the skin's, "entry": its index, "pieces": [faces],
-    "core": [the body's other faces], "inner": [inset curves], "outer": [layer curves], "step": the size along}}."""
-    out = {}
+    size}, along_sizes; else the first layer height), counted on its outer side. A ring that does not fit (or whose
+    first layer is higher than its layer depth, which ring_entries leaves out already) is noted and not built: its
+    MAT_ID goes into misfit, and generate meshes the job again without it (RingFailed). Returns ({MAT_ID: {"name": the
+    skin's, "entry": its index, "pieces": [faces], "core": [the body's other faces], "inner": [inset curves], "outer":
+    [layer curves], "step": the size along}}, misfit: {MAT_ID: the skin's name})."""
+    out, misfit = {}, {}
     if not rings:
-        return out
+        return out, misfit
     box = gmsh.model.getBoundingBox(-1, -1)
     tol = 1e-6 * math.dist(box[:3], box[3:])
     for (k, m), pieces in rings.items():
@@ -422,11 +447,10 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
         tags = body_tags.get(m, [])
         found = [_ring_piece(p["corners"], tags, tol) for p in pieces] if steps else [None]
         outer = sorted(sides["outer"] for _, _, sides in filter(None, found))
-        if None in found or m in out or outer != sorted(real_boundary(2, tags, bare)):
-            _note(
-                f"Skin Layer {e['name']}: MAT_ID {m}: the quad-layer ring did not fit the meshed geometry; graded"
-                " triangles instead"
-            )
+        if None in found or m in out or m in misfit or outer != sorted(real_boundary(2, tags, bare)):
+            _note(fit_note(e["name"], m))
+            out.pop(m, None)
+            misfit[m] = e["name"]
             continue
         step = (along or {}).get(m, e["depth"] / e["per_depth"])
         mesh = gmsh.model.mesh
@@ -449,7 +473,7 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
             "outer": outer,
             "step": step,
         }
-    return out
+    return out, misfit
 
 
 def graded_air(by_size, entries, body_tags, sizes, dim, same_body=()):
@@ -1306,12 +1330,14 @@ def slide_report(job):
     return lines
 
 
-def mesh_with_fallback(dim, along=None):
+def mesh_with_fallback(dim, along=None, ringed=None):
     """Mesh the current model to dimension dim. When gmsh cannot make apply_quad_layers' BoundaryLayer quads, mesh
     again with graded triangles instead; a transfinite face or volume that would fall back to unstructured is an error
     (gmsh only warns). along: {MAT_ID: skin name} given the size along the surface (job["along"]): then the fallback
     would leave them with that size and no layers, so AlongFailed is raised for all of them instead (gmsh does not say
-    which body failed). Returns gmsh's log of the meshing."""
+    which body failed); so too when one of them has a quad-layer ring. ringed: {MAT_ID: skin name} of the bodies with
+    a ring (job["ringed"]): one not in along makes RingFailed for all of them. Returns gmsh's log of the meshing."""
+    along, ringed = along or {}, ringed or {}
     gmsh.logger.start()
     try:
         try:
@@ -1319,10 +1345,13 @@ def mesh_with_fallback(dim, along=None):
         except Exception as exc:
             field = gmsh.model.mesh.field
             layers = [f for f in field.list() if field.getType(f) == "BoundaryLayer"]  # apply_quad_layers'
+            if along and (layers or set(along) & set(ringed)):
+                raise AlongFailed(along) from exc
+            rest = {m: name for m, name in ringed.items() if m not in along}
+            if rest:
+                raise RingFailed(rest) from exc
             if not layers:
                 raise
-            if along:
-                raise AlongFailed(along) from exc
             for f in layers:
                 field.remove(f)
             gmsh.model.mesh.clear()
@@ -1341,7 +1370,10 @@ def generate(job, dim):
     """Apply the user's mesh settings and mesh the current model to dimension dim (mesh_with_fallback). With swept
     bodies (job["swept_tags"], meshsweep.apply_swept) or prism layers (job["layer_tags"], meshlayers.apply_layers)
     their hand-made mesh goes in first, see _mesh_swept. The bodies given the size along the surface are checked last
-    (check_along)."""
+    (check_along). A quad-layer ring that did not fit (job["ring_misfit"], apply_rings') is not meshed: RingFailed,
+    already noted."""
+    if job.get("ring_misfit"):
+        raise RingFailed(job["ring_misfit"], noted=True)
     for name, value in job.get("options", {}).items():  # the user's mesh settings
         gmsh.option.setNumber(name, value)
     gmsh.option.setNumber("Mesh.ElementOrder", 1)  # set last: the settings may not change it
@@ -1349,7 +1381,7 @@ def generate(job, dim):
     if job.get("swept_tags") or job.get("layer_tags"):
         _mesh_swept(job, dim)
     else:
-        mesh_with_fallback(dim, job.get("along"))
+        mesh_with_fallback(dim, job.get("along"), {m: r["name"] for m, r in job.get("ringed", {}).items()})
     check_along(job, dim)
 
 
@@ -1367,6 +1399,30 @@ class AlongFailed(Exception):
 def along_note(name, m):
     """The note of a MAT_ID meshed again without the size along the surface (AlongFailed)."""
     return f"Skin Layer {name}: MAT_ID {m} got no clean layers with the size along the surface; meshed again without it"
+
+
+class RingFailed(Exception):
+    """MAT_IDs with a quad-layer ring (job["ringed"]) got no clean quad layers, or their ring did not fit (noted: its
+    note is given already): run meshes the job again from the start with them in job["ring_off"], so they get graded
+    triangles. failed: {MAT_ID: skin name}."""
+
+    def __init__(self, failed, noted=False):
+        super().__init__(", ".join(f"MAT_ID {m}" for m in failed))
+        self.failed = dict(failed)
+        self.noted = noted
+
+
+def ring_note(name, m):
+    """The note of a MAT_ID meshed again without its quad-layer ring (RingFailed)."""
+    return f"Skin Layer {name}: MAT_ID {m} got no clean quad layers at its corners; meshed again with graded triangles"
+
+
+def ring_again(name, m):
+    """The error of a MAT_ID that fails again once its quad-layer ring is off (RingFailed)."""
+    return (
+        f"Skin Layer {name}: MAT_ID {m} failed again after its quad layers were turned off; a limit of the tool, not of"
+        " the drawing"
+    )
 
 
 QUAD = 3  # gmsh's element type of the 4-node quadrangle
@@ -1388,11 +1444,14 @@ def check_along(job, dim):
     AlongFailed with every MAT_ID that fails. 2D: each of its faces that its layer curves reach (job["along_quads"],
     layer_faces) holds quads. 3D: each of its volumes (meshlayers.layer_candidates') got prism layers
     (job["layer_done"], filled by meshlayers' add: not a volume that fell back to graded tetrahedra, or that
-    apply_layers or meshgroups._layer_seams left out). When all pass, the build's faceting notes
-    (job["along_notes"], facet_notes) are given."""
+    apply_layers or meshgroups._layer_seams left out). Then every MAT_ID with a quad-layer ring (job["ringed"],
+    apply_rings') that is not in job["along"]: each of its pieces holds only quads and none of its faces an inverted
+    element; else RingFailed with every one that fails. When all pass, the build's faceting notes (job["along_notes"],
+    facet_notes) are given."""
     failed = {}
     done = set(job.get("layer_done", []))
-    for m, name in job.get("along", {}).items():
+    along = job.get("along", {})
+    for m, name in along.items():
         tags = job.get("along_tags", {}).get(m, [])
         if dim == 2:
             layers = all(QUAD in gmsh.model.mesh.getElements(2, t)[0] for t in job.get("along_quads", {}).get(m, tags))
@@ -1402,6 +1461,14 @@ def check_along(job, dim):
             failed[m] = name
     if failed:
         raise AlongFailed(failed)
+    for m, ring in job.get("ringed", {}).items():
+        if m in along:
+            continue
+        quads = all(list(gmsh.model.mesh.getElements(2, t)[0]) == [QUAD] for t in ring["pieces"])
+        if not quads or _worst(2, ring["pieces"] + ring["core"]) <= 0:
+            failed[m] = ring["name"]
+    if failed:
+        raise RingFailed(failed)
     for text in job.get("along_notes", []):
         _note(text)
 
@@ -1571,10 +1638,12 @@ def run(job_path, build, dim):
         gmsh.model.add(job["model_name"])
         split = build(job, folder)
         retried = False
-        kept = {}  # every later pass keeps "along_off": the MAT_IDs whose size along the surface failed
+        # every later pass keeps "along_off": the MAT_IDs whose size along the surface failed, and "ring_off": those
+        # whose quad-layer ring failed
+        kept = {}
         # at most once more without the pyramids pushed out and once more after a failed air mesh; and once more for
-        # each failure of the size along the surface, not counted: a MAT_ID in along_off cannot fail again (if one
-        # does, the job fails)
+        # each failure of the size along the surface or of a ring, not counted: a MAT_ID in along_off (ring_off)
+        # cannot fail that way again (if one does, the job fails)
         while True:
             try:
                 generate(job, dim)
@@ -1596,6 +1665,17 @@ def run(job_path, build, dim):
                     raise JobError(along_again(name, m)) from failed
                 for m, name in new.items():
                     _note(along_note(name, m))
+                off += list(new)
+                extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
+            except RingFailed as failed:
+                off = kept.setdefault("ring_off", [])
+                new = {int(m): name for m, name in failed.failed.items() if int(m) not in off}
+                if not new:  # its ring is off already: meshing again would fail the same way
+                    m, name = next(iter(failed.failed.items()))
+                    raise JobError(ring_again(name, m)) from failed
+                for m, name in new.items():
+                    if not failed.noted:
+                        _note(ring_note(name, m))
                 off += list(new)
                 extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
             gmsh.finalize()  # a fresh gmsh: meshing again after the failure leaves the volumes empty

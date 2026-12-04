@@ -1663,11 +1663,11 @@ class Mesher2DTest(unittest.TestCase):
         "meshcommon.generate = generate\n"
     )
 
-    def ring_job(self, loops, box, along=0.0, ring=True, ring_loops=None, plane="XY", patch=None):
+    def ring_job(self, loops, box, along=0.0, ring=True, ring_loops=None, plane="XY", patch=None, job=None):
         """Mesh the body bounded by the skinring outline loops at size 4 in the air rectangle box (x, y, w, h) at size
         8, with a Skin Layer with quad layers (δ 1, 2/δ, 3δ, ratio 1.2) and "along", and, when ring, the "ring" that
-        skinring.build makes of ring_loops (default: loops). plane "ZX" turns everything into y = 0. Returns (the run,
-        the ring)."""
+        skinring.build makes of ring_loops (default: loops). plane "ZX" turns everything into y = 0; job: more job keys.
+        Returns (the run, the ring)."""
         built = skinring.build(ring_loops or loops, 3.0)
         write_outline(self.geo("vol_1.brep"), loops, plane)
         x, y, w, h = (box[1], box[0], box[3], box[2]) if plane == "ZX" else box  # write_rects: (x, y) -> (x, 0, y)
@@ -1679,7 +1679,7 @@ class Mesher2DTest(unittest.TestCase):
             pieces = [{"corners": [list(to_plane(c, plane)) for c in p.corners]} for p in built.pieces]
             entry["ring"] = [{"mat_id": 1, "file": "geometry/skin_ring_1_1.brep", "pieces": pieces}]
         body = self.body(1, "Body", "vol_1.brep", size=4.0)
-        return self.run_job([body], air=air, extra={"skin": [entry]}, patch=patch), built
+        return self.run_job([body], air=air, extra={"skin": [entry], **(job or {})}, patch=patch), built
 
     def ring_stats(self):
         """Of the mesh: {"elements" of the body, "quads", "pieces": its faces holding quads, "mixed": its faces
@@ -1787,7 +1787,8 @@ class Mesher2DTest(unittest.TestCase):
         wider = polygon([(-21, -6), (21, -6), (21, 6), (-21, 6)])
         r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), ring_loops=[wider], patch=self.SEE_FIELDS)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(self.FIT_NOTE, r.stderr)
+        self.assertEqual(r.stderr.count(self.FIT_NOTE), 1, r.stderr)
+        self.assertNotIn(self.RING_NOTE, r.stderr)
         self.assertNotIn("BoundaryLayer", r.stderr)
         self.assertIn("RINGED []", r.stderr)
         fallback = self.ring_stats()
@@ -1795,9 +1796,8 @@ class Mesher2DTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         today = self.ring_stats()
         self.assertEqual((fallback["quads"], today["quads"]), (0, 0))
-        # the ring's curves stay in the geometry: 758 elements against 1276 without the ring (measured 2026-12-04), a
-        # valid mesh of graded triangles all the same
-        self.assertGreater(fallback["elements"], 0.5 * today["elements"], (fallback, today))
+        # meshed again without the ring's curves: today's mesh, 1276 elements (measured 2026-12-04)
+        self.assertEqual(fallback["elements"], today["elements"], (fallback, today))
         self.assert_clean(fallback)
 
     def test_smooth_wire_job_is_unchanged(self):
@@ -1816,6 +1816,112 @@ class Mesher2DTest(unittest.TestCase):
         self.assertNotIn("did not fit", r.stderr)
         self.assertIn("RINGED []", r.stderr)
         self.assertEqual(self.ring_stats()["quads"], 0)
+
+    RING_NOTE = (
+        "NOTE: Skin Layer Skin: MAT_ID 1 got no clean quad layers at its corners; meshed again with graded triangles"
+    )
+    # the check after meshing finds an inverted element on the first two calls; each pass prints the keys it was given
+    INVERTED_TWICE = "exec(%r)" % (
+        "real = meshcommon._worst\n"
+        "seen = []\n"
+        "def worst(dim, tags):\n"
+        "    seen.append(1)\n"
+        "    return -0.1 if len(seen) <= 2 else real(dim, tags)\n"
+        "meshcommon._worst = worst\n"
+        "real_generate = meshcommon.generate\n"
+        "calls = []\n"
+        "def generate(job, dim):\n"
+        "    calls.append(1)\n"
+        "    print('PASS', len(calls), job.get('along_off'), job.get('ring_off'), file=sys.stderr)\n"
+        "    real_generate(job, dim)\n"
+        "meshcommon.generate = generate\n"
+    )
+    # every pass fails the ring of MAT_ID 1, even once it is off
+    RING_ALWAYS = "exec(%r)" % (
+        "def generate(job, dim):\n    raise meshcommon.RingFailed({1: 'Skin'})\nmeshcommon.generate = generate\n"
+    )
+    # the first pass fails on the size along the surface of the wire (2), the second on the ring of the bar (1)
+    ALONG_THEN_RING = "exec(%r)" % (
+        "real = meshcommon.generate\n"
+        "calls = []\n"
+        "def generate(job, dim):\n"
+        "    calls.append(1)\n"
+        "    print('PASS', len(calls), job.get('along_off'), job.get('ring_off'), file=sys.stderr)\n"
+        "    if len(calls) == 1:\n"
+        "        raise meshcommon.AlongFailed({2: 'Skin'})\n"
+        "    if len(calls) == 2:\n"
+        "        raise meshcommon.RingFailed({1: 'Skin'})\n"
+        "    real(job, dim)\n"
+        "meshcommon.generate = generate\n"
+    )
+
+    def test_ring_restart_on_inverted_element(self):
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), patch=self.INVERTED_ONCE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.count(self.RING_NOTE), 1, r.stderr)
+        self.assertNotIn("did not fit", r.stderr)
+        stats = self.ring_stats()
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), ring=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        today = self.ring_stats()
+        self.assertEqual((stats["quads"], today["quads"]), (0, 0))
+        assert_like_today(stats["elements"], today["elements"])
+        self.assert_clean(stats)
+
+    def test_ring_with_along_fails_first_to_no_along_then_to_triangles(self):
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), along=2.0, patch=self.INVERTED_TWICE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("PASS 1 None None", r.stderr)
+        self.assertIn("PASS 2 [1] None", r.stderr)
+        self.assertIn("PASS 3 [1] [1]", r.stderr)
+        self.assertNotIn("PASS 4", r.stderr)
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+        self.assertEqual(r.stderr.count(self.RING_NOTE), 1, r.stderr)
+        self.assertLess(r.stderr.index(self.ALONG_NOTE), r.stderr.index(self.RING_NOTE))
+        stats = self.ring_stats()
+        self.assertEqual(stats["quads"], 0)
+        self.assert_clean(stats)
+
+    def test_ring_failing_again_is_an_error(self):
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), patch=self.RING_ALWAYS)
+        want = (
+            "ERROR: Skin Layer Skin: MAT_ID 1 failed again after its quad layers were turned off; a limit of the tool,"
+            " not of the drawing"
+        )
+        self.assertEqual(self.last_error(r), want)
+        self.assertEqual(r.stderr.count(self.RING_NOTE), 1, r.stderr)
+
+    def test_ring_off_key_is_today(self):
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), job={"ring_off": [1]}, patch=self.SEE_FIELDS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("RINGED []", r.stderr)
+        self.assertNotIn("meshed again", r.stderr)
+        self.assertNotIn("did not fit", r.stderr)
+        off = self.ring_stats()
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), ring=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(off, self.ring_stats())
+
+    def test_ring_restart_keeps_along_off_of_another_body(self):
+        # a bar (1) with its ring and a round wire (2) with the size along the surface, under one Skin Layer
+        built = skinring.build([self.BAR_40], 3.0)
+        write_outline(self.geo("vol_1.brep"), [self.BAR_40])
+        write_disks(self.geo("vol_2.brep"), (0, 20, 5))
+        write_rects(self.geo("air.brep"), [(-40, -25, 80, 70)])
+        write_ring(self.geo("skin_ring_1_1.brep"), built)
+        air = {"name": "Air", "mat_id": 3, "file": "geometry/air.brep", "size": 8.0}
+        entry = dict(skin(mat_ids=(1, 2)), quads=True, ratio=1.2, along=2.0)
+        pieces = [{"corners": [list(to_plane(c, "XY")) for c in p.corners]} for p in built.pieces]
+        entry["ring"] = [{"mat_id": 1, "file": "geometry/skin_ring_1_1.brep", "pieces": pieces}]
+        bodies = [self.body(1, "Bar", "vol_1.brep", size=4.0), self.body(2, "Wire", "vol_2.brep", size=4.0)]
+        r = self.run_job(bodies, air=air, extra={"skin": [entry]}, patch=self.ALONG_THEN_RING)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("PASS 1 None None", r.stderr)
+        self.assertIn("PASS 2 [2] None", r.stderr)
+        self.assertIn("PASS 3 [2] [1]", r.stderr)
+        self.assertEqual(r.stderr.count(self.RING_NOTE), 1, r.stderr)
+        self.open_msh()
+        self.assertNotIn("Quadrilateral 4", self.element_counts(1))
 
     # ---- sliding motion: the fixed side goes to pre_geom2D.msh, the moving side to rotor_mesh2D.msh
 

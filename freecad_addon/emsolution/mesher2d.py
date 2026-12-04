@@ -39,6 +39,7 @@ from meshcommon import (
     graded_ids,
     apply_quad_layers,
     apply_rings,
+    ring_entries,
     quad_layer_curves,
     along_sizes,
     cut_refinements,
@@ -73,7 +74,8 @@ def build(job, folder):
     cell_spans = [add(f, 2) for f in job.get("moving_cells", [])]  # sliding: the air there is moving air
     slides = job.get("slides", [])
     slide_spans = [([(f, add(f, 1)) for f in s["files"]], (s["marker"], add(s["marker"], 0))) for s in slides]
-    ring_spans = [(k, r, add(r["file"], 1)) for k, e in enumerate(job.get("skin", [])) for r in e.get("ring", [])]
+    # the quad-layer rings of cornered bodies; one of job["ring_off"] is left out: graded triangles, as without it
+    ring_spans = [(k, r, add(r["file"], 1)) for k, r in ring_entries(job.get("skin", []), job.get("ring_off", ()))]
     size_files = [(z, os.path.join(folder, f)) for z in job["sizes"] for f in z["files"]]
     size_spans = []
     for _, path in size_files:
@@ -185,7 +187,8 @@ def build(job, folder):
     skins = job.get("skin", [])
     off = job.get("along_off", ())
     rings = {(k, r["mat_id"]): r["pieces"] for k, r, _ in ring_spans}  # the quad-layer rings of cornered bodies
-    ringed = apply_rings(skins, body_faces, rings, bare, along_sizes(skins, sizes, [m for _, m in rings], off))
+    long = {} if apart else along_sizes(skins, sizes, [m for _, m in rings], off)
+    ringed, job["ring_misfit"] = apply_rings(skins, body_faces, rings, bare, long)  # misfit: generate raises RingFailed
     plan = {m: ringed.get(m) for _, m in rings}  # None: the ring was dropped, graded triangles
     curves = {}  # {MAT_ID: layer curves}, looked for only when a skin has a size along the surface
     if not apart and any(e.get("along", 0) > 0 for e in skins):
