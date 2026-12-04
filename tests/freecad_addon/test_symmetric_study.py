@@ -430,7 +430,15 @@ def test_skin_goes_to_the_cell_job(motor):
     skins = [g["job"].get("skin") for g in job["symmetric"]["groups"]]
     n = list(group.Cells).index(cell) + 1
     assert skins[0] == [
-        {"name": "SkinLayer", "mat_ids": [n], "depth": 2.0, "per_depth": 2.0, "layer": 3.0, "quads": False}
+        {
+            "name": "SkinLayer",
+            "mat_ids": [n],
+            "depth": 2.0,
+            "per_depth": 2.0,
+            "ratio": 1.2,
+            "layer": 3.0,
+            "quads": False,
+        }
     ]
     assert skins[1] is None and not any(f["job"].get("skin") for f in job["symmetric"].get("free", []))
 
@@ -444,8 +452,19 @@ def test_skin_on_a_free_object_has_no_quads(motor):
     (free,) = [f["job"] for f in job["symmetric"]["free"] if f["side"] == "fixed"]
     mat_id = int(motor.MatIds[body.Name])
     assert free["skin"] == [
-        {"name": "SkinLayer", "mat_ids": [mat_id], "depth": 2.0, "per_depth": 2.0, "layer": 3.0, "quads": False}
+        {
+            "name": "SkinLayer",
+            "mat_ids": [mat_id],
+            "depth": 2.0,
+            "per_depth": 2.0,
+            "ratio": 1.2,
+            "layer": 3.0,
+            "quads": False,
+        }
     ]
+    item.GrowthRatio = 1.5
+    (free,) = [f["job"] for f in _job_of(motor)["symmetric"]["free"] if f["side"] == "fixed"]
+    assert free["skin"][0]["ratio"] == 1.5
 
 
 def test_refine_near_on_a_cell_and_a_free_body_goes_to_both_jobs(motor):

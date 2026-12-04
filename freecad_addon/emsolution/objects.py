@@ -378,6 +378,7 @@ class SkinLayer(_Proxy):
             "App::PropertyFloatConstraint", "LayerDepth", "EMSolution", "How deep the layer reaches, in skin depths"
         )
         obj.LayerDepth = (3.0, 0.01, 1000.0, 0.5)
+        self.add_growth_ratio(obj)
         obj.addProperty(
             "App::PropertyBool",
             "QuadLayers",
@@ -391,6 +392,22 @@ class SkinLayer(_Proxy):
         obj.Conductivity = 5.8e7
         obj.addProperty("App::PropertyFloat", "RelativePermeability", "EMSolution", "Calculator: relative permeability")
         obj.RelativePermeability = 1.0
+
+    @staticmethod
+    def add_growth_ratio(obj):
+        if not hasattr(obj, "GrowthRatio"):
+            obj.addProperty(
+                "App::PropertyFloatConstraint",
+                "GrowthRatio",
+                "EMSolution",
+                "Each layer is this many times as high as the one before it (quad, prism and swept layers; not the"
+                " graded triangles)",
+            )
+            obj.GrowthRatio = (1.2, 1.0, 5.0, 0.05)
+
+    def onDocumentRestored(self, obj):
+        self.add_growth_ratio(obj)
+        obj.purgeTouched()
 
 
 class SweptBody(_Proxy):
@@ -1091,6 +1108,25 @@ def swept_bodies(study):
 def skin_depth(frequency, conductivity, mu_r):
     """The skin depth in mm of a conductor: 1000 * sqrt(2 / (2 pi f mu0 mu_r sigma))."""
     return 1000 * math.sqrt(2 / (2 * math.pi * frequency * 4e-7 * math.pi * mu_r * conductivity))
+
+
+def skin_layer_heights(depth, per_depth, layer, ratio, dimension):
+    """The cumulative heights in mm of the quad or prism layers of a Skin Layer (at least one), as the mesher makes
+    them. "3D" mirrors meshlayers.heights (copied: this module must not import the mesher): the last one is exactly
+    layer * depth. "2D": gmsh adds steps depth / per_depth * ratio**k while the sum stays within layer * depth, but
+    always makes the first."""
+    total, step, out = layer * depth, depth / per_depth, []
+    if dimension == "3D":
+        while not out or out[-1] < total:
+            out.append((out[-1] if out else 0.0) + step)
+            step *= ratio
+        if len(out) > 1 and total - out[-2] <= out[-1] - total:
+            out.pop()
+        return [h * total / out[-1] for h in out]
+    while not out or out[-1] + step <= total * (1 + 1e-9):
+        out.append((out[-1] if out else 0.0) + step)
+        step *= ratio
+    return out
 
 
 def body_mu_r(study, body):
@@ -1900,6 +1936,8 @@ def _size_text(item, values=None):
         return f"grows over {item.GrowthDistance.Value:g} mm to {far_size(item):g} mm"
     if isinstance(item.Proxy, SkinLayer):
         text = f"δ {item.SkinDepth.Value:g} mm, {item.ElementsPerDepth:g}/δ, {item.LayerDepth:g}δ"
+        if abs(item.GrowthRatio - 1.2) > 1e-9:
+            text += f", ratio {item.GrowthRatio:g}"
         return text + ", quads" if item.QuadLayers else text
     if isinstance(item.Proxy, SweptBody):
         values = values or {}

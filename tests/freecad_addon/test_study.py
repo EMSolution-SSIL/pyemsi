@@ -1144,7 +1144,17 @@ class StudyTest(unittest.TestCase):
         mat_id = job["volumes"][0]["mat_id"]
         self.assertEqual(
             job["skin"],
-            [{"name": "SkinLayer", "mat_ids": [mat_id], "depth": 2.69, "per_depth": 2.0, "layer": 3.0, "quads": False}],
+            [
+                {
+                    "name": "SkinLayer",
+                    "mat_ids": [mat_id],
+                    "depth": 2.69,
+                    "per_depth": 2.0,
+                    "ratio": 1.2,
+                    "layer": 3.0,
+                    "quads": False,
+                }
+            ],
         )
 
     def test_skin_lists_a_body_once(self):
@@ -1167,6 +1177,59 @@ class StudyTest(unittest.TestCase):
         item.QuadLayers = True
         with open(jobwriter.write_job(study), encoding="utf-8") as fh:
             self.assertIs(json.load(fh)["skin"][0]["quads"], True)
+
+    def test_skin_layer_growth_ratio_default(self):
+        skin = objects.make_skin_layer(self.study, [(self.box("A"), "")])
+        self.assertEqual(skin.GrowthRatio, 1.2)
+        skin.GrowthRatio = 9.0
+        self.assertEqual(skin.GrowthRatio, 5.0)  # the constraint clamps
+        skin.GrowthRatio = 0.5
+        self.assertEqual(skin.GrowthRatio, 1.0)
+
+    def test_skin_layer_saved_before_the_ratio_gets_it(self):
+        skin = objects.make_skin_layer(self.study, [(self.box("A"), "")])
+        skin.removeProperty("GrowthRatio")
+        skin.Proxy.onDocumentRestored(skin)
+        self.assertEqual(skin.GrowthRatio, 1.2)
+
+    def test_skin_layer_heights_2d(self):
+        h = objects.skin_layer_heights(1.0, 2.0, 3.0, 1.2, "2D")
+        self.assertEqual(len(h), 4)  # gmsh stops short of 3
+        for got, want in zip(h, [0.5, 1.1, 1.82, 2.684]):
+            self.assertAlmostEqual(got, want)
+        for args, want in [
+            ((1.0, 1.0, 3.0, 1.0), [1.0, 2.0, 3.0]),
+            ((1.0, 1.0, 3.0, 2.0), [1.0, 3.0]),
+            ((1.0, 0.2, 1.0, 1.2), [5.0]),  # never no layer
+        ]:
+            got = objects.skin_layer_heights(*args, "2D")
+            self.assertEqual(len(got), len(want))
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w)
+
+    def test_skin_layer_heights_3d(self):
+        h = objects.skin_layer_heights(1.0, 2.0, 3.0, 1.2, "3D")
+        self.assertEqual(len(h), 4)
+        self.assertAlmostEqual(h[-1], 3.0)
+        flat = objects.skin_layer_heights(1.0, 2.0, 3.0, 1.0, "3D")
+        self.assertEqual(len(flat), 6)
+        for g, w in zip(flat, [0.5, 1, 1.5, 2, 2.5, 3]):
+            self.assertAlmostEqual(g, w)
+
+    def test_skin_summary_shows_a_ratio_that_is_not_the_default(self):
+        skin = objects.make_skin_layer(self.study, [(self.box("A"), "")], 2.69)
+        self.assertNotIn("ratio", objects._size_text(skin))
+        skin.GrowthRatio = 1.5
+        self.assertTrue(objects._size_text(skin).endswith(", ratio 1.5"))
+        skin.QuadLayers = True
+        self.assertTrue(objects._size_text(skin).endswith(", ratio 1.5, quads"))
+
+    def test_growth_ratio_goes_to_every_skin_entry(self):
+        a = self.box("A")
+        skin = objects.make_skin_layer(self.study, [(a, "")], 2.69)
+        skin.GrowthRatio = 1.5
+        with open(jobwriter.write_job(self.study), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["skin"][0]["ratio"], 1.5)
 
     def test_job_without_swept_has_no_swept_key(self):
         self.box("A")
@@ -1556,10 +1619,14 @@ class StudyTest(unittest.TestCase):
     def test_swept_takes_the_skin(self):
         # a closed ring has no section face to pick: its whole-body Skin Layer is the entry's skin
         ring, _ = self.swept_job(self.tube())
-        objects.make_skin_layer(self.study, [(ring, "")], 1)
+        skin = objects.make_skin_layer(self.study, [(ring, "")], 1)
         job = self.read_job()
-        self.assertEqual(job["swept"][0]["skin"], {"depth": 1.0, "per_depth": 2.0, "layer": 3.0, "quads": False})
+        self.assertEqual(
+            job["swept"][0]["skin"], {"depth": 1.0, "per_depth": 2.0, "ratio": 1.2, "layer": 3.0, "quads": False}
+        )
         self.assertNotIn("skin", job)
+        skin.GrowthRatio = 1.5
+        self.assertEqual(self.read_job()["swept"][0]["skin"]["ratio"], 1.5)
 
     def swept_entry(self, body):
         """The entry of body in the job's "swept" list, as the job writer makes it: without Validate, which refuses
@@ -1738,6 +1805,13 @@ class StudyTest(unittest.TestCase):
         self.assertIs(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["quads"], False)
         skin.QuadLayers = True
         self.assertIs(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["quads"], True)
+
+    def test_section_skin_carries_its_growth_ratio(self):
+        bar, item, start, end, side = self.section_job()
+        skin = objects.make_skin_layer(self.study, [(bar, start)], depth=0.5)
+        self.assertEqual(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["ratio"], 1.2)
+        skin.GrowthRatio = 1.5
+        self.assertEqual(self.read_job()["swept"][0]["solids"][0]["section"]["skin"]["ratio"], 1.5)
 
     def test_section_block_goes_to_the_picked_solid(self):
         shape = Part.makeCompound([Part.makeBox(10, 4, 40), Part.makeBox(10, 4, 40, App.Vector(30, 0, 0))])
