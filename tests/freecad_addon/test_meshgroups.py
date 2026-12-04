@@ -25,7 +25,7 @@ from .test_mesher2d import write_rects as write_plane_rects
 from .test_meshsym import chain, compose, mesh_check, mirror_line, rotation
 from .test_meshsym3d import mesh_check_3d, slide_nodes, surface_group, write_face, write_sector_solids
 from .meshreport import groups
-from .test_symmetric_study import _case, _poly, _ring_bodies
+from .test_symmetric_study import _case, _poly, _ring_bodies, _skin_texts, _skinned_group
 
 sys.path.insert(0, os.path.dirname(MESHER))  # meshgroups imports its neighbours by bare name, as in the mesher process
 import meshcommon  # noqa: E402 - needs the path above
@@ -2508,7 +2508,7 @@ class RefinementFieldsTest(unittest.TestCase):
 
 # ---- the quad-layer ring of a cornered cell object (skin corner layers, stage 3): Studies of the plan's geometry table
 # (test_symmetric_study._case: δ 1, 2 per δ, 3 δ deep, ratio 1.2, conductor size 4, iron 8), their jobs written by the
-# job writer, the ring put into the cell job by ring_cell_job, meshed in this process (meshgroups.run)
+# job writer (ring_cell_job adds a ring only where a test forces one), meshed in this process (meshgroups.run)
 
 RING_NOTE = "Skin Layer {}: MAT_ID {} got no clean quad layers at its corners; meshed again with graded triangles"
 FIT_NOTE = "Skin Layer {}: MAT_ID {}: the quad-layer ring did not fit the meshed geometry; graded triangles instead"
@@ -2527,20 +2527,24 @@ def _forced_ring(study, body, depth):
 
 
 def ring_cell_job(study, bodies, forced=False):
-    """Write study's job with the job writer and give each of bodies (cell objects with the ticked Skin Layer) its
-    quad-layer ring in its cell job, as the job writer gives a body of an ordinary job: validation.skin_ring's ring,
-    written by jobwriter._ring_entry into the whole-body skin entry of its cell MAT_ID. forced: a body that skin_ring
-    refuses gets the ring skinring.build makes of its outline all the same (_forced_ring). A copy of the job without
-    its rings is written beside it. Returns (the job's path, the copy's path, {body Name: (group name, cell MAT_ID)})."""
+    """Write study's job with the job writer, which gives each of bodies (cell objects with the ticked Skin Layer) that
+    Validate accepts its quad-layer ring in its cell job, and a copy of the job without its rings beside it. forced: a
+    body that skin_ring refuses gets the ring skinring.build makes of its outline all the same (_forced_ring), written
+    by jobwriter._ring_entry into the whole-body skin entry of its cell MAT_ID. Returns (the job's path, the copy's
+    path, {body Name: (group name, cell MAT_ID)})."""
     from emsolution import geometry, jobwriter, validation
 
     path = jobwriter.write_job(study)
     folder = os.path.dirname(path)
     with open(path, encoding="utf-8") as fh:
         job = json.load(fh)
+    plain = json.loads(json.dumps(job))
+    for group in plain["symmetric"]["groups"]:
+        for entry in group["job"].get("skin", []):
+            entry.pop("ring", None)
     today = os.path.join(folder, "job_today.json")
     with open(today, "w", encoding="utf-8") as fh:
-        json.dump(job, fh)
+        json.dump(plain, fh)
     (item,) = objects.skin_layers(study)
     depth, first = item.LayerDepth * item.SkinDepth.Value, item.SkinDepth.Value / item.ElementsPerDepth
     groups_ = objects.symmetric_groups(study)
@@ -2549,16 +2553,17 @@ def ring_cell_job(study, bodies, forced=False):
         k, group = next((k, g) for k, g in enumerate(groups_) if body in g.Cells)
         cell_job = job["symmetric"]["groups"][k]["job"]
         m = list(group.Cells).index(body) + 1
-        ring, reason, to_3d = validation.skin_ring(
+        entry = next(e for e in cell_job["skin"] if m in e["mat_ids"])
+        where[body.Name] = (job["symmetric"]["groups"][k]["name"], m)
+        if any(r["mat_id"] == m for r in entry.get("ring", [])):  # the job writer's
+            continue
+        ring, reason, _ = validation.skin_ring(
             study, body, geometry.global_shape(body), _ring_bodies(study), depth, first
         )
-        if ring is None:
-            assert forced and reason, (body.Name, reason)
-            ring, to_3d = _forced_ring(study, body, depth)
-        entry = next(e for e in cell_job["skin"] if m in e["mat_ids"])
+        assert forced and ring is None and reason, (body.Name, reason)
+        ring, to_3d = _forced_ring(study, body, depth)
         name = f"g{k + 1}_skin_ring_test_{m}"
         entry.setdefault("ring", []).append(jobwriter._ring_entry(folder, ring, to_3d, m, name))
-        where[body.Name] = (job["symmetric"]["groups"][k]["name"], m)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(job, fh)
     return path, today, where
@@ -2576,7 +2581,7 @@ def cell_ring_doc(tmp_path):
 def cell_spy(monkeypatch):
     """Records each pass's job["ring_off"] (one entry per mesh_cell: (group name, ring_off)), the build rounds per
     group (prepare_images) and, after each cell is meshed, per MAT_ID with a ring: its pieces' element types, their
-    lowest minSICN and the nodes of its ends on the cell's boundary."""
+    quads, their lowest minSICN and the nodes of its ends on the cell's boundary."""
     seen = {"passes": [], "rounds": {}, "cells": []}
     real_cell, real_generate, real_prepare = meshgroups.mesh_cell, meshgroups._generate_cell, meshgroups.prepare_images
 
@@ -2593,11 +2598,12 @@ def cell_spy(monkeypatch):
         ringed = {}
         for m, ring in group["job"].get("ringed", {}).items():
             types = [list(gmsh.model.mesh.getElements(2, f)[0]) for f in ring["pieces"]]
+            quads = sum(len(gmsh.model.mesh.getElementsByType(meshcommon.QUAD, f)[0]) for f in ring["pieces"])
             ends = []
             for c, _ in ring["ends"]:
                 if len(gmsh.model.getAdjacencies(1, c)[0]) == 1:  # on the cell's boundary, not a mitre
                     ends += list(np.reshape(gmsh.model.mesh.getNodes(1, c, includeBoundary=True)[1], (-1, 3)))
-            ringed[m] = {"types": types, "worst": meshcommon._worst(2, ring["pieces"]), "ends": ends}
+            ringed[m] = {"types": types, "quads": quads, "worst": meshcommon._worst(2, ring["pieces"]), "ends": ends}
         seen["cells"].append({"group": group["name"], "ringed": ringed})
 
     monkeypatch.setattr(meshgroups, "mesh_cell", mesh_cell)
@@ -2810,6 +2816,142 @@ def test_cell_failing_again_without_its_ring_shows_its_own_error(cell_ring_doc, 
     with pytest.raises(KeyboardInterrupt):
         mesh_in_process(path)
     assert _passes(cell_spy, group) == [None]
+
+
+def test_ring_off_is_kept_for_the_second_group(cell_ring_doc, cell_spy, capsys):
+    """Two groups whose cells both carry a ring of cell MAT_ID 2; the second one's does not fit: only its MAT_ID goes
+    into ring_off, and the first group keeps its quads."""
+    study, bars, item = _two_groups(cell_ring_doc)
+    path, _, where = ring_cell_job(study, bars)
+    (first, m), (second, m2) = where[bars[0].Name], where[bars[1].Name]
+    assert m == m2 and first != second
+    with open(path, encoding="utf-8") as fh:
+        job = json.load(fh)
+    (entry,) = [e for e in job["symmetric"]["groups"][1]["job"]["skin"] if "ring" in e]
+    entry["ring"][0]["pieces"][0]["corners"][0][0] += 1.0
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(job, fh)
+    stats = mesh_stats(mesh_in_process(path))
+    notes = capsys.readouterr().err
+    assert notes.count(FIT_NOTE.format(item.Label, m)) == 1, notes
+    assert _passes(cell_spy, first) == [None, {second: [m]}]
+    assert _passes(cell_spy, second) == [None, {second: [m]}]
+    cells = _last_cells(cell_spy)
+    assert cells[second] == {}
+    assert all(t == [meshcommon.QUAD] for t in cells[first][m]["types"]), cells[first]
+    assert stats["quads"] == 2 * cells[first][m]["quads"] > 0  # the first group's two copies
+
+
+def test_along_failing_in_a_ringed_cell_goes_to_along_off(cell_ring_doc, cell_spy, capsys, monkeypatch):
+    """Case A with 2 mm along the surface, its check after meshing failing once (patched): the cell's MAT_ID goes into
+    along_off, not ring_off, and the ring stays."""
+    study, bodies, item = _ring_case(cell_ring_doc, "A", along=2.0)
+    path, _, where = ring_cell_job(study, bodies)
+    ((group, m),) = where.values()
+    real, real_cell, failed, along_off = meshcommon.check_along, meshgroups.mesh_cell, [], []
+
+    def check_along(job, dim):
+        if job.get("along") and not failed:
+            failed.append(dict(job["along"]))
+            raise meshcommon.AlongFailed(dict(job["along"]))
+        real(job, dim)
+
+    def mesh_cell(group_, job, *args, **kw):
+        along_off.append(json.loads(json.dumps(job.get("along_off"))))
+        return real_cell(group_, job, *args, **kw)
+
+    monkeypatch.setattr(meshcommon, "check_along", check_along)
+    monkeypatch.setattr(meshgroups, "mesh_cell", mesh_cell)
+    stats = mesh_stats(mesh_in_process(path))
+    notes = capsys.readouterr().err
+    assert "graded triangles" not in notes, notes
+    assert [list(map(int, f)) for f in failed] == [[m]]
+    assert along_off == [None, {group: [m]}]
+    assert _passes(cell_spy, group) == [None, None]
+    ringed = _last_cells(cell_spy)[group]
+    assert list(ringed) == [m] and all(t == [meshcommon.QUAD] for t in ringed[m]["types"]), ringed
+    assert stats["quads"] > 0
+
+
+# ---- end to end: the Study validated, its job written by the job writer (no hand-made ring), meshed in this process
+
+
+def _cell_mat_ids(study, names, feats):
+    (group,) = objects.symmetric_groups(study)
+    return sorted(list(group.Cells).index(feats[n]) + 1 for n in names)
+
+
+def _zx_case(doc):
+    """Case A in the plane y = 0, mirrored at z = 0 (an axisymmetric Study's mirror has its normal along z): iron
+    z 0..16, x 0..32, the half bar z 0..6, x 4..20 on the mirror line."""
+    bar = _poly((0, 4), (6, 4), (6, 20), (0, 20), plane="ZX")  # _poly's (u, v) is (z, x) here
+    iron = _poly((0, 0), (16, 0), (16, 32), (0, 32), plane="ZX").cut(bar).Faces[0]
+    mirror = {"kind": "mirror", "point": [0, 0, 0], "normal": [0, 0, 1]}
+    return _skinned_group(doc, [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper")], [mirror], ["BarCell"])
+
+
+@pytest.mark.parametrize(
+    "name, plane", [("A", "XY"), ("C", "XY"), ("D", "XY"), ("F_air", "XY"), ("G", "XY"), ("A", "ZX")]
+)
+def test_cornered_cell_objects_get_quad_layers(cell_ring_doc, cell_spy, capsys, name, plane):
+    """No Skin Layer warning; the cell job carries the ring of every skinned cell object; one pass, no note; quads only
+    in the ring's pieces and in each copy of them; no inverted element."""
+    from emsolution import jobwriter
+
+    doc, file = cell_ring_doc
+    study, feats, item = _zx_case(doc) if plane == "ZX" else _case(doc, name)
+    symcases.finish(study, file)
+    assert _skin_texts(study, item) == []
+    names = ("LowerCell", "UpperCell") if name == "D" else ("BarCell",)
+    want = _cell_mat_ids(study, names, feats)
+    path = jobwriter.write_job(study)
+    with open(path, encoding="utf-8") as fh:
+        (group,) = json.load(fh)["symmetric"]["groups"]
+    assert sorted(r["mat_id"] for e in group["job"]["skin"] for r in e.get("ring", [])) == want
+    capsys.readouterr()
+    mesh = mesh_in_process(path)
+    notes = capsys.readouterr().err
+    assert "quad layers" not in notes and "graded triangles" not in notes, notes
+    assert _passes(cell_spy, group["name"]) == [None]
+    ringed = _last_cells(cell_spy)[group["name"]]
+    assert sorted(ringed) == want
+    for m, r in ringed.items():
+        assert all(t == [meshcommon.QUAD] for t in r["types"]), (m, r["types"])
+    stats = mesh_stats(mesh)
+    assert stats["quads"] == len(group["transforms"]) * sum(r["quads"] for r in ringed.values()) > 0, stats
+    if plane == "XY":
+        assert mesh_check(mesh, ())[1] == 0  # no inverted element
+    else:
+        assert stats["worst"] > 0, stats
+    # measured 2026-12-04 (elements, as the spike's): A 906, C 5376, D 6612, F_air 2836, G 6872, A in ZX 892
+
+
+@pytest.mark.parametrize("name, reason, today", [("C_asym", "ends", 6120), ("E", "copy", 3912), ("F", "row", 3456)])
+def test_refused_cell_objects_mesh_as_today(cell_ring_doc, cell_spy, capsys, name, reason, today):
+    """Validate's warning with its reason; no ring in the job; one pass, no quads, only the mesher's note of today for a
+    cornered body without a ring; the element count of the spike's run of the same job (measured 2026-12-04)."""
+    from emsolution import jobwriter, validation
+
+    doc, file = cell_ring_doc
+    study, feats, item = _case(doc, name)
+    symcases.finish(study, file)
+    bar = feats["BarCell"]
+    assert _skin_texts(study, item) == [
+        f"Skin Layer {item.Label}: {objects.display_name(bar)} {validation.RING_REASONS[reason]}"
+    ]
+    path = jobwriter.write_job(study)
+    with open(path, encoding="utf-8") as fh:
+        (group,) = json.load(fh)["symmetric"]["groups"]
+    assert not [e for e in group["job"]["skin"] if "ring" in e]
+    assert not [f for f in os.listdir(os.path.join(os.path.dirname(path), "geometry")) if "skin_ring" in f]
+    capsys.readouterr()
+    stats = mesh_stats(mesh_in_process(path))
+    (m,) = _cell_mat_ids(study, ["BarCell"], feats)
+    sharp = f"NOTE: Skin Layer {item.Label}: MAT_ID {m} has a sharp corner on its surface; graded triangles instead of"
+    assert capsys.readouterr().err.splitlines() == [f"{sharp} quad layers"]
+    assert _passes(cell_spy, group["name"]) == [None]
+    assert stats["quads"] == 0
+    assert_like_today(stats["elements"], today)
 
 
 if __name__ == "__main__":

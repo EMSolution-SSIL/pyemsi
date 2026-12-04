@@ -637,6 +637,65 @@ def test_skin_ring_of_a_smooth_cell_object(bar_study):
     assert _ring(study, wire, 1.0)[:2] == (None, None)
 
 
+def _written_skin(study, tmp_path):
+    """Save study under tmp_path and write its job: (the cell job's skin entries, the free jobs' skin entries, the
+    job's folder)."""
+    symcases.finish(study, str(tmp_path / "ring.FCStd"))
+    path = jobwriter.write_job(study)
+    with open(path, encoding="utf-8") as fh:
+        sym = json.load(fh)["symmetric"]
+    (group,) = sym["groups"]
+    free = [e for f in sym.get("free", []) for e in f["job"].get("skin", [])]
+    return group["job"].get("skin", []), free, os.path.dirname(path)
+
+
+def _ring_files(folder):
+    return [f for f in os.listdir(os.path.join(folder, "geometry")) if "skin_ring" in f]
+
+
+@pytest.mark.parametrize("name", ["A", "C"])
+def test_cell_job_carries_the_ring(ring_doc, tmp_path, name):
+    """The cell job's skin entry of the conductor lists its ring with the conductor's cell MAT_ID, in a file under the
+    group's prefix holding the ring's inset curves and end lines."""
+    study, feats, _ = _case(ring_doc, name)
+    bar = feats["BarCell"]
+    (group,) = objects.symmetric_groups(study)
+    m = list(group.Cells).index(bar) + 1
+    skin, free, folder = _written_skin(study, tmp_path)
+    (entry,) = skin
+    (ring,) = entry["ring"]
+    assert entry["mat_ids"] == [m] and ring["mat_id"] == m
+    assert ring["file"] == "geometry/g1_skin_ring_1_1.brep"
+    want, _, _ = _ring(study, bar)
+    assert len(Part.read(os.path.join(folder, ring["file"])).Edges) == len(want.inner) + len(want.ends)
+    assert len(ring["pieces"]) == len(want.pieces)
+    assert not [e for e in free if "ring" in e]
+
+
+@pytest.mark.parametrize("name", ["C_asym", "E", "F"])
+def test_cell_job_without_a_refused_ring(ring_doc, tmp_path, name):
+    study, feats, item = _case(ring_doc, name)
+    (group,) = objects.symmetric_groups(study)
+    m = list(group.Cells).index(feats["BarCell"]) + 1
+    skin, _, folder = _written_skin(study, tmp_path)
+    today = {"depth": 1.0, "per_depth": 2.0, "ratio": 1.2, "along": 0.0, "layer": 3.0, "quads": True}
+    skin = [{k: v for k, v in e.items() if k != "faces"} for e in skin]  # F: its open row's ends face the free side
+    assert skin == [{"name": item.Label, "mat_ids": [m], **today}]
+    assert _ring_files(folder) == []
+
+
+def test_cell_job_without_the_ring_of_a_smooth_cell_object(bar_study, tmp_path):
+    study, _, wire = bar_study
+    item = objects.make_skin_layer(study, [(wire, "")], 0.5)
+    item.QuadLayers = True
+    (group,) = objects.symmetric_groups(study)
+    m = list(group.Cells).index(wire) + 1
+    skin, _, folder = _written_skin(study, tmp_path)
+    today = {"depth": 0.5, "per_depth": 2.0, "ratio": 1.2, "along": 0.0, "layer": 3.0, "quads": True}
+    assert skin == [{"name": item.Label, "mat_ids": [m], **today}]
+    assert _ring_files(folder) == []
+
+
 def test_skin_layer_quads_on_a_cornered_free_object_warns(motor):
     """A free bar with corners: the free-object warning, unchanged, and nothing about its ring."""
     bar = symcases.add_free(motor, "FreeBar", Part.makePlane(20, 10, App.Vector(120, 0, 0)), _steel(motor))
@@ -734,30 +793,46 @@ def test_skin_on_a_free_object_has_no_quads(motor):
     assert free["skin"][0]["ratio"] == 1.5
 
 
-def test_skin_ring_never_in_a_symmetric_job(motor):
-    """Quad layers ticked on a cell object with corners and on a free bar: the cell job's and the free job's skin
-    entries are today's, with no "ring" key and no ring file (the ring comes to cells in stage 3)."""
+def test_skin_ring_in_a_symmetric_job_only_on_cell_objects(motor):
+    """Quad layers ticked on a cell object with corners (the coil, r 37..50 over 10..15 degrees) and on a free bar. With
+    δ 2 the coil's layer (6 mm) is too deep: the cell job's skin entry is today's, with no "ring" key and no ring file.
+    With δ 0.25 (a layer of 0.75 mm) it gets the ring, under its group's file prefix with its cell MAT_ID. The free
+    bar's entry never has one."""
     from emsolution import geometry, validation
 
     cell = _cell(motor)
     bar = symcases.add_free(motor, "FreeBar", Part.makePlane(20, 10, App.Vector(120, 0, 0)), _steel(motor))
     bodies = geometry.study_geometry(motor)[0] + objects.cell_bodies(motor)
     assert validation.skin_ring(motor, cell, geometry.global_shape(cell), bodies, 6.0)[:2] == (None, "deep")
-    for body in (cell, bar):
-        objects.make_skin_layer(motor, [(body, "")], 2.0).QuadLayers = True
+    items = [objects.make_skin_layer(motor, [(body, "")], 2.0) for body in (cell, bar)]
+    for item in items:
+        item.QuadLayers = True
     path = jobwriter.write_job(motor)
     with open(path, encoding="utf-8") as fh:
         job = json.load(fh)
     group = objects.symmetric_groups(motor)[0]
-    today = {"depth": 2.0, "per_depth": 2.0, "ratio": 1.2, "along": 0.0, "layer": 3.0}
+    today = {"per_depth": 2.0, "ratio": 1.2, "along": 0.0, "layer": 3.0}
     n = list(group.Cells).index(cell) + 1
     assert job["symmetric"]["groups"][0]["job"]["skin"] == [
-        {"name": "SkinLayer", "mat_ids": [n], **today, "quads": True}
+        {"name": "SkinLayer", "mat_ids": [n], "depth": 2.0, **today, "quads": True}
     ]
     (free,) = [f["job"] for f in job["symmetric"]["free"] if f["side"] == "fixed"]
     mat_id = int(motor.MatIds[bar.Name])
-    assert free["skin"] == [{"name": "SkinLayer001", "mat_ids": [mat_id], **today, "quads": False}]
-    assert not [f for f in os.listdir(os.path.join(os.path.dirname(path), "geometry")) if "skin_ring" in f]
+    free_skin = [{"name": "SkinLayer001", "mat_ids": [mat_id], "depth": 2.0, **today, "quads": False}]
+    assert free["skin"] == free_skin
+    folder = os.path.dirname(path)
+    assert not [f for f in os.listdir(os.path.join(folder, "geometry")) if "skin_ring" in f]
+    items[0].SkinDepth = 0.25
+    assert not [t for t in _skin_texts(motor, items[0]) if t.startswith("Skin Layer SkinLayer:")]
+    with open(jobwriter.write_job(motor), encoding="utf-8") as fh:
+        job = json.load(fh)
+    (entry,) = job["symmetric"]["groups"][0]["job"]["skin"]
+    (ring,) = entry.pop("ring")
+    assert entry == {"name": "SkinLayer", "mat_ids": [n], "depth": 0.25, **today, "quads": True}
+    assert ring["mat_id"] == n and ring["file"] == "geometry/g1_skin_ring_1_1.brep" and ring["pieces"]
+    assert os.path.isfile(os.path.join(folder, ring["file"]))
+    (free,) = [f["job"] for f in job["symmetric"]["free"] if f["side"] == "fixed"]
+    assert free["skin"] == free_skin
 
 
 def _steel(study):

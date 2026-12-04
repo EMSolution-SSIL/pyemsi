@@ -409,13 +409,14 @@ def skin_entries(study, ids, quads=True, folder=None, prefix="", group=None):
     group: the Symmetric Group whose cell job this is; the faces of its cell objects toward the free side
     (validation.free_faces) are written to geometry/<prefix>skin_<item>_<body>_<n>.brep and listed in "faces" with
     the MAT_ID of their body.
-    In an ordinary 2D job (no group, quads), the first Skin Layer with Quad layers on a body that is not structured or
-    recombined lists in "ring" the body's quad-layer ring (validation.skin_ring), when it gets one: {"mat_id", "file":
-    geometry/<prefix>skin_ring_<item>_<body>.brep, a compound of its inset curves and end lines, "pieces": [{"corners":
-    four [x, y, z]}]}, in the Study's 3D coordinates. Needs folder."""
+    In a 2D job with quads (an ordinary one or a cell job), the first Skin Layer with Quad layers on a body that is not
+    structured or recombined lists in "ring" the body's quad-layer ring (validation.skin_ring), when it gets one:
+    {"mat_id", "file": geometry/<prefix>skin_ring_<item>_<body>.brep, a compound of its inset curves and end lines,
+    "pieces": [{"corners": four [x, y, z]}]}, in the Study's 3D coordinates (a cell object's where it is drawn, the
+    cell job's). Needs folder."""
     entries = []
     swept = swept_names(study, recognised_sweeps(study, ids))
-    rings = quads and group is None and study.Dimension == "2D"
+    rings = quads and study.Dimension == "2D"
     layered, plain, bodies = set(), set(), None  # bodies with a ticked Skin Layer; structured or recombined; meshed
     if rings:
         plain = {b.Name for t in objects.transfinite_bodies(study) for b, _ in objects.subs_by_body(t)}
@@ -442,9 +443,9 @@ def skin_entries(study, ids, quads=True, folder=None, prefix="", group=None):
                 }
             )
             if group is not None:
-                bodies = {body.Name: body for body, sub in objects.item_refs(item) if sub == "" and body.Name in ids}
+                picked = {body.Name: body for body, sub in objects.item_refs(item) if sub == "" and body.Name in ids}
                 faces = []
-                for j, body in enumerate(bodies.values(), 1):
+                for j, body in enumerate(picked.values(), 1):
                     free = validation.free_faces(study, group, body)
                     files = export_subs(folder, body, free, f"{prefix}skin_{k}_{j}")
                     faces += [{"mat_id": ids[body.Name][0], "file": f} for f in files]
