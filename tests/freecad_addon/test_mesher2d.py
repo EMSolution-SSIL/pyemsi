@@ -14,6 +14,7 @@ import gmsh
 from emsolution import meshcommon, objects
 
 from .test_mesher import air_grading, band_edge, facets, simplices, write_line, write_point, skin, depth_edge
+from .test_mesher import assert_like_today
 from .meshreport import report
 
 MESHER2D = os.path.join(os.path.dirname(__file__), "..", "..", "freecad_addon", "emsolution", "mesher2d.py")
@@ -1480,29 +1481,29 @@ class Mesher2DTest(unittest.TestCase):
         self.assertNotIn("meshed again", r.stderr)
 
     def test_along_restart_when_gmsh_fails_the_quads(self):
-        today = self.along_mesh(0)[1]
+        today, long = self.along_mesh(0)[1], self.along_mesh(2)[1]
         r, elements, worst, quads = self.along_mesh(2, patch=self.FAIL_ONCE)
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
         self.assertNotIn("graded triangles instead", r.stderr)  # the fallback does not run with the long size
-        self.assertEqual(elements, today)
+        assert_like_today(elements, today, long)
         self.assertGreater(len(quads), 0)  # the second pass builds them
         self.assertGreater(worst, 0)
 
     def test_along_restart_on_inverted_element(self):
-        today = self.along_mesh(0)[1]
+        today, long = self.along_mesh(0)[1], self.along_mesh(2)[1]
         r, elements, _, quads = self.along_mesh(2, patch=self.INVERTED_ONCE)
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
-        self.assertEqual(elements, today)
+        assert_like_today(elements, today, long)
         self.assertGreater(len(quads), 0)
 
     def test_along_off_survives_the_air_restart(self):
-        today = self.along_mesh(0)[1]
+        today, long = self.along_mesh(0)[1], self.along_mesh(2)[1]
         r, elements, _, _ = self.along_mesh(2, patch=self.ALONG_THEN_AIR)
         self.assertIn("PASS 1 None [1]", r.stderr)
         self.assertIn("PASS 2 [1] []", r.stderr)
         self.assertIn("PASS 3 [1] []", r.stderr)  # the air's restart keeps it
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
-        self.assertEqual(elements, today)
+        assert_like_today(elements, today, long)
 
     # every pass fails on the size along the surface of MAT_ID 1, even once it is off
     ALONG_ALWAYS = "exec(%r)" % (

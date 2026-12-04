@@ -14,6 +14,7 @@ import pytest
 from emsolution import objects
 
 from .test_mesher import MESHER, write_box, write_rect, write_line, write_point
+from .test_mesher import assert_like_today
 from .test_mesher2d import MESHER2D, write_polygons
 
 sys.path.insert(0, os.path.dirname(MESHER))  # meshsweep imports its neighbours by bare name, as in the mesher process
@@ -1569,6 +1570,14 @@ def same(a, b):
     return counts and elements(cells[0], a.xyz.round(6)) == elements(cells[1], b.xyz.round(6))
 
 
+def assert_like_section(s, today, long):
+    """A section re-meshed without the size along the surface against today's (along 0) and the long size's: as many
+    quad rows as today, and its quads and its triangles as assert_like_today asks."""
+    assert quad_rows(s) == quad_rows(today) > 0
+    assert_like_today(len(s.quad), len(today.quad), len(long.quad))
+    assert_like_today(len(s.tri), len(today.tri), len(long.tri))
+
+
 def quad_rows(s):
     """The number of quad rows of a round section around the origin: the distinct radii of its quads' nodes, less one."""
     return len(np.unique(np.hypot(*s.xyz[np.unique(s.quad)][:, :2].T).round(6))) - 1
@@ -1648,18 +1657,18 @@ REMESHED = (
 def test_section_remeshed_without_along_on_failure(tmp_path, monkeypatch, capsys):
     """The check after meshing fails once: the section is meshed again on the spot with today's field."""
     meshcommon._noted.clear()
-    today = round_section(tmp_path, 0)
+    today, long = round_section(tmp_path, 0), round_section(tmp_path, 1)
     real, calls = meshsweep._clean_rows, []
     monkeypatch.setattr(meshsweep, "_clean_rows", lambda faces: bool(calls.append(1)) or len(calls) > 1 and real(faces))
     s = round_section(tmp_path, 1)
     assert len(calls) == 1 and REMESHED in capsys.readouterr().err
-    assert same(s, today)
+    assert_like_section(s, today, long)
 
 
 def test_section_remeshed_without_along_when_gmsh_fails(tmp_path, monkeypatch, capsys):
     """gmsh raises while making the quad rows with the size along the surface: the same path, once."""
     meshcommon._noted.clear()
-    today = round_section(tmp_path, 0)
+    today, long = round_section(tmp_path, 0), round_section(tmp_path, 1)
     real, calls = meshsweep.mesh_with_fallback, []
 
     def failing(dim, along=None):
@@ -1671,7 +1680,7 @@ def test_section_remeshed_without_along_when_gmsh_fails(tmp_path, monkeypatch, c
     monkeypatch.setattr(meshsweep, "mesh_with_fallback", failing)
     s = round_section(tmp_path, 1)
     assert calls == [{7: "Bar"}, None] and REMESHED in capsys.readouterr().err
-    assert same(s, today)
+    assert_like_section(s, today, long)
 
 
 def test_section_along_facet_note_not_kept_after_a_remesh(tmp_path, monkeypatch, capsys):

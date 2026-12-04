@@ -2330,7 +2330,8 @@ class MesherTest(unittest.TestCase):
         r, counts, worst = self.ring_measured(1.0, 60, tooth=True)
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
         self.assertEqual(r.stderr.count("meets a copy of another cell"), 1)
-        self.assertEqual(counts, today)
+        for copy, copy_today in zip(counts, today, strict=True):  # no long count: the cell always falls back
+            assert_like_today(copy, copy_today)
         self.assertGreater(worst, 0)
 
     # ---- sliding motion: the fixed side goes to pre_geom.msh, the moving side to rotor_mesh.msh
@@ -2679,6 +2680,21 @@ def faces_of(group, keep):
     return [f for f in once if len(f) == 4], [f for f in once if len(f) == 3]
 
 
+def assert_like_today(count, today, long=None):
+    """count, the elements after a restart (or a section's re-mesh) without the size along the surface, against today
+    (a separate run with along 0): within 2 %, as gmsh's second pass in one process may differ a little (1504 against
+    1498, once, on a loaded machine); and, given long (the count with the long size), nearer today than long. Counts
+    per element type (dicts) are compared type by type, then in total."""
+    if isinstance(today, dict):
+        assert set(count) == set(today), (count, today)
+        for k in today:
+            assert_like_today(count[k], today[k])
+        count, today, long = sum(count.values()), sum(today.values()), long and sum(long.values())
+    assert abs(count - today) <= 0.02 * today, (count, today)
+    if long is not None:
+        assert count > (today + long) / 2, (count, today, long)
+
+
 def min_sicn(group):
     """The lowest minSICN of the 3D elements of a physical group of the open model."""
     tags = [t for e in gmsh.model.getEntitiesForPhysicalGroup(3, group) for t in gmsh.model.mesh.getElements(3, e)[1]]
@@ -2889,13 +2905,16 @@ class LayerTest(unittest.TestCase):
             r = self.run_job([self.vol(1, "Wire", "vol_1.brep", size=0.5)], air=air, extra=extra)
             self.assertEqual(r.returncode, 0, r.stderr)
             cells = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)
-            return r, sorted(len(c) for c in cells)  # the node count of each element: the counts per type
+            out = {}  # elements per node count: the counts per type
+            for c in cells:
+                out[len(c)] = out.get(len(c), 0) + 1
+            return r, out
 
         _, today = counts(0)
         r, found = counts(0.45)  # 3 x the first layer height 0.15
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
         self.assertIn("is cut by a periodic boundary", r.stderr)
-        self.assertEqual(found, today)
+        assert_like_today(found, today)  # no long count: the wire always falls back
 
     def test_along_ignored_with_two_skins_on_one_body_3d(self):
         def sphere(occ):
@@ -3047,11 +3066,12 @@ class LayerTest(unittest.TestCase):
             occ.addSphere(0, 0, 0, 5)
 
         _, today, _, _ = self.along_layered(sphere, 0, name="Sphere")
+        _, long, _, _ = self.along_layered(sphere, 2.0, name="Sphere")
         r, counts, worst, _ = self.along_layered(sphere, 2.0, name="Sphere", patch=self.FOLD_ONCE)
         self.assertIn("Skin Layer Skin: MAT_ID 1: the prism layers would fold", r.stderr)
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
         self.assertGreater(counts.get("Prism 6", 0), 0)
-        self.assertEqual(counts, today)
+        assert_like_today(counts, today, long)
         self.assertGreater(worst, 0)
 
     def test_along_two_volumes_all_or_nothing(self):
