@@ -1892,8 +1892,9 @@ def _free_net(groups, job):
     JobError, or gmsh's own Exception, raised there becomes, for the first group that has one, AlongFailed for its
     ringed MAT_IDs with a size along the surface (above the first layer height, as meshcommon.along_sizes) not yet in
     job["along_off"], so the rings stay with the first layer height along the surface; once none is left, RingFailed
-    (unnamed: the error names no ring) for the first group's rings not yet off. One group per pass: _mesh_retried turns them off and meshes the job
-    again, each pass turning something off. With no ring on, every error passes through."""
+    (unnamed: the error names no ring) for the first group's rings not yet off. One group per pass: _mesh_retried
+    turns them off and meshes the job again, each pass turning something off. With no ring on, every error passes
+    through."""
 
     def long(e):
         return e.get("quads") and e.get("along", 0) > e["depth"] / e["per_depth"] * (1 + 1e-9)
