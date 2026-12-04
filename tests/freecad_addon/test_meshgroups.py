@@ -2825,6 +2825,26 @@ def test_cell_failing_again_without_its_ring_shows_its_own_error(cell_ring_doc, 
     assert _passes(cell_spy, group) == [None]
 
 
+def test_cell_error_before_its_ring_is_read_is_shown_at_once(cell_ring_doc, cell_spy, capsys, monkeypatch):
+    """Case A, its images refused (patched, as a structured cell split by a copy is): that comes before the build reads
+    the ring file, so the net passes it through on the first pass, with no note."""
+    study, bodies, item = _ring_case(cell_ring_doc, "A")
+    path, _, where = ring_cell_job(study, bodies)
+    ((group, m),) = where.values()
+    error = f"group {group}: the structured cell Bar would have to be split where a copy touches part of its face"
+
+    def prepare_images(*args, **kw):
+        raise meshcommon.JobError(error)
+
+    monkeypatch.setattr(meshgroups, "prepare_images", prepare_images)
+    capsys.readouterr()
+    with pytest.raises(meshcommon.JobError) as failed:
+        mesh_in_process(path)
+    assert str(failed.value) == error
+    assert "meshed again" not in capsys.readouterr().err
+    assert _passes(cell_spy, group) == [None]
+
+
 def test_ring_off_is_kept_for_the_second_group(cell_ring_doc, cell_spy, capsys):
     """Two groups whose cells both carry a ring of cell MAT_ID 2; the second one's does not fit: only its MAT_ID goes
     into ring_off, and the first group keeps its quads."""
@@ -2975,6 +2995,31 @@ def test_free_object_failing_without_rings_passes_through(cell_ring_doc, cell_sp
     cell_spy["passes"].clear()
     with pytest.raises(KeyboardInterrupt):
         mesh_in_process(path)
+    assert _passes(cell_spy, group) == [None]
+
+
+@pytest.mark.parametrize("kind", [meshcommon.JobError, Exception])
+def test_free_build_failing_beside_rings_is_shown_at_once(cell_ring_doc, cell_spy, capsys, monkeypatch, kind):
+    """The free job's build fails (patched: the mesher's error or gmsh's own), beside a ring with a size along the
+    surface: the free objects' build reads no cell's ring, so its error is shown on the first pass, nothing turned
+    off, no note."""
+    import mesher2d
+
+    path, _, group, m, item = _block_case(cell_ring_doc, 3.0)
+    along_off = _spy_along_off(monkeypatch)
+    real = mesher2d.build
+
+    def build(job, folder):
+        if job.get("copies_apart"):
+            raise kind("bodies Block and Other overlap")
+        return real(job, folder)
+
+    monkeypatch.setattr(mesher2d, "build", build)
+    capsys.readouterr()
+    with pytest.raises(kind, match="^bodies Block and Other overlap$"):
+        mesh_in_process(path)
+    assert "meshed again" not in capsys.readouterr().err
+    assert along_off == [None]
     assert _passes(cell_spy, group) == [None]
 
 

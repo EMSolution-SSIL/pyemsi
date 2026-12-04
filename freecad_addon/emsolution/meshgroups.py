@@ -544,7 +544,8 @@ def _build_cell(group, contacts, folder, build, dim):
     ROUNDS, is refused as a limit of the tool, at the place of a vertex."""
     name, points = gmsh.model.getCurrent(), {}
     for _ in range(ROUNDS):
-        here = prepare_images(group, contacts, folder, dim, points)
+        with _no_ring():  # the cell objects' own files; rings are 2D only, where this has one round, before the build
+            here = prepare_images(group, contacts, folder, dim, points)
         try:
             built = dict(here["job"])
             build(built, folder)
@@ -803,7 +804,8 @@ def mesh_cell(group, job, folder, build, dim, slide=None):
     gmsh.model.add(f"cell_{group['name']}")
     try:
         if len(group["transforms"]) > 1 or len(group["cells"]) > 1:
-            contacts = contact_table(group, group["job"], folder, dim)
+            with _no_ring():  # the cell objects' own files, before any ring file is read
+                contacts = contact_table(group, group["job"], folder, dim)
             group = _build_cell(group, contacts, folder, build, dim)
         else:
             built = dict(group["job"])
@@ -1765,18 +1767,20 @@ def mesh_free(free, side_boundary, V, job, folder, build, dim):
     FreeBody}: FreeBody.added are the new nodes, numbered after those of V, and the frozen nodes keep their numbers.
     An air the free bodies cover wholly is refused by claim_air ("the air region is fully covered by bodies")."""
     free_job = free["job"]
-    names = _structured_names(free_job, dim)
-    if names:
-        raise JobError(
-            f"free object {names[0]}: a Transfinite or Recombine setting on a free object is not handled yet, a limit"
-            " of the tool, not of the drawing"
-        )
+    with _no_ring():  # the free job alone, before the copies come in: no cell's ring touches it
+        names = _structured_names(free_job, dim)
+        if names:
+            raise JobError(
+                f"free object {names[0]}: a Transfinite or Recombine setting on a free object is not handled yet, a"
+                " limit of the tool, not of the drawing"
+            )
     out = {}
     start = len(V)
     retry = any(g["job"].get("swept") for g in job["symmetric"]["groups"])
     with _scratch(f"free_{free['side']}"):
         built = dict(free_job, copies_apart=True)  # the mesher's notes then speak of free objects
-        build(built, folder)
+        with _no_ring():  # the free objects' own files: the copies come in only after it
+            build(built, folder)
         airs = [dict(a, size=free_job["air"]["size"]) for a in air_items(free_job)]
         bodies = free_job["bodies" if dim == 2 else "volumes"] + airs  # the air: what no body owns
         bodies = [b for b in bodies if b["mat_id"] not in built.get("unwritten", [])]
@@ -1862,18 +1866,31 @@ def _side_pool(side, groups_, copied, wholes, offsets):
 
 
 @contextmanager
+def _no_ring():
+    """An error raised inside it is marked no_ring: no quad-layer ring of a cell can cause or change it, as it comes
+    before any ring file is read (a cell's contacts and images) or from a job that reads none of the cells' (the free
+    objects' own settings and build). _ring_net and _free_net pass it through: meshing again without the rings would
+    give it again."""
+    try:
+        yield
+    except Exception as err:
+        err.no_ring = True
+        raise
+
+
+@contextmanager
 def _ring_net(group, job):
     """The net of a cell job with quad-layer rings (its skin entries' "ring") that are not all in the group's
     job["ring_off"]: a JobError, or gmsh's own Exception, raised while its cell is built, paired and meshed or while its
     copies are checked becomes RingFailed for every one of them not yet off, so _mesh_retried meshes the job again
     without them (graded triangles) before an error is shown: the pass without them gives it, if it was not theirs.
     The error names no ring, so the RingFailed is unnamed (one note for all). AlongFailed and RingFailed keep their own
-    path; with no ring, or all off, every error passes through."""
+    path; with no ring, or all off, every error passes through, and so does one marked no_ring (_no_ring)."""
     rings = {m: e["name"] for m, e in _rings_on(group, job).items()}
     try:
         yield
     except Exception as err:
-        if rings and (isinstance(err, JobError) or type(err) is Exception):
+        if rings and not getattr(err, "no_ring", False) and (isinstance(err, JobError) or type(err) is Exception):
             raise RingFailed(rings, group=group["name"], unnamed=True) from err
         raise
 
@@ -1894,7 +1911,7 @@ def _free_net(groups, job):
     job["along_off"], so the rings stay with the first layer height along the surface; once none is left, RingFailed
     (unnamed: the error names no ring) for the first group's rings not yet off. One group per pass: _mesh_retried
     turns them off and meshes the job again, each pass turning something off. With no ring on, every error passes
-    through."""
+    through, and so does one marked no_ring (_no_ring)."""
 
     def long(e):
         return e.get("quads") and e.get("along", 0) > e["depth"] / e["per_depth"] * (1 + 1e-9)
@@ -1902,7 +1919,7 @@ def _free_net(groups, job):
     try:
         yield
     except Exception as err:
-        if not (isinstance(err, JobError) or type(err) is Exception):
+        if getattr(err, "no_ring", False) or not (isinstance(err, JobError) or type(err) is Exception):
             raise
         rings = [(g["name"], _rings_on(g, job)) for g in groups]
         for name, on in rings:
