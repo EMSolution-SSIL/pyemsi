@@ -566,6 +566,38 @@ def test_skin_ring_of_a_cell_object_refused(ring_doc, name, reason):
     assert _skin_texts(study, item) == [want]
 
 
+def test_skin_ring_of_a_cell_object_refused_when_one_cut_has_more_ends(ring_doc):
+    """A bar x 0..20, y 0..16 on the mirror y = 0, copied by 20 along x, a tent (10, 0) (15, 4) (20, 0) of iron cut out
+    of its bottom: the cut x = 0 ends at the mirror (a cut) and at the top, so the ring has its corners only at its top
+    end; the cut x = 20 meets the tent, so it has them at both ends. Every corner of x = 0 moved by 20 lands on one of
+    x = 20, not the other way round: "ends"."""
+    from emsolution import airshapes, geometry, skinring, validation
+
+    bar = _poly((0, 0), (10, 0), (15, 4), (20, 0), (20, 16), (0, 16))
+    cells = [
+        ("LowCell", _poly((10, 0), (20, 0), (15, 4)), "Steel"),
+        ("HighCell", _poly((0, 16), (20, 16), (20, 24), (0, 24)), "Steel"),
+        ("BarCell", bar, "Copper"),
+    ]
+    rules = [symcases.mirror_rule(0), {"kind": "translate", "vector": [20, 0, 0], "count": 4}]
+    air = dict(Center=App.Vector(40, 0, 0), Length=80, Width=60)  # x 0..80: nothing beyond the cut x = 0
+    study, feats, item = _skinned_group(ring_doc, cells, rules, ["BarCell"], air=air)
+    bar = feats["BarCell"]
+    shape = geometry.global_shape(bar)
+    edges = validation.layer_edges(study, bar, shape, _ring_bodies(study))
+    cuts = sorted((round(e.CenterOfMass.x, 6), round(e.CenterOfMass.y, 6)) for e, real in edges if not real)
+    assert cuts == [(0, 8), (5, 0), (20, 8)]  # the two sides and the bottom on the mirror
+    to_2d, _ = validation._plane_maps(airshapes.study_plane(study))
+    loops = validation._ring_loops(shape.Faces[0], lambda e: any(real and e.isSame(x) for x, real in edges), to_2d)
+    corners = {tuple(round(v, 6) for v in c) for p in skinring.build(loops, 3.0).pieces for c in p.corners}
+    left = sorted((x + 20, y) for x, y in corners if abs(x) < 1e-9)
+    right = sorted((x, y) for x, y in corners if abs(x - 20) < 1e-9)
+    assert len(left) == 2 and len(right) == 4 and set(left) < set(right), (left, right)
+    assert _ring(study, bar)[:2] == (None, "ends")
+    want = f"Skin Layer {item.Label}: {objects.display_name(bar)} {validation.RING_REASONS['ends']}"
+    assert _skin_texts(study, item) == [want]
+
+
 def test_skin_ring_of_a_cell_object_split_by_another_cell_object(ring_doc):
     """A block r 32..34, 8 wide, against the middle of the bar's outer end (10 wide): its corners split that edge."""
     bar, block = _rect_at(30, 18, 32, 5), _rect_at(30, 32, 34, 4)
