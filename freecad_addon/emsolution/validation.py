@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import FreeCAD as App
 import Part
 
-from . import airshapes, geometry, objects, sides, symmetry, sweeps
+from . import airshapes, geometry, objects, sides, skinring, symmetry, sweeps
 
 ERROR, WARNING = "error", "warning"
 
@@ -538,13 +538,10 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 else:
                     continue
                 r.warning(f"Skin Layer {s.Label}: {text}", s, [(b, "")])
-            elif _sharp(study, b, shape, bodies, layer):
-                r.warning(
-                    f"Skin Layer {s.Label}: {name} has sharp corners on its surface; quad layers need a smooth surface,"
-                    " so it gets graded triangles.",
-                    s,
-                    [(b, "")],
-                )
+            else:
+                _, reason, _ = skin_ring(study, b, shape, bodies, layer)
+                if reason:
+                    r.warning(f"Skin Layer {s.Label}: {name} {RING_REASONS[reason]}", s, [(b, "")])
 
 
 def _deeper_than_half(r, s, b, name, shape, three, layer, on="it"):
@@ -1026,18 +1023,37 @@ def _swept_clear_of_sliding(study, found, r):
                 )
 
 
-def _sharp(study, body, shape, bodies, layer):
-    """True when a 2D body's layer edges are not smooth: two meet with the direction turning by more than 15°, or one
-    is curved tighter than the layer's depth. A layer edge is an edge of the body's boundary shared with another meshed
-    body, or inside the Air Region's face (not on its outline). For a cell object the edges it shares with the other
-    cell objects of its groups and its edges toward the free side (free_faces), as its cell job sees them: an edge on
-    a seam or against a copy is a cut."""
+RING_REASONS = {  # why a 2D body with corners gets no quad-layer ring (skin_ring), the text after "<body> "
+    "curve": "has a spline or an ellipse in its outline; quad layers at corners need lines and circular arcs, so it"
+    " gets graded triangles.",
+    "sharp": "has a corner sharper than 30°; quad layers are not made there, so it gets graded triangles.",
+    "radius": "has a rounded corner smaller than the layer depth; quad layers are not made there, so it gets graded"
+    " triangles.",
+    "deep": "is too thin for the layer depth: the layers from two sides would meet, so it gets graded triangles.",
+    "cut": "is cut at less than 30° to its surface; quad layers are not made there, so it gets graded triangles.",
+    "faces": "is drawn as several faces; quad layers at corners need one face, so it gets graded triangles.",
+    "period": "is cut by the periodic boundary; quad layers at corners are not made there, so it gets graded"
+    " triangles.",
+    "cell": "has sharp corners on its surface; quad layers at corners are not made in a Study with Symmetric Groups"
+    " yet, so it gets graded triangles.",
+}
+SNAP = 1e-7  # mm: end points of a body's edges closer than this are one point of its outline (skin_ring)
+
+
+def layer_edges(study, body, shape, bodies):
+    """[(edge, is a layer edge)] for every edge of a 2D body's boundary longer than the tolerance, as the mesher reads
+    the surface (meshcommon.real_boundary). A layer edge is shared with another meshed body, or lies inside the Air
+    Region's face (not on its outline); in a Study with no Air Region every edge of a body outside the Symmetric
+    Groups is a layer edge (the mesher's bare model). For a cell object the edges it shares with the other cell
+    objects of its groups and its edges toward the free side (free_faces), as its cell job sees them: an edge on a
+    seam or against a copy is a cut."""
     tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
     outline = None
     airs = objects.air_regions(study)
     mine = [g for g in objects.symmetric_groups(study) if body in g.Cells]
     cells = {c.Name for g in mine for c in g.Cells}
     free = [shape.getElement(n) for g in mine for n in free_faces(study, g, body)]
+    bare = not cells and not airs
     if cells:
         bodies = [o for o in bodies if o.Name in cells]
     elif airs:
@@ -1051,11 +1067,26 @@ def _sharp(study, body, shape, bodies, layer):
     others = [o for o in others if box.intersect(o.BoundBox)]
     face_edges = [e for f in shape.Faces for e in f.Edges]
     edges = [e for e in shape.Edges if e.Length > tol and sum(e.isSame(f) for f in face_edges) == 1]  # the boundary
-    ends = []  # (point, direction leaving the point along the edge)
+    found = []
     for e in edges:
+        if bare:
+            found.append((e, True))
+            continue
         samples = [e.valueAt(e.FirstParameter + k * (e.LastParameter - e.FirstParameter) / 4) for k in (1, 2, 3)]
         shared = any(_on(samples, o, tol) for o in others) or any(e.isSame(f) for f in free)
-        if not shared and (outline is None or _on(samples, outline, tol)):
+        found.append((e, shared or (outline is not None and not _on(samples, outline, tol))))
+    return found
+
+
+def _sharp(study, body, shape, bodies, layer, edges=None):
+    """True when a 2D body's layer edges (layer_edges; edges: their list when the caller has it) are not smooth: two
+    meet with the direction turning by more than 15°, or one is curved tighter than the layer's depth."""
+    tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
+    if edges is None:
+        edges = layer_edges(study, body, shape, bodies)
+    ends = []  # (point, direction leaving the point along the edge)
+    for e, real in edges:
+        if not real:
             continue
         u0, u1 = e.FirstParameter, e.LastParameter
         if any(e.curvatureAt(u0 + k * (u1 - u0) / 8) * layer > 1 for k in range(9)):
@@ -1067,6 +1098,131 @@ def _sharp(study, body, shape, bodies, layer):
         for q, b in ends[i + 1 :]:
             if p.distanceToPoint(q) < tol and -a.dot(b) < limit:  # the turn from arriving along -a to leaving along b
                 return True
+    return False
+
+
+def skin_ring(study, body, shape, bodies, depth):
+    """The quad-layer ring of a 2D body with corners (design rules 2 to 9), as (ring, reason, to_3d): (ring, None, _)
+    when the body gets it; (None, reason, _) when it has corners but no ring, reason a key of RING_REASONS; (None,
+    None, _) when its layer edges are smooth (_sharp false) or it has none. depth: the layer depth, LayerDepth *
+    SkinDepth. A 2D Study lies in the plane z = 0 or y = 0 (airshapes.study_plane): the ring is in that plane's
+    coordinates, (x, y) or (z, x), and to_3d((u, v)) gives the App.Vector of a point of it. The quad-layer conditions
+    of rule 1 (the first Skin Layer with the tick, not structured, recombined or a free object) are the caller's."""
+    to_2d, to_3d = _plane_maps(airshapes.study_plane(study))
+    edges = layer_edges(study, body, shape, bodies)
+    if not _sharp(study, body, shape, bodies, depth, edges):
+        return None, None, to_3d
+    if objects.is_grouped(study):  # cell objects come in stage 3; free objects get no layers
+        return None, "cell", to_3d
+    if not all(_ring_curve(e) for e, _ in edges):
+        return None, "curve", to_3d
+    if len(shape.Faces) != 1:
+        return None, "faces", to_3d
+    try:
+        loops = _ring_loops(shape.Faces[0], lambda e: any(real and e.isSame(x) for x, real in edges), to_2d)
+        ring = skinring.build(loops, depth)
+    except skinring.RingError as error:
+        return None, error.reason, to_3d
+    if _ends_on_period(study, shape, edges):
+        return None, "period", to_3d
+    return ring, None, to_3d
+
+
+def _plane_maps(plane):
+    """(to_2d, to_3d) between a point of a 2D Study's plane (App.Vector) and its coordinates there: (x, y) in "XY",
+    (z, x) in "ZX", so that the plane's normal is +Z or +Y and counter-clockwise turns about it."""
+    if plane == "ZX":
+        return (lambda v: (v.z, v.x)), (lambda p: App.Vector(p[1], 0, p[0]))
+    return (lambda v: (v.x, v.y)), (lambda p: App.Vector(p[0], p[1], 0))
+
+
+def _ring_curve(edge):
+    """True for an edge skinring takes: a straight line or a circular arc."""
+    return isinstance(edge.Curve, (Part.Line, Part.LineSegment, Part.Circle))
+
+
+def _ring_loops(face, is_layer, to_2d):
+    """The outline of face as skinring.build takes it: one loop per wire, the outer wire counter-clockwise and the
+    holes clockwise in to_2d's coordinates, each a list of skinring.Seg whose layer is is_layer(edge). End points
+    closer than SNAP are one point. RingError "curve" for an edge that is neither a line nor a circular arc, "faces"
+    for a wire that is not one simple loop (three curves in a point)."""
+    points = []
+
+    def snap(v):
+        p = to_2d(v)
+        for q in points:
+            if math.dist(p, q) <= SNAP:
+                return q
+        points.append((float(p[0]), float(p[1])))
+        return points[-1]
+
+    outer = face.OuterWire
+    loops = []
+    for wire in face.Wires:
+        left = []  # (start, end, edge) not yet in the loop
+        for e in wire.Edges:
+            if not _ring_curve(e):
+                raise skinring.RingError("curve", "an edge is neither a line nor a circular arc")
+            left.append((snap(e.valueAt(e.FirstParameter)), snap(e.valueAt(e.LastParameter)), e))
+        loop, at = [], left[0][0]
+        while left:
+            found = [k for k, (a, b, _) in enumerate(left) if at in (a, b)] if loop else [0]
+            if len(found) != 1:
+                raise skinring.RingError("faces", f"the outline is not one loop at {at}")
+            a, b, e = left.pop(found[0])
+            forward = a == at
+            start, end = (a, b) if forward else (b, a)
+            if isinstance(e.Curve, Part.Circle):
+                c, t = to_2d(e.Curve.Center), to_2d(e.tangentAt(e.FirstParameter))
+                ccw = (a[0] - c[0]) * t[1] - (a[1] - c[1]) * t[0] > 0  # the arc turns left from its first point
+                seg = skinring.Seg("arc", start, end, (float(c[0]), float(c[1])), ccw == forward, is_layer(e))
+            else:
+                seg = skinring.Seg("line", start, end, layer=is_layer(e))
+            loop.append(seg)
+            at = seg.end
+        if at != loop[0].start:
+            raise skinring.RingError("faces", "a wire of the outline does not close")
+        if (_loop_area(loop) > 0) != wire.isSame(outer):
+            loop = [
+                skinring.Seg(s.kind, s.end, s.start, s.centre, not s.ccw if s.kind == "arc" else s.ccw, s.layer)
+                for s in reversed(loop)
+            ]
+        loops.append(loop)
+    return loops
+
+
+def _loop_area(loop):
+    """The signed area a loop of skinring.Seg encloses, positive when counter-clockwise: the polygon of its end
+    points and, for each arc, the circular segment between the arc and its chord."""
+    area = 0.0
+    for s in loop:
+        area += 0.5 * (s.start[0] * s.end[1] - s.end[0] * s.start[1])
+        if s.kind == "arc":
+            r = math.dist(s.start, s.centre)
+            a0 = math.atan2(s.start[1] - s.centre[1], s.start[0] - s.centre[0])
+            a1 = math.atan2(s.end[1] - s.centre[1], s.end[0] - s.centre[0])
+            sweep = ((a1 - a0) if s.ccw else (a0 - a1)) % (2 * math.pi)
+            sweep = sweep if sweep > 1e-12 else 2 * math.pi  # a whole circle
+            piece = 0.5 * r * r * (sweep - math.sin(sweep))
+            area += piece if s.ccw else -piece
+    return area
+
+
+def _ends_on_period(study, shape, edges):
+    """True when a cut edge of a 2D body (edges: layer_edges) lies on one of the periodic boundaries of an ordinary
+    Study with sliding motion and a layer edge ends on it: the 2D counterpart of _cut_on_period."""
+    tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
+    lines = _period_planes(study, tol)
+    if not lines:
+        return False
+    layer_ends = [v for e, real in edges if real for v in e.Vertexes]
+    for e, real in edges:
+        if real or not any(v.isSame(w) for v in e.Vertexes for w in layer_ends):
+            continue
+        u0, u1 = e.FirstParameter, e.LastParameter
+        points = [e.valueAt(u0 + k * (u1 - u0) / 4) for k in (1, 2, 3)] + [v.Point for v in e.Vertexes]
+        if any(all(on(p) for p in points) for on in lines):
+            return True
     return False
 
 
@@ -1193,12 +1349,25 @@ def _cut_on_copy(study, body, shape, bodies):
 def _cut_on_period(study, body, shape, bodies):
     """True when a cut face of a body of an ordinary Study with sliding motion lies on one of the two periodic
     boundaries (airshapes.period, which the job gets): the mesher makes no prism layers there yet."""
-    if objects.is_grouped(study) or study.Movement != "Sliding motion":
+    planes = _period_planes(study, 1e-6 * max(1.0, shape.BoundBox.DiagonalLength))
+    if not planes:
         return False
+    for _, _, cuts in _surface_3d(study, body, shape, bodies):
+        for f in cuts:
+            points = _face_points(f) + [v.Point for v in f.Vertexes]
+            if any(all(on(p) for p in points) for on in planes):
+                return True
+    return False
+
+
+def _period_planes(study, tol):
+    """[test(point) -> True on it] for the two periodic boundaries of an ordinary Study with sliding motion
+    (airshapes.period, which the job gets), planes in 3D and lines in 2D; [] when it has none."""
+    if objects.is_grouped(study) or study.Movement != "Sliding motion":
+        return []
     period = airshapes.period(study)
     if not period:
-        return False
-    tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
+        return []
     if period["kind"] == "rotation":
         planes = []
         for side in (0, 1):
@@ -1209,12 +1378,7 @@ def _cut_on_period(study, body, shape, bodies):
         length = math.hypot(*period["vector"])
         n = App.Vector(*period["vector"]) / length
         planes = [lambda p, at=period["start"] + side * length: abs(p.dot(n) - at) < tol for side in (0, 1)]
-    for _, _, cuts in _surface_3d(study, body, shape, bodies):
-        for f in cuts:
-            points = _face_points(f) + [v.Point for v in f.Vertexes]
-            if any(all(on(p) for p in points) for on in planes):
-                return True
-    return False
+    return planes
 
 
 def _gets_prisms(study, body, bodies):

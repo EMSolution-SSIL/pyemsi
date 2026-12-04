@@ -2992,7 +2992,8 @@ class StudyTest(unittest.TestCase):
         item.LayerDepth = 1.0
         self.assertFalse(self.skin_texts(item))
 
-    def test_skin_layer_quads_on_a_bar_warns_and_on_a_wire_not(self):
+    def test_skin_layer_quads_on_a_bar_and_on_a_wire(self):
+        """The bar gets the quad-layer ring; the wire gets gmsh's layers until its radius is below the layer depth."""
         self.make_2d_study()
         bar = self.shape_body("Bar", Part.makePlane(20, 10))
         wire = self.disk("Wire", 5)
@@ -3002,20 +3003,10 @@ class StudyTest(unittest.TestCase):
         on_bar = objects.make_skin_layer(self.study, [(bar, "")])
         on_wire = objects.make_skin_layer(self.study, [(wire, "")])
         on_bar.QuadLayers = on_wire.QuadLayers = True
-        self.assertEqual(
-            self.skin_texts(on_bar),
-            [
-                f"Skin Layer {on_bar.Label}: Bar has sharp corners on its surface; quad layers need a smooth surface,"
-                " so it gets graded triangles."
-            ],
-        )
+        self.assertFalse(self.skin_texts(on_bar))
         self.assertFalse(self.skin_texts(on_wire))
         on_wire.LayerDepth = 6.0  # the wire's radius 5 is below the layer's 6 mm (and the layer fills the wire)
-        self.assertIn(
-            f"Skin Layer {on_wire.Label}: Wire has sharp corners on its surface; quad layers need a smooth surface, so"
-            " it gets graded triangles.",
-            self.skin_texts(on_wire),
-        )
+        self.assertIn(f"Skin Layer {on_wire.Label}: Wire {validation.RING_REASONS['radius']}", self.skin_texts(on_wire))
 
     def test_skin_layer_quads_on_a_half_wire_not(self):
         self.make_2d_study()
@@ -3031,17 +3022,165 @@ class StudyTest(unittest.TestCase):
         item.QuadLayers = True
         self.assertFalse(self.skin_texts(item))
 
-    def test_skin_layer_quads_on_a_bar_beside_another_body_warns(self):
-        """Without an Air Region, the bar's edge shared with the other body is a layer edge; it meets no other one."""
+    def test_skin_layer_quads_on_a_bar_beside_another_body(self):
+        """Without an Air Region every edge of the bar is surface, as the mesher reads it (bare); with one around both
+        bodies too. Either way the bar gets the ring."""
         self.make_2d_study()
         bar = self.shape_body("Bar", Part.makePlane(20, 10))
         self.shape_body("Other", Part.makePlane(20, 10, App.Vector(20, 0, 0)))
         item = objects.make_skin_layer(self.study, [(bar, "")])
         item.QuadLayers = True
         self.assertFalse(self.skin_texts(item))
+        self.assertTrue(all(real for _, real in self.layer_edges_of(bar)))
         objects.make_air_region(self.study, Center=App.Vector(20, 5, 0), Length=100, Width=60)
         self.doc.recompute()
-        self.assertTrue(self.skin_texts(item))
+        self.assertFalse(self.skin_texts(item))
+        self.assertTrue(all(real for _, real in self.layer_edges_of(bar)))
+
+    # --- 2D quad-layer ring at corners -------------------------------------------
+
+    def meshed_bodies(self):
+        return geometry.study_geometry(self.study)[0] + objects.cell_bodies(self.study)
+
+    def layer_edges_of(self, body):
+        return validation.layer_edges(self.study, body, geometry.global_shape(body), self.meshed_bodies())
+
+    def ring_of(self, body, depth=3.0):
+        return validation.skin_ring(self.study, body, geometry.global_shape(body), self.meshed_bodies(), depth)
+
+    def quad_skin(self, body):
+        """A Skin Layer (δ 1, 3 δ deep, quad layers) on body."""
+        item = objects.make_skin_layer(self.study, [(body, "")], 1.0)
+        item.QuadLayers = True
+        return item
+
+    def polygon(self, name, *points):
+        vs = [App.Vector(x, y, 0) for x, y in points]
+        return self.shape_body(name, Part.Face(Part.makePolygon(vs + vs[:1])))
+
+    def air_around(self, length=200, width=200):
+        objects.make_air_region(self.study, Center=App.Vector(0, 0, 0), Length=length, Width=width)
+        self.doc.recompute()
+
+    def test_validate_cornered_bar_gets_no_warning(self):
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10))
+        self.air_around()
+        item = self.quad_skin(bar)
+        self.assertFalse(self.skin_texts(item))
+        ring, reason, to_3d = self.ring_of(bar)
+        self.assertIsNone(reason)
+        self.assertEqual(len(ring.pieces), 4)
+        self.assertEqual(len(ring.ends), 4)
+        inner = sorted({p for seg in ring.inner for p in (seg.start, seg.end)})
+        self.assertEqual(len(inner), 4)
+        for want, got in zip([(3, 3), (3, 7), (37, 3), (37, 7)], inner):
+            self.assertAlmostEqual(math.dist(want, got), 0, places=9)
+        self.assertEqual(to_3d((3, 7)), App.Vector(3, 7, 0))
+
+    def test_skin_ring_in_the_zx_plane(self):
+        """A 2D Study in the plane y = 0: the ring is in (z, x), and to_3d goes back."""
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10, App.Vector(), App.Vector(0, -1, 0)))
+        self.assertEqual(geometry.plane_of(bar.Shape.Faces[0]), "ZX")
+        ring, reason, to_3d = self.ring_of(bar)
+        self.assertIsNone(reason)
+        self.assertEqual(len(ring.pieces), 4)
+        for piece in ring.pieces:
+            for corner in piece.corners:
+                self.assertLess(bar.Shape.distToShape(Part.Vertex(to_3d(corner)))[0], 1e-9)
+
+    def test_validate_ring_refusals(self):
+        self.make_2d_study()
+        rounded = [
+            Part.makeLine((2, 0, 0), (38, 0, 0)),
+            Part.makeCircle(2, App.Vector(38, 2, 0), App.Vector(0, 0, 1), 270, 360),
+            Part.makeLine((40, 2, 0), (40, 8, 0)),
+            Part.makeCircle(2, App.Vector(38, 8, 0), App.Vector(0, 0, 1), 0, 90),
+            Part.makeLine((38, 10, 0), (2, 10, 0)),
+            Part.makeCircle(2, App.Vector(2, 8, 0), App.Vector(0, 0, 1), 90, 180),
+            Part.makeLine((0, 8, 0), (0, 2, 0)),
+            Part.makeCircle(2, App.Vector(2, 2, 0), App.Vector(0, 0, 1), 180, 270),
+        ]
+        spline = Part.BSplineCurve()
+        spline.interpolate([App.Vector(20, 10, 0), App.Vector(10, 13, 0), App.Vector(0, 10, 0)])
+        curved = [
+            Part.makeLine((0, 0, 0), (20, 0, 0)),
+            Part.makeLine((20, 0, 0), (20, 10, 0)),
+            spline.toShape(),
+            Part.makeLine((0, 10, 0), (0, 0, 0)),
+        ]
+        slant = math.radians(20)
+        cases = {
+            "sharp": lambda: self.polygon("Body", (0, 0), (40, 0), (40, 40 * math.tan(math.radians(13)))),
+            "deep": lambda: self.shape_body("Body", Part.makePlane(40, 4)),
+            "radius": lambda: self.shape_body("Body", Part.Face(Part.Wire(rounded))),
+            "curve": lambda: self.shape_body("Body", Part.Face(Part.Wire(curved))),
+            "faces": lambda: self.shape_body(
+                "Body", Part.makePlane(20, 10).fuse(Part.makePlane(20, 10, App.Vector(20, 0, 0)))
+            ),
+            # its right side lies on the Air Region's outline x = 50, and its top meets it at 20 degrees
+            "cut": lambda: self.polygon(
+                "Body", (0, 0), (50, 0), (50, 10), (50 - 20 * math.sin(slant), 10 + 20 * math.cos(slant))
+            ),
+        }
+        self.air_around(100, 100)
+        for reason, make in cases.items():
+            with self.subTest(reason):
+                body = make()
+                item = self.quad_skin(body)
+                self.assertEqual(self.ring_of(body)[:2], (None, reason))
+                self.assertIn(f"Skin Layer {item.Label}: Body {validation.RING_REASONS[reason]}", self.skin_texts(item))
+                self.doc.removeObject(item.Name)
+                self.doc.removeObject(body.Name)
+                self.doc.recompute()
+
+    def test_validate_ring_refused_on_a_periodic_boundary(self):
+        """A bar from the left end of a Box Air Region with a Linear interface to its middle: its left end lies on a
+        periodic boundary, and its right end has two corners."""
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(50, 10, App.Vector(-50, 0, 0)))
+        self.air_around(100, 60)
+        objects.make_sliding_interface(self.study)
+        self.doc.recompute()
+        item = self.quad_skin(bar)
+        self.assertFalse(self.skin_texts(item))  # no sliding motion: no periodic boundaries
+        self.study.Movement = "Sliding motion"
+        self.assertEqual(self.ring_of(bar)[:2], (None, "period"))
+        self.assertIn(f"Skin Layer {item.Label}: Bar {validation.RING_REASONS['period']}", self.skin_texts(item))
+
+    def test_validate_smooth_body_unchanged(self):
+        self.make_2d_study()
+        wire = self.disk("Wire", 5)
+        self.air_around()
+        item = self.quad_skin(wire)
+        self.assertEqual(self.ring_of(wire)[:2], (None, None))
+        self.assertFalse(self.skin_texts(item))
+
+    def test_layer_edges_without_air(self):
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10))
+        self.assertEqual([real for _, real in self.layer_edges_of(bar)], [True] * 4)
+        # an Air Region whose outline runs along the bar's bottom: that edge is a cut
+        objects.make_air_region(self.study, Center=App.Vector(20, 50, 0), Length=100, Width=100)
+        self.doc.recompute()
+        found = self.layer_edges_of(bar)
+        self.assertEqual(len(found), 4)
+        cuts = [e for e, real in found if not real]
+        self.assertEqual(len(cuts), 1)
+        self.assertAlmostEqual(cuts[0].BoundBox.YMax, 0.0)
+
+    def test_skin_ring_of_a_cell_object_is_refused(self):
+        self.make_2d_study()
+        cell = self.shape_body("Cell", Part.makePlane(10, 4, App.Vector(20, -2, 0)))
+        rotate = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 45, "count": 8}
+        objects.make_symmetric_group(self.study, [cell], rules=[rotate], name="Ring")
+        objects.make_air_region(self.study, "Box", SizeMode="Padding")
+        self.doc.recompute()
+        item = self.quad_skin(cell)
+        self.assertEqual(self.ring_of(cell)[:2], (None, "cell"))
+        want = f"Skin Layer {item.Label}: {objects.display_name(cell)} {validation.RING_REASONS['cell']}"
+        self.assertIn(want, self.skin_texts(item))
 
     def test_skin_layer_on_a_structured_body_warns(self):
         self.make_2d_study()

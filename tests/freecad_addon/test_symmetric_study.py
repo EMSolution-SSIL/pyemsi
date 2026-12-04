@@ -363,6 +363,8 @@ def test_refine_near_whole_cell_body_gets_its_free_faces(bar_study):
 def test_skin_layer_quads_on_a_cell_conductor_facing_the_air(tmp_path):
     """A lens-shaped bar at the iron's outer arc: its arc against the iron is smooth on its own, but where its free arc
     r 30 meets it the surface turns sharply, so Validate warns as the mesher would find it."""
+    from emsolution import validation
+
     doc = App.newDocument("LensSkin")
     try:
         study = objects.make_study(doc, "2D")
@@ -376,8 +378,7 @@ def test_skin_layer_quads_on_a_cell_conductor_facing_the_air(tmp_path):
         item = objects.make_skin_layer(study, [(lens, "")], 0.5)
         item.QuadLayers = True
         assert [t for t in _texts(study, "warning") if t.startswith(f"Skin Layer {item.Label}")] == [
-            f"Skin Layer {item.Label}: {objects.display_name(lens)} has sharp corners on its surface; quad layers need"
-            " a smooth surface, so it gets graded triangles."
+            f"Skin Layer {item.Label}: {objects.display_name(lens)} {validation.RING_REASONS['cell']}"
         ]
     finally:
         App.closeDocument(doc.Name)
