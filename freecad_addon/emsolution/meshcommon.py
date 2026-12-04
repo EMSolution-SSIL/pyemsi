@@ -126,18 +126,37 @@ def apply_refinements(items, body_tags, dim, same_body=(), copies_apart=False, b
     return made
 
 
-def skin_refinements(entries, sizes, faces=None, along=None):
+def skin_refinements(entries, sizes, faces=None, along=None, ringed=None):
     """(Refine Near entry, picks) pairs for apply_refinements, one per Skin Layer entry (job["skin"]) and MAT_ID: the
     size is depth / per_depth within min(1, layer) skin depths of the body's real surface and grows to the body's own
     size (sizes: {mat_id: size}) at layer skin depths, inside the body only. faces: {(index of the skin entry, MAT_ID):
     {dim: [final tags]}}, the body's faces toward the free side in a cell job (the entry's "faces"): its picks, so the
     surface is the real one and those. along: {MAT_ID: long size} (along_sizes): such a MAT_ID gets the long size
-    through the whole layer depth instead, growing to the body's size over 2 skin depths beyond it."""
+    through the whole layer depth instead, growing to the body's size over 2 skin depths beyond it. ringed: apply_rings'
+    result: the entry that made a MAT_ID's ring sizes only its core instead, from the ring's step at the inset curves
+    to the body's size over 2 skin depths."""
     out, keys = [], []
     for k, e in enumerate(entries):
         depth = e["depth"]
         fine_distance = min(1, e["layer"]) * depth
         for m in e["mat_ids"]:
+            ring = (ringed or {}).get(m)
+            if ring and ring["entry"] == k:
+                keys.append(None)
+                out.append(
+                    {
+                        "name": e["name"],
+                        "label": "Skin Layer",
+                        "files": [],
+                        "whole": [],
+                        "fine": ring["step"],
+                        "fine_distance": 0.0,
+                        "coarse": sizes[m],
+                        "growth": 2 * depth,
+                        "limit_to": [m],
+                    }
+                )
+                continue
             keys.append((k, m))
             out.append(
                 {
@@ -155,7 +174,10 @@ def skin_refinements(entries, sizes, faces=None, along=None):
             )
             if m in (along or {}):
                 out[-1].update(fine=along[m], fine_distance=e["layer"] * depth, growth=2 * depth)
-    picks = [(faces or {}).get(key, {}) for key in keys]
+    picks = [
+        {1: ringed[e["limit_to"][0]]["inner"]} if key is None else (faces or {}).get(key, {})
+        for e, key in zip(out, keys)
+    ]
     return [(e, {d: list(tags) for d, tags in p.items()}) for e, p in zip(out, picks)]
 
 
@@ -272,10 +294,10 @@ def _smooth(curves, radius):
     return True
 
 
-def _layer_plan(entries, body_tags, recombined, faces, bare):
+def _layer_plan(entries, body_tags, recombined, faces, bare, rings=None):
     """Yield (skin entry, MAT_ID, its layer curves or None, why not or None) for each MAT_ID of a skin with "quads",
     in job order: the curves when apply_quad_layers gives it a BoundaryLayer, else the reason for its note (None when
-    apply_refinements already said so). The arguments are apply_quad_layers'."""
+    apply_refinements or apply_rings already said so). The arguments are apply_quad_layers'."""
     layered = {}  # {MAT_ID: the name of the skin that makes its quad layers}
     for k, e in enumerate(entries):
         if not e["quads"]:
@@ -288,6 +310,10 @@ def _layer_plan(entries, body_tags, recombined, faces, bare):
                 yield e, m, None, None
             elif m in layered:
                 yield e, m, None, f"already has quad layers from Skin Layer {layered[m]}; graded only"
+            elif m in (rings or {}):  # its ring's quads, or graded triangles where apply_rings dropped it
+                if rings[m]:
+                    layered[m] = e["name"]
+                yield e, m, None, None
             elif m in recombined:
                 yield e, m, None, "is structured or recombined; no quad layers"
             elif not _smooth(curves, e["layer"] * e["depth"]):
@@ -297,23 +323,25 @@ def _layer_plan(entries, body_tags, recombined, faces, bare):
                 yield e, m, curves, None
 
 
-def quad_layer_curves(entries, body_tags, recombined=(), faces=None, bare=False):
+def quad_layer_curves(entries, body_tags, recombined=(), faces=None, bare=False, rings=None):
     """2D: {MAT_ID: its layer curves} of the MAT_IDs that apply_quad_layers (same arguments) gives a BoundaryLayer.
     No notes."""
-    return {m: curves for _, m, curves, _ in _layer_plan(entries, body_tags, recombined, faces, bare) if curves}
+    return {m: curves for _, m, curves, _ in _layer_plan(entries, body_tags, recombined, faces, bare, rings) if curves}
 
 
-def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False):
+def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False, rings=None):
     """2D: quad layers in the skins with "quads" (job["skin"] entries), after apply_refinements made their graded
     fields: one BoundaryLayer field per smooth body, growing from its real surface into the body only. A body with a
     sharp corner on that surface, or structured or recombined (recombined: those MAT_IDs), keeps the graded triangles.
     One BoundaryLayer per MAT_ID, the first skin's in job order: two on the same curves leave the body's core unmeshed.
     faces: the faces toward the free side that skin_refinements takes; their curves are part of the surface. bare: the
-    model has no air (see real_boundary). Returns the BoundaryLayer fields."""
+    model has no air (see real_boundary). rings: {MAT_ID: apply_rings' entry, or None where it dropped the ring} of
+    the MAT_IDs with a ring in the job: never a BoundaryLayer, and no note (their quads are the ring's, or apply_rings
+    said why not). Returns the BoundaryLayer fields."""
     field = gmsh.model.mesh.field
     surfaces = [t for _, t in gmsh.model.getEntities(2)]
     made = []
-    for e, m, curves, why in _layer_plan(entries, body_tags, recombined, faces, bare):
+    for e, m, curves, why in _layer_plan(entries, body_tags, recombined, faces, bare, rings):
         if why:
             _note(f"Skin Layer {e['name']}: MAT_ID {m} {why}")
         if not curves:
@@ -333,6 +361,95 @@ def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False)
         field.setAsBoundaryLayer(f)
         made.append(f)
     return made
+
+
+def ring_steps(depth, per_depth, layer, ratio):
+    """The cumulative heights of a ring's quad layers as fractions of the layer depth (layer * depth), the last 1.0:
+    as many steps depth / per_depth * ratio**k as the 2D rule of objects.skin_layer_heights counts, scaled to end on
+    the inset. [] when the first step is already higher than the layer depth: that body gets no ring."""
+    total, step, out = layer * depth, depth / per_depth, []
+    while (out[-1] if out else 0.0) + step <= total * (1 + LAYER_TOL):
+        out.append((out[-1] if out else 0.0) + step)
+        step *= ratio
+    return [h / out[-1] for h in out]
+
+
+def _ring_piece(corners, faces, tol):
+    """The face of faces whose four boundary curves join the four corners [outer.start, outer.end, inner.end,
+    inner.start] (within tol), as (face, corner point tags, {"outer": curve, "inner": curve, "ends": [(curve, True when
+    it runs from the outer side)]}); None when there is none."""
+    for f in faces:
+        curves = _boundary(2, f)
+        if len(curves) != 4:
+            continue
+        points = {p: gmsh.model.getValue(0, p, []) for c in curves for p in _boundary(1, c)}
+        tags = [next((p for p, xyz in points.items() if math.dist(xyz, c) <= tol), None) for c in corners]
+        if None in tags or len(set(tags)) != 4 or len(points) != 4:
+            continue
+        sides = {"ends": []}
+        for c in curves:
+            a, b = (tags.index(p) for p in _boundary(1, c))
+            pair = {a, b}
+            if pair == {0, 1}:
+                sides["outer"] = c
+            elif pair == {2, 3}:
+                sides["inner"] = c
+            elif pair in ({1, 2}, {0, 3}):
+                sides["ends"].append((c, a in (0, 1)))
+        if "outer" in sides and "inner" in sides and len(sides["ends"]) == 2:
+            return f, tags, sides
+    return None
+
+
+def apply_rings(entries, body_tags, rings, bare=False, along=None):
+    """2D: the quad-layer rings of the bodies with corners, after the fragment that split their faces with the rings'
+    curves. rings: {(index of the skin entry, MAT_ID): the job's pieces ({"corners": four [x, y, z]})}. Each piece's
+    face is found among body_tags[m] by its corners, and the pieces' outer sides must be the body's real surface
+    (real_boundary; bare: as there). Each piece becomes a structured grid of quads: across it the layers of ring_steps
+    (a Progression law, which makes exactly those steps), along it the size along the surface (along: {MAT_ID: long
+    size}, along_sizes; else the first layer height), counted on its outer side. A ring that does not fit, or whose first layer is higher than its layer depth, is dropped with a note:
+    the body keeps graded triangles. Returns {MAT_ID: {"name": the skin's, "entry": its index, "pieces": [faces],
+    "core": [the body's other faces], "inner": [inset curves], "outer": [layer curves], "step": the size along}}."""
+    out = {}
+    if not rings:
+        return out
+    box = gmsh.model.getBoundingBox(-1, -1)
+    tol = 1e-6 * math.dist(box[:3], box[3:])
+    for (k, m), pieces in rings.items():
+        e = entries[k]
+        ratio = e.get("ratio", 1.2)
+        steps = ring_steps(e["depth"], e["per_depth"], e["layer"], ratio)
+        tags = body_tags.get(m, [])
+        found = [_ring_piece(p["corners"], tags, tol) for p in pieces] if steps else [None]
+        outer = sorted(sides["outer"] for _, _, sides in filter(None, found))
+        if None in found or m in out or outer != sorted(real_boundary(2, tags, bare)):
+            _note(
+                f"Skin Layer {e['name']}: MAT_ID {m}: the quad-layer ring did not fit the meshed geometry; graded"
+                " triangles instead"
+            )
+            continue
+        step = (along or {}).get(m, e["depth"] / e["per_depth"])
+        mesh = gmsh.model.mesh
+        for face, corners, sides in found:
+            length = gmsh.model.occ.getMass(1, sides["outer"])
+            n = max(1, math.ceil(length / step * (1 - 1e-9))) + 1
+            mesh.setTransfiniteCurve(sides["outer"], n)
+            mesh.setTransfiniteCurve(sides["inner"], n)
+            for c, outward in sides["ends"]:
+                mesh.setTransfiniteCurve(c, len(steps) + 1, "Progression", ratio if outward else 1 / ratio)
+            mesh.setTransfiniteSurface(face, "Left", corners)
+            mesh.setRecombine(2, face)
+        faces = [face for face, _, _ in found]
+        out[m] = {
+            "name": e["name"],
+            "entry": k,
+            "pieces": faces,
+            "core": [f for f in tags if f not in faces],
+            "inner": [sides["inner"] for _, _, sides in found],
+            "outer": outer,
+            "step": step,
+        }
+    return out
 
 
 def graded_air(by_size, entries, body_tags, sizes, dim, same_body=()):

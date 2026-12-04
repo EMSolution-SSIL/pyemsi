@@ -38,6 +38,7 @@ from meshcommon import (
     apply_air_grading,
     graded_ids,
     apply_quad_layers,
+    apply_rings,
     quad_layer_curves,
     along_sizes,
     cut_refinements,
@@ -72,6 +73,7 @@ def build(job, folder):
     cell_spans = [add(f, 2) for f in job.get("moving_cells", [])]  # sliding: the air there is moving air
     slides = job.get("slides", [])
     slide_spans = [([(f, add(f, 1)) for f in s["files"]], (s["marker"], add(s["marker"], 0))) for s in slides]
+    ring_spans = [(k, r, add(r["file"], 1)) for k, e in enumerate(job.get("skin", [])) for r in e.get("ring", [])]
     size_files = [(z, os.path.join(folder, f)) for z in job["sizes"] for f in z["files"]]
     size_spans = []
     for _, path in size_files:
@@ -181,20 +183,29 @@ def build(job, folder):
     apart = job.get("copies_apart", False)  # set by meshgroups.mesh_free
     bare = job.get("bare", False)  # set by meshcommon.run: no air around the bodies
     skins = job.get("skin", [])
+    off = job.get("along_off", ())
+    rings = {(k, r["mat_id"]): r["pieces"] for k, r, _ in ring_spans}  # the quad-layer rings of cornered bodies
+    ringed = apply_rings(skins, body_faces, rings, bare, along_sizes(skins, sizes, [m for _, m in rings], off))
+    plan = {m: ringed.get(m) for _, m in rings}  # None: the ring was dropped, graded triangles
     curves = {}  # {MAT_ID: layer curves}, looked for only when a skin has a size along the surface
     if not apart and any(e.get("along", 0) > 0 for e in skins):
-        curves = quad_layer_curves(skins, body_faces, recombined, skin_faces, bare)
-    along = {} if apart else along_sizes(skins, sizes, curves, job.get("along_off", ()))  # {MAT_ID: long size}
-    picks += skin_refinements(skins, sizes, skin_faces, along)  # graded skins of conductors
-    picks += cut_refinements(skins, along, sizes, body_faces, curves)  # the first layer height on cuts
+        curves = quad_layer_curves(skins, body_faces, recombined, skin_faces, bare, plan)
+    along = {} if apart else along_sizes(skins, sizes, [*curves, *ringed], off)  # {MAT_ID: long size}
+    picks += skin_refinements(skins, sizes, skin_faces, along, ringed)  # graded skins of conductors, ringed cores
+    cut = {m: size for m, size in along.items() if m not in ringed}  # a ring's pieces end on the cuts themselves
+    picks += cut_refinements(skins, cut, sizes, body_faces, curves)  # the first layer height on cuts
+    surface = curves | {m: ring["outer"] for m, ring in ringed.items()}
     # for the check after meshing (meshcommon.check_along): their skin's name, their faces, those its layer curves
-    # reach (the quads), and the faceting notes it gives once the mesh keeps the long size
+    # reach (the quads: a ring's pieces), and the faceting notes it gives once the mesh keeps the long size
     job["along"] = {m: next(e["name"] for e in skins if m in e["mat_ids"]) for m in along}
     job["along_tags"] = {m: list(body_faces[m]) for m in along}
-    job["along_quads"] = {m: layer_faces(body_faces[m], curves[m]) for m in along}
-    job["along_notes"] = facet_notes(skins, along, curves)
+    job["along_quads"] = {
+        m: ringed[m]["pieces"] if m in ringed else layer_faces(body_faces[m], curves[m]) for m in along
+    }
+    job["along_notes"] = facet_notes(skins, along, surface)
+    job["ringed"] = ringed  # {MAT_ID: apply_rings' entry}
     job["refine_fields"] = apply_refinements(picks, body_faces, 2, sliding_air, apart, bare)  # (entry, Distance field)
-    apply_quad_layers(skins, body_faces, recombined, skin_faces, bare)  # quads in the smooth skins
+    apply_quad_layers(skins, body_faces, recombined, skin_faces, bare, plan)  # quads in the smooth skins
     job["air_grading_fields"] = apply_air_grading(
         job.get("air_grading", []), graded, sizes, 2, apart
     )  # (entry, Extend field) pairs

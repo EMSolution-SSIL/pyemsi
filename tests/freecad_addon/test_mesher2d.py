@@ -10,8 +10,9 @@ import tempfile
 import unittest
 
 import gmsh
+from pytest import approx
 
-from emsolution import meshcommon, objects
+from emsolution import meshcommon, objects, skinring
 
 from .test_mesher import air_grading, band_edge, facets, simplices, write_line, write_point, skin, depth_edge
 from .test_mesher import assert_like_today
@@ -193,6 +194,79 @@ def read_nodes(path):
     finally:
         gmsh.finalize()
     return {int(t): tuple(coords[3 * k : 3 * k + 3]) for k, t in enumerate(tags)}
+
+
+def polygon(points, cuts=()):
+    """A skinring outline loop of lines through the points (the body on its left); the lines from points[k] for k in
+    cuts are cuts."""
+    n = len(points)
+    return [skinring.Seg("line", points[k], points[(k + 1) % n], layer=k not in cuts) for k in range(n)]
+
+
+def rounded(w, h, r):
+    """A skinring outline loop: the rectangle w x h about the origin with its corners rounded to radius r."""
+    a, b = w / 2, h / 2
+    pts = [(a - r, -b), (a, -b + r), (a, b - r), (a - r, b), (-a + r, b), (-a, b - r), (-a, -b + r), (-a + r, -b)]
+    centres = [(a - r, -b + r), None, (a - r, b - r), None, (-a + r, b - r), None, (-a + r, -b + r), None]
+    return [
+        skinring.Seg("arc", pts[k], pts[(k + 1) % 8], c) if c else skinring.Seg("line", pts[k], pts[(k + 1) % 8])
+        for k, c in enumerate(centres)
+    ]
+
+
+def to_plane(p, plane):
+    """A point (u, v) of a plane drawing in 3D: (u, v, 0), or in the ZX plane (v, 0, u), as the job writer maps a ZX
+    Study's (z, x) (validation._plane_maps), so that counter-clockwise turns about +Y."""
+    return (p[1], 0.0, p[0]) if plane == "ZX" else (p[0], p[1], 0.0)
+
+
+def _add_seg(seg, plane, start=None, end=None):
+    """An OCC line or arc (under 180 degrees) of a skinring Seg, from the points start and end when given."""
+    occ = gmsh.model.occ
+    a = start or occ.addPoint(*to_plane(seg.start, plane))
+    b = end or occ.addPoint(*to_plane(seg.end, plane))
+    if seg.kind == "line":
+        return occ.addLine(a, b)
+    return occ.addCircleArc(a, occ.addPoint(*to_plane(seg.centre, plane)), b)
+
+
+def write_outline(path, loops, plane="XY"):
+    """One BREP holding the plane face bounded by the skinring outline loops (the first the outer one)."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        faces = []
+        for loop in loops:
+            pts = [occ.addPoint(*to_plane(s.start, plane)) for s in loop]
+            curves = [_add_seg(s, plane, pts[k], pts[(k + 1) % len(loop)]) for k, s in enumerate(loop)]
+            faces.append((2, occ.addPlaneSurface([occ.addCurveLoop(curves)])))
+        if len(faces) > 1:  # a hole drawn clockwise is not cut out by addPlaneSurface: cut it
+            occ.cut(faces[:1], faces[1:])
+        occ.synchronize()
+        gmsh.write(path)
+    finally:
+        gmsh.finalize()
+
+
+def write_ring(path, ring, plane="XY"):
+    """The BREP of a skinring Ring as the job writer makes it: its inset curves, then its end lines, sharing no
+    vertices."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        for seg in ring.inner:
+            _add_seg(seg, plane)
+        for a, b in ring.ends:
+            _add_seg(skinring.Seg("line", a, b), plane)
+        gmsh.model.occ.synchronize()
+        gmsh.write(path)
+    finally:
+        gmsh.finalize()
+
+
+# the round wire's elements in the quad job of Mesher2DTest.quad_job on main before the ring (b530edb, 2026-12-04)
+WIRE_COUNTS = {"Quadrilateral 4": 252, "Triangle 3": 95}
 
 
 def square_lines(x=0.0, y=0.0, w=1.0, h=1.0):
@@ -1570,6 +1644,178 @@ class Mesher2DTest(unittest.TestCase):
         self.assertIn("PASS 1 bare True", r.stderr)
         self.assertIn("PASS 2 bare True", r.stderr)
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+
+    # ---- the quad-layer ring of a cornered body ("ring" in a skin entry): δ 1, 2/δ, 3δ, ratio 1.2, body size 4, air 8
+
+    BAR_40 = polygon([(-20, -5), (20, -5), (20, 5), (-20, 5)])
+    FIT_NOTE = (
+        "Skin Layer Skin: MAT_ID 1: the quad-layer ring did not fit the meshed geometry; graded triangles instead"
+    )
+    # prints the types of the size fields that the mesher made, before it meshes
+    SEE_FIELDS = "exec(%r)" % (
+        "import gmsh\n"
+        "real = meshcommon.generate\n"
+        "def generate(job, dim):\n"
+        "    f = gmsh.model.mesh.field\n"
+        "    print('FIELDS', sorted(f.getType(t) for t in f.list()), file=sys.stderr)\n"
+        "    print('RINGED', sorted(job.get('ringed', {})), file=sys.stderr)\n"
+        "    real(job, dim)\n"
+        "meshcommon.generate = generate\n"
+    )
+
+    def ring_job(self, loops, box, along=0.0, ring=True, ring_loops=None, plane="XY", patch=None):
+        """Mesh the body bounded by the skinring outline loops at size 4 in the air rectangle box (x, y, w, h) at size
+        8, with a Skin Layer with quad layers (δ 1, 2/δ, 3δ, ratio 1.2) and "along", and, when ring, the "ring" that
+        skinring.build makes of ring_loops (default: loops). plane "ZX" turns everything into y = 0. Returns (the run,
+        the ring)."""
+        built = skinring.build(ring_loops or loops, 3.0)
+        write_outline(self.geo("vol_1.brep"), loops, plane)
+        x, y, w, h = (box[1], box[0], box[3], box[2]) if plane == "ZX" else box  # write_rects: (x, y) -> (x, 0, y)
+        write_rects(self.geo("air.brep"), [(x, y, w, h)], plane)
+        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 8.0}
+        entry = dict(skin(), quads=True, ratio=1.2, along=along)
+        if ring:
+            write_ring(self.geo("skin_ring_1_1.brep"), built, plane)
+            pieces = [{"corners": [list(to_plane(c, plane)) for c in p.corners]} for p in built.pieces]
+            entry["ring"] = [{"mat_id": 1, "file": "geometry/skin_ring_1_1.brep", "pieces": pieces}]
+        body = self.body(1, "Body", "vol_1.brep", size=4.0)
+        return self.run_job([body], air=air, extra={"skin": [entry]}, patch=patch), built
+
+    def ring_stats(self):
+        """Of the mesh: {"elements" of the body, "quads", "pieces": its faces holding quads, "mixed": its faces
+        holding quads and triangles, "worst" minSICN in the "pieces" / "core" (its other faces) / "air"}."""
+        out = {"elements": 0, "quads": 0, "pieces": 0, "mixed": 0}
+        worst = {"pieces": math.inf, "core": math.inf, "air": math.inf}
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(os.path.join(self.dir, "pre_geom2D.msh"))
+            self._ring_stats(out, worst)
+        finally:
+            gmsh.finalize()
+        return out | {"worst": worst}
+
+    @staticmethod
+    def _ring_stats(out, worst):
+        for group in (1, 2):
+            for e in gmsh.model.getEntitiesForPhysicalGroup(2, group):
+                types, tags = gmsh.model.mesh.getElements(2, e)[:2]
+                names = [gmsh.model.mesh.getElementProperties(t)[0] for t in types]
+                quads = sum(len(ts) for n, ts in zip(names, tags) if n.startswith("Quadrilateral"))
+                every = [int(t) for ts in tags for t in ts]
+                where = "air" if group == 2 else "pieces" if quads else "core"
+                if every:
+                    worst[where] = min(worst[where], min(gmsh.model.mesh.getElementQualities(every, "minSICN")))
+                if group == 1:
+                    out["elements"] += len(every)
+                    out["quads"] += quads
+                    out["pieces"] += bool(quads)
+                    out["mixed"] += bool(quads) and quads < len(every)
+
+    def assert_clean(self, stats):
+        """No element of the body below minSICN 0.15 (the spike's quads: 0.20 and more), none inverted in the air."""
+        self.assertGreater(min(stats["worst"]["pieces"], stats["worst"]["core"]), 0.15, stats)
+        self.assertGreater(stats["worst"]["air"], 0, stats)
+
+    def test_ring_bar_has_four_layers_of_quads(self):
+        r, ring = self.ring_job([self.BAR_40], (-40, -25, 80, 50), patch=self.SEE_FIELDS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("graded triangles", r.stderr)
+        self.assertNotIn("BoundaryLayer", r.stderr)
+        self.assertIn("RINGED [1]", r.stderr)
+        stats = self.ring_stats()
+        self.assertEqual((stats["pieces"], stats["mixed"]), (4, 0), stats)
+        self.assertEqual(stats["quads"], 4 * (2 * 80 + 2 * 20), stats)  # 4 layers, 0.5 mm along the surface
+        self.assert_clean(stats)  # spike: 0.20 in the pieces
+
+    def test_ring_steps_follow_the_ratio(self):
+        ring_steps = meshcommon.ring_steps
+        self.assertEqual(ring_steps(1.0, 2.0, 3.0, 1.2), approx([x / 2.684 for x in (0.5, 1.1, 1.82, 2.684)]))
+        self.assertEqual(ring_steps(1.0, 1.0, 3.0, 1.0), approx([1 / 3, 2 / 3, 1.0]))
+        self.assertEqual(ring_steps(1.0, 0.2, 3.0, 1.2), [])
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.open_msh()
+        corner, inset = (20, -5, 0), (17, -2, 0)  # the mitre at the corner (20, -5)
+        length = math.dist(corner, inset)
+        nodes = {p for q in self.quads_of(1) for p in q}
+        on = sorted(math.dist(p, corner) / length for p in nodes if abs(p[0] + p[1] - 15) < 1e-6 and p[0] >= 17 - 1e-9)
+        self.assertEqual(on, approx([0.0] + ring_steps(1.0, 2.0, 3.0, 1.2), abs=1e-6))
+
+    def test_ring_takes_the_size_along(self):
+        counts = {}
+        for along in (0.0, 2.0):
+            r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), along=along)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            stats = self.ring_stats()
+            self.assertEqual(stats["quads"], 4 * (2 * 40 / max(along, 0.5) + 2 * 10 / max(along, 0.5)), stats)
+            self.assert_clean(stats)
+            counts[along] = stats["elements"]
+        # 1214 -> 284 (measured 2026-12-04): the quads alone go from 800 to 200. The spike's 2840 -> 336 grew the core
+        # over 8 mm, the mesher over 2 skin depths
+        self.assertLess(counts[2.0], 0.3 * counts[0.0], counts)
+
+    def test_ring_shapes(self):
+        hexagon = [(15 * math.cos(math.radians(60 * k)), 15 * math.sin(math.radians(60 * k))) for k in range(6)]
+        cases = {
+            "L": ([polygon([(0, 0), (30, 0), (30, 10), (10, 10), (10, 30), (0, 30)])], (-20, -20, 70, 70)),
+            "hexagon": ([polygon(hexagon)], (-35, -35, 70, 70)),
+            "trapezoid": ([polygon([(-6, 0), (6, 0), (4, 20), (-4, 20)])], (-25, -20, 50, 60)),
+            "rounded bar": ([rounded(40, 12, 4)], (-40, -26, 80, 52)),
+            "half bar": ([polygon([(0, -5), (20, -5), (20, 5), (0, 5)], cuts={3})], (0, -25, 40, 50)),
+            "quarter bar": ([polygon([(0, 0), (20, 0), (20, 5), (0, 5)], cuts={0, 3})], (0, 0, 40, 25)),
+            "tube": (
+                [polygon([(-15, -15), (15, -15), (15, 15), (-15, 15)]), polygon([(-5, -5), (-5, 5), (5, 5), (5, -5)])],
+                (-35, -35, 70, 70),
+            ),
+            "bar in ZX": ([self.BAR_40], (-40, -25, 80, 50)),
+            "half bar in ZX": ([polygon([(0, -5), (20, -5), (20, 5), (0, 5)], cuts={3})], (0, -25, 40, 50)),
+        }
+        for name, (loops, box) in cases.items():
+            with self.subTest(name):
+                zx = "ZX" in name
+                r, ring = self.ring_job(loops, box, plane="ZX" if zx else "XY")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("graded triangles", r.stderr)
+                normal = (0, 1, 0) if zx else (0, 0, 1)
+                self.assertEqual(clockwise(os.path.join(self.dir, "pre_geom2D.msh"), normal), 0)
+                stats = self.ring_stats()
+                self.assertEqual((stats["pieces"], stats["mixed"]), (len(ring.pieces), 0), stats)
+                self.assert_clean(stats)
+
+    def test_ring_that_does_not_fit_falls_back(self):
+        wider = polygon([(-21, -6), (21, -6), (21, 6), (-21, 6)])
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), ring_loops=[wider], patch=self.SEE_FIELDS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(self.FIT_NOTE, r.stderr)
+        self.assertNotIn("BoundaryLayer", r.stderr)
+        self.assertIn("RINGED []", r.stderr)
+        fallback = self.ring_stats()
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), ring=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        today = self.ring_stats()
+        self.assertEqual((fallback["quads"], today["quads"]), (0, 0))
+        # the ring's curves stay in the geometry: 758 elements against 1276 without the ring (measured 2026-12-04), a
+        # valid mesh of graded triangles all the same
+        self.assertGreater(fallback["elements"], 0.5 * today["elements"], (fallback, today))
+        self.assert_clean(fallback)
+
+    def test_smooth_wire_job_is_unchanged(self):
+        # counts and notes of the round wire's quad job on main before the ring (b530edb, 2026-12-04)
+        r = self.quad_job([self.WIRE])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("NOTE", r.stderr)
+        self.open_msh()
+        self.assertEqual(self.element_counts(1), WIRE_COUNTS)
+
+    def test_job_without_ring_key_is_today(self):
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), ring=False, patch=self.SEE_FIELDS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        note = "Skin Layer Skin: MAT_ID 1 has a sharp corner on its surface; graded triangles instead of quad layers"
+        self.assertIn(note, r.stderr)
+        self.assertNotIn("did not fit", r.stderr)
+        self.assertIn("RINGED []", r.stderr)
+        self.assertEqual(self.ring_stats()["quads"], 0)
 
     # ---- sliding motion: the fixed side goes to pre_geom2D.msh, the moving side to rotor_mesh2D.msh
 
