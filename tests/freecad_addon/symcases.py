@@ -358,7 +358,7 @@ def finish(study, path):
 def mesh_and_read(study, timeout=None):
     """Write the job, run the mesher on it and read the mesh files back (read_mesh). Returns read_mesh's namespace
     with ok, refused (the mesher's last error line when it stopped), poor [(part, poor, elements)] as the mesher
-    reports them, and seconds."""
+    reports them, notes (the mesher's NOTE lines) and seconds."""
     import os
     import subprocess
     import sys
@@ -383,6 +383,7 @@ def mesh_and_read(study, timeout=None):
         return types.SimpleNamespace(ok=False, refused=refused, seconds=time.time() - start)
     out = read_mesh(study)
     out.ok, out.refused, out.poor = True, "", []
+    out.notes = [line for line in r.stderr.splitlines() if line.startswith("NOTE: ")]
     for line in r.stderr.splitlines():
         if line.startswith("NOTE: Poor elements"):
             name, poor, _, total = line[len("NOTE: Poor elements") :].split()[:4]

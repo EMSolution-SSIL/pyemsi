@@ -247,3 +247,27 @@ def test_wire_with_a_mesh_size_on_its_edge(doc, tmp_path):
         return len({(round(float(x), 6), round(float(y), 6)) for x, y, z in m.nodes if abs(z - z0) < 1e-6})
 
     assert section_nodes(fine) > section_nodes(plain)
+
+
+def along_wire(doc, path, along):
+    """(mesh_and_read's namespace, the body's mesh) of the round wire of skinned_wire (radius 10, size 4, quad rows
+    on its section, δ 2.1 mm) with the Skin Layer's size along the surface."""
+    study, body, item, start = swept_study(doc, Part.makeCylinder(10, 20), size=4, pad=10, air_size=8, path_size=5.0)
+    skin = skin_on(study, body, start, 1000)
+    skin.QuadLayers = True
+    skin.SurfaceSize = along
+    return mesh(study, path)
+
+
+def test_swept_body_with_along_end_to_end(doc, tmp_path):
+    """A swept wire whose section's Skin Layer has a size along the surface (3 mm, against a first layer of about 1
+    mm): its quad rows swept into hexahedra, fewer elements than without it, and no section meshed again."""
+    doc0 = App.newDocument("SweptSectionToday")
+    try:
+        _, today = along_wire(doc0, str(tmp_path / "today.FCStd"), 0)
+    finally:
+        App.closeDocument(doc0.Name)
+    r, m = along_wire(doc, str(tmp_path / "along.FCStd"), 3)
+    assert m.types["Hexahedron 8"] > 0 and not m.free and r.inverted == 0
+    assert sum(m.types.values()) < sum(today.types.values())
+    assert not [n for n in r.notes if "meshed again" in n]

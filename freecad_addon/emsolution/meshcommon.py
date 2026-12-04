@@ -211,15 +211,16 @@ def cut_refinements(entries, along, sizes, body_tags, curves):
     return out
 
 
-def facet_notes(entries, along, curves):
+def facet_notes(entries, along, curves, label="Skin Layer"):
     """2D: a note for each MAT_ID of along (along_sizes) whose size along the surface is more than half the tightest
-    radius of its layer curves (curves: quad_layer_curves): fewer than about 12 elements around a full circle."""
+    radius of its layer curves (curves: quad_layer_curves): fewer than about 12 elements around a full circle. label:
+    what the entry's name is the name of (a swept body's section: "Swept Body")."""
     for m, size in along.items():
         tight = _tightest(curves[m])
         if size > 0.5 * tight:
             name = next(e["name"] for e in entries if m in e["mat_ids"])
             _note(
-                f"Skin Layer {name}: MAT_ID {m}: the size along the surface ({round(size, 6):g} mm) is more than half"
+                f"{label} {name}: MAT_ID {m}: the size along the surface ({round(size, 6):g} mm) is more than half"
                 f" the tightest radius of its surface ({round(tight, 6):g} mm); the surface will look faceted"
             )
 

@@ -1543,3 +1543,132 @@ def test_three_corner_structured_section(tmp_path):
     along_y = s.xyz[on(s, 0, 0)]
     assert len(along_x[along_x[:, 0] >= -1e-9]) == 7
     assert len(along_y[along_y[:, 1] >= -1e-9]) == len(along_x)
+
+
+ROUND = {"depth": 0.5, "per_depth": 2.0, "layer": 3.0, "quads": True}  # δ 0.5, first layer 0.25, 3 δ deep
+
+
+def round_section(tmp_path, along=None, r=5, **options):
+    """The section of a round wire of radius r (section size 2) with the quad rows of ROUND and "along" (no key when
+    None)."""
+    write_disc(tmp_path / "wire.brep", r)
+    skin = ROUND if along is None else {**ROUND, "along": along}
+    return section("wire.brep", [0], tmp_path, skin=skin, **options)
+
+
+def same(a, b):
+    """Two sections with as many nodes and elements and the same quads (or, without quads, the same triangles) on the
+    same points, whatever their numbering. With quad rows gmsh numbers the nodes differently from run to run, and the
+    triangles of the core next to the rows come in one of two layouts (measured: 40 nodes moved, the counts kept)."""
+
+    def elements(cells, xyz):
+        return sorted(tuple(sorted(map(tuple, xyz[c]))) for c in cells)
+
+    counts = (len(a.xyz), len(a.tri), len(a.quad)) == (len(b.xyz), len(b.tri), len(b.quad))
+    cells = (a.quad, b.quad) if len(a.quad) else (a.tri, b.tri)
+    return counts and elements(cells[0], a.xyz.round(6)) == elements(cells[1], b.xyz.round(6))
+
+
+def quad_rows(s):
+    """The number of quad rows of a round section around the origin: the distinct radii of its quads' nodes, less one."""
+    return len(np.unique(np.hypot(*s.xyz[np.unique(s.quad)][:, :2].T).round(6))) - 1
+
+
+def worst(s):
+    """The lowest minSICN of the section's elements."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("worst")
+        tag = gmsh.model.addDiscreteEntity(2)
+        gmsh.model.mesh.addNodes(2, tag, list(range(1, len(s.xyz) + 1)), s.xyz.ravel().tolist())
+        for etype, cells in ((2, s.tri), (3, s.quad)):
+            if len(cells):
+                gmsh.model.mesh.addElementsByType(tag, etype, [], (cells + 1).ravel().tolist())
+        elements = gmsh.model.mesh.getElements(2, tag)[1]
+        return min(min(gmsh.model.mesh.getElementQualities(list(e), "minSICN")) for e in elements if len(e))
+    finally:
+        gmsh.finalize()
+
+
+def test_section_along_fewer_quads_same_rows(tmp_path, capsys):
+    """A round section with quad rows and a size along the surface of 1 (four times the first layer height): the same
+    rows, each with fewer quads, none inverted; no note."""
+    meshcommon._noted.clear()
+    today = round_section(tmp_path, 0)
+    s = round_section(tmp_path, 1)
+    assert quad_rows(s) == quad_rows(today) > 0
+    assert len(s.quad) / quad_rows(s) < 0.5 * len(today.quad) / quad_rows(today)
+    assert len(s.tri) < len(today.tri) and worst(s) > 0
+    assert "NOTE" not in capsys.readouterr().err
+
+
+def test_section_along_clamped_to_section_size(tmp_path):
+    assert same(round_section(tmp_path, 50), round_section(tmp_path, 2))
+
+
+def test_section_along_facets_a_tight_outline(tmp_path, capsys):
+    meshcommon._noted.clear()
+    round_section(tmp_path, 2, r=3)
+    note = (
+        "NOTE: Swept Body Bar: MAT_ID 7: the size along the surface (2 mm) is more than half the tightest radius of its"
+        " surface (3 mm); the surface will look faceted"
+    )
+    assert note in capsys.readouterr().err
+
+
+def test_section_along_missing_is_today(tmp_path):
+    today = round_section(tmp_path)
+    assert same(round_section(tmp_path, 0), today)
+    below = round_section(tmp_path, 0.25)  # not above the first layer height
+    assert same(below, today)
+
+
+def test_section_along_ignored_when_structured(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    s, plain = (
+        section("bar.brep", [0, 1, 2, 3], tmp_path, e=grid_entry("bar.brep", skin={**SKIN, "quads": True, "along": a}))
+        for a in (1.5, 0)
+    )
+    assert same(s, plain) and len(s.quad) > 0
+
+
+def test_section_along_cornered_is_today(tmp_path):
+    write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
+    s, plain = (section("bar.brep", [0, 1, 2, 3], tmp_path, skin={**SKIN, "quads": True, "along": a}) for a in (1.5, 0))
+    assert same(s, plain) and len(s.quad) == 0 and len(s.tri) > 0
+
+
+REMESHED = (
+    "NOTE: Swept Body Bar: the section of MAT_ID 7 got no clean quad rows with the size along the surface; meshed"
+    " again without it"
+)
+
+
+def test_section_remeshed_without_along_on_failure(tmp_path, monkeypatch, capsys):
+    """The check after meshing fails once: the section is meshed again on the spot with today's field."""
+    meshcommon._noted.clear()
+    today = round_section(tmp_path, 0)
+    real, calls = meshsweep._clean_rows, []
+    monkeypatch.setattr(meshsweep, "_clean_rows", lambda faces: bool(calls.append(1)) or len(calls) > 1 and real(faces))
+    s = round_section(tmp_path, 1)
+    assert len(calls) == 1 and REMESHED in capsys.readouterr().err
+    assert same(s, today)
+
+
+def test_section_remeshed_without_along_when_gmsh_fails(tmp_path, monkeypatch, capsys):
+    """gmsh raises while making the quad rows with the size along the surface: the same path, once."""
+    meshcommon._noted.clear()
+    today = round_section(tmp_path, 0)
+    real, calls = meshsweep.mesh_with_fallback, []
+
+    def failing(dim, along=None):
+        calls.append(along)
+        if along:
+            raise meshcommon.AlongFailed(along)
+        return real(dim, along)
+
+    monkeypatch.setattr(meshsweep, "mesh_with_fallback", failing)
+    s = round_section(tmp_path, 1)
+    assert calls == [{7: "Bar"}, None] and REMESHED in capsys.readouterr().err
+    assert same(s, today)

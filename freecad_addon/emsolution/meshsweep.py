@@ -10,6 +10,7 @@ import numpy as np
 
 from meshcommon import JobError, apply_size_fields, apply_refinements, skin_refinements, apply_quad_layers, _smooth
 from meshcommon import _tightest
+from meshcommon import along_sizes, cut_refinements, facet_notes, AlongFailed, _worst, QUAD
 from meshcommon import _note, import_brep, mesh_with_fallback, real_boundary
 from meshcommon import apply_recombine, apply_transfinite, transfinite_files
 from meshcommon import _loop, _set_face, face_corners, on_faces
@@ -446,13 +447,15 @@ def _section_grid(entry, block, fragmented):
     return _read([face], ())
 
 
-def _free(entry, block, fragmented, options):
+def _free(entry, block, fragmented, options, along=True):
     """The section with the items of its block on a free mesh, in the order of mesher2d.build: the profile face
     (current model) fragmented with the pick files (fragmented: _fragment's result, with the real curves found
     again); the section size on its faces, where a Mesh Size on a face replaces it, and the picks' sizes; Refine Near
     and the skin on the real curves (quad rows only when the skin asks for them, its "quads", and the real outline is
     smooth); Transfinite Edges; Recombine. entry: with the section's skin and Recombine. Meshes it and returns the
-    Section of every face the fragment leaves, without edges."""
+    Section of every face the fragment leaves, without edges. With quad rows and along, the skin's size along the
+    surface ("along", clamped to the section size) as in 2D (meshcommon.along_sizes): AlongFailed when the section then
+    gets no clean quad rows (_clean_rows) or gmsh cannot make them; along=False: today's fields."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
     faces, real, picks, found = fragmented
     tf_job = {"transfinite": {"edges": block["transfinite"]["edges"], "bodies": []}}
@@ -472,14 +475,17 @@ def _free(entry, block, fragmented, options):
         for d, tags in by_dim.items():
             by_size.setdefault(z, {}).setdefault(d, []).extend(tags)
     apply_size_fields(by_size)
-    skins, quads, asked = [], False, False
+    skins, quads, asked, long = [], False, False, {}
     if skin and real:
         # quad rows only when asked for ("quads": the Skin Layer's Prism layers checkbox, of the section face's Skin
         # Layer or of a closed ring's whole-body one, as in 2D); no key: not asked
         asked = skin.get("quads", False)
         quads = asked and _smooth(real, skin["layer"] * skin["depth"])
         skins = [{"name": name, "mat_ids": [m], **skin, "quads": quads}]
-        refine += skin_refinements(skins, {m: size}, {(0, m): {1: real}})
+        long = along_sizes(skins, {m: size}, {m}) if quads and along else {}  # {m: the size along the surface}
+        refine += skin_refinements(skins, {m: size}, {(0, m): {1: real}}, long)
+        refine += cut_refinements(skins, long, {m: size}, {m: faces}, {m: real})  # the first layer height on cuts
+        facet_notes(skins, long, {m: real}, "Swept Body")
     apply_refinements(refine, {m: faces}, 2)
     if quads:
         apply_quad_layers(skins, {m: faces}, (), {(0, m): {1: real}})
@@ -502,8 +508,16 @@ def _free(entry, block, fragmented, options):
     recombined = [m] if entry["recombine"] else []
     job = {"bodies": [{"mat_id": m, "name": name}], "recombine": recombined, "options": options or {}}
     apply_recombine(job, {m: faces}, 2, tf, mapped)
-    mesh_with_fallback(2)
+    mesh_with_fallback(2, {m: name} if long else None)
+    if long and not _clean_rows(faces):
+        raise AlongFailed({m: name})
     return _read(faces, ())
+
+
+def _clean_rows(faces):
+    """After meshing a section with the size along the surface: every face holds quads and no element is inverted
+    (minSICN at or below 0), as meshcommon.check_along asks of a 2D body."""
+    return all(QUAD in gmsh.model.mesh.getElements(2, f)[0] for f in faces) and _worst(2, faces) > 0
 
 
 def section_mesh(entry, solid_index, real_curves, folder, options=None, points=()):
@@ -514,7 +528,8 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
     where the profile's curves are split (from _profile), so the section has a node there. The solid's "section" block
     (the items on its section face) is meshed as a 2D face is: structured (_section_grid) only when a Transfinite Body
     picks the section, else free (_free); nothing is chosen from the section's shape. A solid without a block is
-    meshed as with an empty one (NO_ITEMS): free triangles at the section size."""
+    meshed as with an empty one (NO_ITEMS): free triangles at the section size. A free section whose quad rows fail
+    with the skin's size along the surface (AlongFailed) is meshed again on the spot without it, once, with a note."""
     main = gmsh.model.getCurrent()
     name = entry["name"]
     block = entry["solids"][solid_index].get("section") or NO_ITEMS
@@ -543,7 +558,18 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
             if block["transfinite"]["structured"]:  # only a Transfinite Body makes the section a grid
                 section = _section_grid(entry, block, fragmented)
             else:
-                section = _free(entry, block, fragmented, options)
+                try:
+                    section = _free(entry, block, fragmented, options)
+                except AlongFailed:  # no clean quad rows with the size along the surface: once more without it
+                    field = gmsh.model.mesh.field
+                    for f in field.list():
+                        field.remove(f)
+                    gmsh.model.mesh.clear()
+                    section = _free(entry, block, fragmented, options, along=False)
+                    _note(
+                        f"Swept Body {name}: the section of MAT_ID {entry['mat_id']} got no clean quad rows with the"
+                        " size along the surface; meshed again without it"
+                    )
             return section._replace(xyz=section.xyz @ turn + centre)  # turned back where the section is
     finally:
         gmsh.model.remove()
