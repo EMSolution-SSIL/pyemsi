@@ -1079,8 +1079,12 @@ RING_REASONS = {  # why a 2D body with corners gets no quad-layer ring (skin_rin
     "faces": "is drawn as several faces; quad layers at corners need one face, so it gets graded triangles.",
     "period": "is cut by the periodic boundary; quad layers at corners are not made there, so it gets graded"
     " triangles.",
-    "cell": "has sharp corners on its surface; quad layers at corners are not made in a Study with Symmetric Groups"
-    " yet, so it gets graded triangles.",
+    "copy": "is cut where the copy of another cell object lies; quad layers at corners are not made there, so it gets"
+    " graded triangles.",
+    "ends": "has layers that would not meet those of its copy across the cell's side; quad layers at corners are not"
+    " made there, so it gets graded triangles.",
+    "row": "has a face that is surface in one copy and a seam in the others; quad layers at corners are not made there,"
+    " so it gets graded triangles.",
     "split": "has another body's corner on its surface; quad layers at corners are not made there yet, so it gets"
     " graded triangles.",
     "steps": "has a first layer higher than the layer depth; no quad layers fit, so it gets graded triangles.",
@@ -1155,16 +1159,16 @@ def skin_ring(study, body, shape, bodies, depth, first=0.0):
     None, _) when its layer edges are smooth (_sharp false) or it has none. depth: the layer depth, LayerDepth *
     SkinDepth; first: the first layer height, SkinDepth / ElementsPerDepth ("steps" when it is higher than depth). The
     "curve" refusal counts every edge of the outline, cuts too. "split": a corner of another meshed body or of the Air
-    Region's outline lies inside a layer edge (the fragment would split that piece). A 2D Study lies in the plane z = 0
-    or y = 0 (airshapes.study_plane): the ring is in that plane's coordinates, (x, y) or (z, x), and to_3d((u, v))
-    gives the App.Vector of a point of it. The quad-layer conditions of rule 1 (the first Skin Layer with the tick,
-    not structured, recombined or a free object) are the caller's."""
+    Region's outline lies inside a layer edge (the fragment would split that piece; for a cell object see
+    _corner_inside). A cell object of a Symmetric Group is read as its cell job sees it (layer_edges) and drawn where
+    the cell lies; after the rules above it is refused with "row", "copy" or "ends" (_cell_ring). A 2D Study lies in
+    the plane z = 0 or y = 0 (airshapes.study_plane): the ring is in that plane's coordinates, (x, y) or (z, x), and
+    to_3d((u, v)) gives the App.Vector of a point of it. The quad-layer conditions of rule 1 (the first Skin Layer with
+    the tick, not structured, recombined or a free object) are the caller's."""
     to_2d, to_3d = _plane_maps(airshapes.study_plane(study))
     edges = layer_edges(study, body, shape, bodies)
     if not _sharp(study, body, shape, bodies, depth, edges):
         return None, None, to_3d
-    if objects.is_grouped(study):  # cell objects come in stage 3; free objects get no layers
-        return None, "cell", to_3d
     if first > depth * (1 + 1e-9):  # meshcommon.ring_steps makes no step
         return None, "steps", to_3d
     if not all(_ring_curve(e) for e, _ in edges):
@@ -1176,6 +1180,15 @@ def skin_ring(study, body, shape, bodies, depth, first=0.0):
         ring = skinring.build(loops, depth)
     except skinring.RingError as error:
         return None, error.reason, to_3d
+    groups = [g for g in objects.symmetric_groups(study) if body in g.Cells]
+    if groups:
+        copies = _cell_copies(groups, shape)
+        why = _cell_ring(body, shape, edges, ring, to_3d, copies)
+        if why:
+            return None, why, to_3d
+        if _corner_inside(study, body, shape, bodies, edges, (groups, copies)):
+            return None, "split", to_3d
+        return ring, None, to_3d
     if _ends_on_period(study, shape, edges):
         return None, "period", to_3d
     if _corner_inside(study, body, shape, bodies, edges):
@@ -1183,19 +1196,110 @@ def skin_ring(study, body, shape, bodies, depth, first=0.0):
     return ring, None, to_3d
 
 
-def _corner_inside(study, body, shape, bodies, edges):
+def _cell_copies(groups, shape):
+    """[(cell, its shape moved, App.Matrix)] for every cell object of groups and every relative transform m (not the
+    identity) of their copies (symmetry.relative_transforms and their inverses: copy j lies as copy i would if the cell were moved
+    by m) that brings it next to shape, the cell object where it is drawn."""
+    tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
+    mine = _box(shape)
+    mine = (*(v - tol for v in mine[:3]), *(v + tol for v in mine[3:]))
+    out = []
+    for g in groups:
+        cells = [(c, geometry.global_shape(c)) for c in g.Cells]
+        cells = [(c, s, _box(s)) for c, s in cells if not s.isNull()]
+        if not cells:
+            continue
+        boxes = [b for _, _, b in cells]
+        box = (*(min(b[k] for b in boxes) for k in range(3)), *(max(b[k] for b in boxes) for k in range(3, 6)))
+        moves, seen = [], set()
+        for m in symmetry.relative_transforms(objects.rules_of(g), box):
+            for t in (m, symmetry.inverse(m)):
+                key = tuple(round(float(v), 9) + 0.0 for v in t)
+                if key not in seen and max(abs(a - b) for a, b in zip(t, symmetry.ID)) > symmetry.TOL:
+                    seen.add(key)
+                    moves.append([float(v) for v in t])
+        for t in moves:
+            for c, s, b in cells:
+                if symmetry.boxes_meet(symmetry.moved_box(t, b), mine):
+                    out.append((c, s.transformed(App.Matrix(*t)), App.Matrix(*t)))
+    return out
+
+
+def _same_edge(a, b, tol):
+    """True when the edges a and b lie on each other: the same end points and a's middle on b."""
+    ends, others = [v.Point for v in a.Vertexes], [v.Point for v in b.Vertexes]
+    if len(ends) != len(others) or not all(min(p.distanceToPoint(q) for q in others) < tol for p in ends):
+        return False
+    return b.distToShape(Part.Vertex(a.valueAt((a.FirstParameter + a.LastParameter) / 2)))[0] < tol
+
+
+def _shared_edges(edge, shape, tol):
+    """The stretches of edge that lie on shape (a face), longer than tol."""
+    try:
+        return [e for e in edge.common(shape).Edges if e.Length > tol]
+    except Part.OCCError:
+        return []
+
+
+def _cell_ring(body, shape, edges, ring, to_3d, copies):
+    """Why the ring of a cell object (body, its shape and layer_edges' edges) cannot be meshed in its cell job, or None.
+    copies: _cell_copies'. "row": a layer edge lies where a copy of the body has one of its edges, so it is a seam for
+    the other copies; "copy": a cut shares length with a copy of another cell object; "ends": a copy of the body moves
+    a cut onto a cut (its partner across the cell's side, or itself) and the ring's corners on the first do not land on
+    those on the second."""
+    tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
+    own = [m for c, _, m in copies if c.Name == body.Name]
+    every = [e for e, _ in edges]
+    for e, real in edges:
+        if real and any(_same_edge(e.transformed(m), f, tol) for m in own for f in every):
+            return "row"
+    cuts = [e for e, real in edges if not real]
+    for e in cuts:
+        if any(c.Name != body.Name and _shared_edges(e, s, tol) for c, s, _ in copies):
+            return "copy"
+    corners = [to_3d(p) for piece in ring.pieces for p in piece.corners]
+
+    def ends(e):
+        return [p for p in corners if e.distToShape(Part.Vertex(p))[0] < tol]
+
+    def meet(ps, qs):
+        return all(min((p - q).Length for q in qs) < tol for p in ps) if qs else not ps
+
+    for e in cuts:
+        for m in own:
+            moved = e.transformed(m)
+            for f in cuts:
+                if _same_edge(moved, f, tol):
+                    there, here = ends(f), [m.multVec(p) for p in ends(e)]
+                    if not (meet(here, there) and meet(there, here)):
+                        return "ends"
+    return None
+
+
+def _corner_inside(study, body, shape, bodies, edges, cell=None):
     """True when a vertex of another meshed body (bodies) or of the Air Region's outline lies on a layer edge of the 2D
-    body (edges: layer_edges'), not at one of its ends."""
+    body (edges: layer_edges'), not at one of its ends. cell: (groups, copies) for a cell object (copies:
+    _cell_copies'), whose cell job holds neither the Air Region nor the free objects: there the vertices of the other
+    cell objects of its groups where they are drawn count, and the ends of each stretch of a layer edge that a copy of
+    a cell object lies against."""
     tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
     box = shape.BoundBox
     box.enlarge(tol)
-    points = [v.Point for o in bodies if o.Name != body.Name for v in geometry.global_shape(o).Vertexes]
-    airs = objects.air_regions(study)
-    if airs:
-        try:
-            points += [v.Point for v in airshapes.air_shape(airs[0], airshapes.study_plane(study)).Vertexes]
-        except ValueError:  # _air reports it
-            pass
+    if cell:
+        groups, copies = cell
+        others = {c.Name: c for g in groups for c in g.Cells if c.Name != body.Name}
+        points = [v.Point for o in others.values() for v in geometry.global_shape(o).Vertexes]
+        for e, real in edges:
+            if real:
+                points += [v.Point for _, s, _ in copies for x in _shared_edges(e, s, tol) for v in x.Vertexes]
+    else:
+        points = [v.Point for o in bodies if o.Name != body.Name for v in geometry.global_shape(o).Vertexes]
+        airs = objects.air_regions(study)
+        if airs:
+            try:
+                points += [v.Point for v in airshapes.air_shape(airs[0], airshapes.study_plane(study)).Vertexes]
+            except ValueError:  # _air reports it
+                pass
     points = [p for p in points if box.isInside(p)]
     for e, real in edges:
         if not real:

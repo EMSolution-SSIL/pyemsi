@@ -3476,8 +3476,8 @@ class StudyTest(unittest.TestCase):
         objects.make_air_region(self.study, "Box", SizeMode="Padding")
         self.doc.recompute()
         item = self.quad_skin(cell)
-        self.assertEqual(self.ring_of(cell)[:2], (None, "cell"))
-        want = f"Skin Layer {item.Label}: {objects.display_name(cell)} {validation.RING_REASONS['cell']}"
+        self.assertEqual(self.ring_of(cell)[:2], (None, "deep"))  # 4 thick: the 3 mm layers from two sides meet
+        want = f"Skin Layer {item.Label}: {objects.display_name(cell)} {validation.RING_REASONS['deep']}"
         self.assertIn(want, self.skin_texts(item))
 
     def test_skin_layer_on_a_structured_body_warns(self):

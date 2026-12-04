@@ -362,7 +362,7 @@ def test_refine_near_whole_cell_body_gets_its_free_faces(bar_study):
 
 def test_skin_layer_quads_on_a_cell_conductor_facing_the_air(tmp_path):
     """A lens-shaped bar at the iron's outer arc: its arc against the iron is smooth on its own, but where its free arc
-    r 30 meets it the surface turns sharply, so Validate warns as the mesher would find it."""
+    r 30 meets it the surface turns sharply: it gets the quad-layer ring, and Validate says nothing."""
     from emsolution import validation
 
     doc = App.newDocument("LensSkin")
@@ -377,11 +377,250 @@ def test_skin_layer_quads_on_a_cell_conductor_facing_the_air(tmp_path):
         symcases.add_air_region(study, Center=App.Vector(), Length=100, Width=100)
         item = objects.make_skin_layer(study, [(lens, "")], 0.5)
         item.QuadLayers = True
-        assert [t for t in _texts(study, "warning") if t.startswith(f"Skin Layer {item.Label}")] == [
-            f"Skin Layer {item.Label}: {objects.display_name(lens)} {validation.RING_REASONS['cell']}"
-        ]
+        assert [t for t in _texts(study, "warning") if t.startswith(f"Skin Layer {item.Label}")] == []
+        assert validation.skin_ring(study, lens, lens.Shape, _ring_bodies(study), 1.5)[0] is not None
     finally:
         App.closeDocument(doc.Name)
+
+
+# ---- the quad-layer ring of a cell object (skin_ring), the rows of the plan's geometry table
+
+
+def _ring_bodies(study):
+    from emsolution import geometry
+
+    return geometry.study_geometry(study)[0] + objects.cell_bodies(study)
+
+
+def _poly(*points, plane="XY"):
+    vs = [App.Vector(x, y, 0) if plane == "XY" else App.Vector(y, 0, x) for x, y in points]
+    return Part.Face(Part.makePolygon(vs + vs[:1]))
+
+
+def _polar(r, a):
+    return (r * math.cos(math.radians(a)), r * math.sin(math.radians(a)))
+
+
+def _rect_at(angle, r0, r1, half):
+    """A rectangle along the radial line at angle (deg): r0..r1 along it, +-half across."""
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    return _poly(*[(u * c - v * s, u * s + v * c) for u, v in ((r0, -half), (r1, -half), (r1, half), (r0, half))])
+
+
+def _roof(apex):
+    """Case C's conductor, from the 0 degree side to the 30 degree side: the inner arc r 20, the outer side two lines
+    through r 32 at apex degrees."""
+    p = [App.Vector(*_polar(r, a), 0) for r, a in ((20, 0), (30, 0), (32, apex), (30, 30), (20, 30), (20, 15))]
+    lines = [Part.LineSegment(p[k], p[k + 1]).toShape() for k in range(4)]
+    return Part.Face(Part.Wire(lines + [Part.Arc(p[4], p[5], p[0]).toShape()]))
+
+
+def _skinned_group(doc, cells, rules, skinned, air=None, free=()):
+    """A 2D Study of one Symmetric Group of cells [(name, face, material)] copied by rules, a ticked Skin Layer (δ 1,
+    2 per δ, 3 δ deep) on the cells named in skinned, an Air Region of air's properties (none when None) and free
+    objects [(name, face)] of Steel. Returns (study, {name: cell or free object}, the Skin Layer)."""
+    from emsolution import symmetry
+
+    study = objects.make_study(doc, "2D")
+    study.MeshSizesGroup.DefaultMeshSize = 8.0
+    libs = symcases.libraries(study)
+    feats = {n: symcases.feature(doc, n, f) for n, f, _ in cells}
+    count = len(symmetry.transforms(rules))
+    rows = {feats[n].Name: {"mode": "table", "table": [n[:-4]] * count} for n, _, _ in cells}
+    lib = {feats[n].Name: libs[m] for n, _, m in cells}
+    symcases.group(study, "G", list(feats.values()), rules, rows=rows, lib=lib)
+    if air is not None:
+        symcases.add_air_region(study, libs["Air"], **air)
+    for n, f in free:
+        feats[n] = symcases.add_free(study, n, f, libs["Steel"])
+    conductors = [feats[n] for n in skinned]
+    objects.make_mesh_size(study, 4.0, [(c, "") for c in conductors])
+    item = objects.make_skin_layer(study, [(c, "") for c in conductors], 1.0)
+    item.ElementsPerDepth, item.LayerDepth, item.QuadLayers = 2, 3.0, True
+    objects.sync_parts(study)
+    doc.recompute()
+    return study, feats, item
+
+
+def _case(doc, name, plane="XY"):
+    """The Study of a row of the plan's geometry table (A to G), the conductor BarCell; A also in the plane y = 0."""
+    if name == "A":
+        bar = _poly((-8, 0), (8, 0), (8, 6), (-8, 6), plane=plane)
+        iron = _poly((-20, 0), (20, 0), (20, 16), (-20, 16), plane=plane).cut(bar).Faces[0]
+        mirror = (
+            symcases.mirror_rule(0) if plane == "XY" else {"kind": "mirror", "point": [0, 0, 0], "normal": [1, 0, 0]}
+        )
+        return _skinned_group(doc, [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper")], [mirror], ["BarCell"])
+    if name == "B":
+        bar = _rect_at(30, 18, 32, 5)
+        iron = symcases.sector(10, 40, 0, 60).cut(bar).Faces[0]
+        cells = [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper")]
+        return _skinned_group(doc, cells, [symcases.rotate_rule(60, 6)], ["BarCell"])
+    if name in ("C", "C_asym"):
+        bar = _roof(15 if name == "C" else 10)
+        outer = symcases.sector(20, 40, 0, 30).cut(bar).Faces[0]
+        cells = [("InnerCell", symcases.sector(10, 20, 0, 30), "Steel"), ("OuterCell", outer, "Steel")]
+        return _skinned_group(doc, cells + [("BarCell", bar, "Copper")], [symcases.rotate_rule(30, 12)], ["BarCell"])
+    if name == "D":
+        lower, upper = _rect_at(30, 16, 24, 6), _rect_at(30, 24, 32, 6)
+        iron = symcases.sector(10, 40, 0, 60).cut(lower).cut(upper).Faces[0]
+        cells = [("IronCell", iron, "Steel"), ("LowerCell", lower, "Copper"), ("UpperCell", upper, "Copper")]
+        return _skinned_group(doc, cells, [symcases.rotate_rule(60, 6)], ["LowerCell", "UpperCell"])
+    if name == "E":
+        bar = _poly((20, 0), (30, 0), (30, 6), (20, 6))
+        iron = symcases.sector(10, 40, 0, 30).cut(bar).Faces[0]
+        cells = [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper")]
+        return _skinned_group(doc, cells, [symcases.rotate_rule(30, 12)], ["BarCell"])
+    if name in ("F", "F_air"):
+        bar = _poly((0, 6), (20, 6), (20, 14), (13, 14), (10, 17), (7, 14), (0, 14))
+        high = _poly((0, 6), (20, 6), (20, 24), (0, 24)).cut(bar).Faces[0]
+        cells = [("LowCell", _poly((0, 0), (20, 0), (20, 6), (0, 6)), "Steel"), ("HighCell", high, "Steel")]
+        rules = [{"kind": "translate", "vector": [20, 0, 0], "count": 4}]
+        air = dict(Center=App.Vector(40, 12, 0), Length=80, Width=60) if name == "F_air" else None
+        return _skinned_group(doc, cells + [("BarCell", bar, "Copper")], rules, ["BarCell"], air=air)
+    if name == "G":
+        bar = symcases.sector(20, 30, 0, 20)
+        iron = symcases.sector(10, 30, 0, 30).cut(bar).Faces[0]
+        rules = [symcases.mirror_rule(0), symcases.rotate_rule(60, 6)]
+        air = dict(Center=App.Vector(), Length=100, Width=100)
+        return _skinned_group(doc, [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper")], rules, ["BarCell"], air)
+    raise KeyError(name)
+
+
+def _ring(study, body, depth=3.0):
+    from emsolution import geometry, validation
+
+    return validation.skin_ring(study, body, geometry.global_shape(body), _ring_bodies(study), depth, 0.5)
+
+
+def _skin_texts(study, item):
+    return [t for t in _texts(study, "warning") if t.startswith(f"Skin Layer {item.Label}")]
+
+
+@pytest.fixture
+def ring_doc():
+    doc = App.newDocument("CellRing")
+    yield doc
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+
+
+@pytest.mark.parametrize("name", ["A", "B", "C", "D", "F_air", "G"])
+def test_skin_ring_of_a_cell_object(ring_doc, name):
+    study, feats, item = _case(ring_doc, name)
+    for body in [feats[n] for n in ("LowerCell", "UpperCell")] if name == "D" else [feats["BarCell"]]:
+        ring, reason, _ = _ring(study, body)
+        assert reason is None and ring is not None, body.Name
+    assert _skin_texts(study, item) == []
+
+
+def test_skin_ring_of_a_half_bar_on_a_mirror(ring_doc):
+    """Case A: no piece of the ring lies on the mirror line y = 0, and two end on it."""
+    study, feats, _ = _case(ring_doc, "A")
+    ring, _, to_3d = _ring(study, feats["BarCell"])
+    on_line = [[abs(to_3d(c).y) < 1e-9 for c in p.corners] for p in ring.pieces]
+    assert not [p for p in on_line if p[0] and p[1]]  # its layer curve (outer.start, outer.end) is not on the line
+    assert sum(any(p) for p in on_line) == 2
+
+
+def test_skin_ring_of_a_half_bar_on_a_mirror_in_the_zx_plane(ring_doc):
+    study, feats, item = _case(ring_doc, "A", plane="ZX")
+    ring, reason, to_3d = _ring(study, feats["BarCell"])
+    assert reason is None
+    corners = [to_3d(c) for p in ring.pieces for c in p.corners]
+    assert all(abs(v.y) < 1e-12 for v in corners)
+    assert sum(any(abs(to_3d(c).x) < 1e-9 for c in p.corners) for p in ring.pieces) == 2  # two end on x = 0
+    assert _skin_texts(study, item) == []
+
+
+def test_skin_ring_across_a_rotation_cell_meets_its_copy(ring_doc):
+    """Case C: the pieces' corners on the 0 degree side, turned by 30 degrees, are those on the 30 degree side."""
+    study, feats, _ = _case(ring_doc, "C")
+    ring, _, to_3d = _ring(study, feats["BarCell"])
+    corners = [to_3d(c) for p in ring.pieces for c in p.corners]
+    zero = [v for v in corners if abs(v.y) < 1e-9]
+    thirty = [v for v in corners if abs(math.degrees(math.atan2(v.y, v.x)) - 30) < 1e-7]
+    turned = [App.Vector(*_polar(v.Length, 30), 0) for v in zero]
+    assert len(zero) == len(thirty) == 4  # two pieces end on each side
+    for a, b in ((turned, thirty), (thirty, turned)):
+        assert all(min((p - q).Length for q in b) < 1e-6 for p in a)
+
+
+@pytest.mark.parametrize("name, reason", [("C_asym", "ends"), ("E", "copy"), ("F", "row")])
+def test_skin_ring_of_a_cell_object_refused(ring_doc, name, reason):
+    from emsolution import validation
+
+    study, feats, item = _case(ring_doc, name)
+    bar = feats["BarCell"]
+    assert _ring(study, bar)[:2] == (None, reason)
+    want = f"Skin Layer {item.Label}: {objects.display_name(bar)} {validation.RING_REASONS[reason]}"
+    assert _skin_texts(study, item) == [want]
+
+
+def test_skin_ring_of_a_cell_object_split_by_another_cell_object(ring_doc):
+    """A block r 32..34, 8 wide, against the middle of the bar's outer end (10 wide): its corners split that edge."""
+    bar, block = _rect_at(30, 18, 32, 5), _rect_at(30, 32, 34, 4)
+    iron = symcases.sector(10, 40, 0, 60).cut(bar).cut(block).Faces[0]
+    cells = [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper"), ("BlockCell", block, "Steel")]
+    study, feats, _ = _skinned_group(ring_doc, cells, [symcases.rotate_rule(60, 6)], ["BarCell"])
+    assert _ring(study, feats["BarCell"])[:2] == (None, "split")
+
+
+def test_skin_ring_of_a_cell_object_not_split_by_a_free_object_or_the_air(ring_doc):
+    """A half bar on a mirror with its top toward the air: a free block's corners, or the Air Region's corner (a notch
+    reaching down to the bar), in the middle of that top edge are not in the cell's model."""
+    bar = _poly((-8, 0), (8, 0), (8, 6), (-8, 6))
+    free = [("Block", _poly((-2, 6), (2, 6), (2, 8), (-2, 8)))]
+    air = dict(Center=App.Vector(), Length=100, Width=100)
+    study, feats, item = _skinned_group(
+        ring_doc, [("BarCell", bar, "Copper")], [symcases.mirror_rule(0)], ["BarCell"], air=air, free=free
+    )
+    from emsolution import geometry, validation
+
+    bar = feats["BarCell"]
+
+    def top_is_surface():
+        found = validation.layer_edges(study, bar, geometry.global_shape(bar), _ring_bodies(study))
+        return [real for e, real in found if abs(e.CenterOfMass.y - 6) < 1e-9] == [True]
+
+    for step in ("block", "notch"):
+        if step == "notch":
+            ring_doc.removeObject(feats["Block"].Name)
+            (region,) = objects.air_regions(study)
+            ring_doc.removeObject(region.Name)
+            notched = _poly((-50, -50), (50, -50), (50, 50), (7, 50), (2, 6), (-3, 50), (-50, 50))
+            symcases.add_air_region(study, shape=notched)
+        assert top_is_surface(), step
+        ring, reason, _ = _ring(study, bar)
+        assert reason is None and ring is not None, step
+        assert _skin_texts(study, item) == [], step
+
+
+def test_skin_ring_of_a_cell_object_touched_by_part_of_a_copy(ring_doc):
+    """Four bars 40 x 8 turned by 90 degrees about the origin: the copy at -90 degrees lies against the first 8 mm of
+    the bar's bottom edge, a layer edge, so the contact ends inside it."""
+    bar = _poly((0, 0), (40, 0), (40, 8), (0, 8))
+    air = dict(Center=App.Vector(), Length=200, Width=200)
+    study, feats, _ = _skinned_group(
+        ring_doc, [("BarCell", bar, "Copper")], [symcases.rotate_rule(90, 4)], ["BarCell"], air=air
+    )
+    assert _ring(study, feats["BarCell"])[:2] == (None, "split")
+
+
+def test_skin_ring_of_a_smooth_cell_object(bar_study):
+    study, _, wire = bar_study  # a round wire r 2: smooth for a layer 1 mm deep
+    assert _ring(study, wire, 1.0)[:2] == (None, None)
+
+
+def test_skin_layer_quads_on_a_cornered_free_object_warns(motor):
+    """A free bar with corners: the free-object warning, unchanged, and nothing about its ring."""
+    bar = symcases.add_free(motor, "FreeBar", Part.makePlane(20, 10, App.Vector(120, 0, 0)), _steel(motor))
+    item = objects.make_skin_layer(motor, [(bar, "")])
+    item.QuadLayers = True
+    assert _skin_texts(motor, item) == [
+        f"Skin Layer {item.Label}: quad layers are not made on free objects of a Study with Symmetric Groups;"
+        f" {objects.display_name(bar)} gets graded triangles."
+    ]
 
 
 def test_air_grading_goes_to_the_free_job_of_its_air(motor):
@@ -478,7 +717,7 @@ def test_skin_ring_never_in_a_symmetric_job(motor):
     cell = _cell(motor)
     bar = symcases.add_free(motor, "FreeBar", Part.makePlane(20, 10, App.Vector(120, 0, 0)), _steel(motor))
     bodies = geometry.study_geometry(motor)[0] + objects.cell_bodies(motor)
-    assert validation.skin_ring(motor, cell, geometry.global_shape(cell), bodies, 6.0)[:2] == (None, "cell")
+    assert validation.skin_ring(motor, cell, geometry.global_shape(cell), bodies, 6.0)[:2] == (None, "deep")
     for body in (cell, bar):
         objects.make_skin_layer(motor, [(body, "")], 2.0).QuadLayers = True
     path = jobwriter.write_job(motor)
