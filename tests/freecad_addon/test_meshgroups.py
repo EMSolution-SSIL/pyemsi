@@ -2511,6 +2511,11 @@ class RefinementFieldsTest(unittest.TestCase):
 # job writer (ring_cell_job adds a ring only where a test forces one), meshed in this process (meshgroups.run)
 
 RING_NOTE = "Skin Layer {}: MAT_ID {} got no clean quad layers at its corners; meshed again with graded triangles"
+# the one note when the failure named no body (_ring_net, _free_net, gmsh's error): the rings of a group's cell
+UNNAMED_NOTE = (
+    "Skin Layer: the meshing failed without naming a body, so the quad layers at the corners of the body with them in"
+    " the cell of group {} were turned off; meshed again with graded triangles"
+)
 FIT_NOTE = "Skin Layer {}: MAT_ID {}: the quad-layer ring did not fit the meshed geometry; graded triangles instead"
 
 
@@ -2728,7 +2733,8 @@ def test_ring_refused_by_validate_falls_back_in_the_cell(cell_ring_doc, cell_spy
     cell_spy["passes"].clear()
     stats = mesh_stats(mesh_in_process(path))
     notes = capsys.readouterr().err
-    assert notes.count(RING_NOTE.format(item.Label, m)) == 1, notes
+    assert notes.count(UNNAMED_NOTE.format(group)) == 1, notes
+    assert "got no clean quad layers" not in notes, notes
     assert _passes(cell_spy, group) == [None, {group: [m]}]
     assert stats["quads"] == 0
     assert_like_today(stats["elements"], today["elements"])
@@ -2799,7 +2805,8 @@ def test_cell_failing_again_without_its_ring_shows_its_own_error(cell_ring_doc, 
         mesh_in_process(path)
     assert str(failed.value) == error
     notes = capsys.readouterr().err
-    assert notes.count(RING_NOTE.format(item.Label, m)) == 1, notes
+    assert notes.count(UNNAMED_NOTE.format(group)) == 1, notes  # the check's error names no body: not MAT_ID m's note
+    assert "got no clean quad layers" not in notes, notes
     assert _passes(cell_spy, group) == [None, {group: [m]}]
     cell_spy["passes"].clear()
     with pytest.raises(meshcommon.JobError) as failed:
@@ -2940,7 +2947,8 @@ def test_free_object_failing_beside_rings_turns_them_off(cell_ring_doc, cell_spy
     assert str(failed.value) == error
     notes = capsys.readouterr().err
     assert notes.count(ALONG_NOTE.format(item.Label, m)) == 1, notes
-    assert notes.count(RING_NOTE.format(item.Label, m)) == 1, notes
+    assert notes.count(UNNAMED_NOTE.format(group)) == 1, notes
+    assert "got no clean quad layers" not in notes, notes
     assert along_off == [None, {group: [m]}, {group: [m]}]
     assert _passes(cell_spy, group) == [None, None, {group: [m]}]
 

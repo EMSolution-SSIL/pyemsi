@@ -1868,6 +1868,31 @@ class Mesher2DTest(unittest.TestCase):
         assert_like_today(stats["elements"], today["elements"])
         self.assert_clean(stats)
 
+    def test_ring_restart_when_gmsh_names_no_body(self):
+        # gmsh fails once (FAIL_ONCE) and does not say which body: one note for the rings of both bars, no note blaming
+        # each MAT_ID
+        bars = [self.BAR_40, polygon([(-20, 15), (20, 15), (20, 25), (-20, 25)])]
+        bodies, rings = [], []
+        for m, bar in enumerate(bars, 1):
+            built = skinring.build([bar], 3.0)
+            write_outline(self.geo(f"vol_{m}.brep"), [bar])
+            write_ring(self.geo(f"skin_ring_1_{m}.brep"), built)
+            pieces = [{"corners": [list(to_plane(c, "XY")) for c in p.corners]} for p in built.pieces]
+            rings.append({"mat_id": m, "file": f"geometry/skin_ring_1_{m}.brep", "pieces": pieces})
+            bodies.append(self.body(m, f"Bar{m}", f"vol_{m}.brep", size=4.0))
+        write_rects(self.geo("air.brep"), [(-40, -25, 80, 75)])
+        air = {"name": "Air", "mat_id": 3, "file": "geometry/air.brep", "size": 8.0}
+        entry = dict(skin(mat_ids=(1, 2)), quads=True, ratio=1.2, along=0.0, ring=rings)
+        r = self.run_job(bodies, air=air, extra={"skin": [entry]}, patch=self.FAIL_ONCE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        note = (
+            "NOTE: Skin Layer: the meshing failed without naming a body, so the quad layers at the corners of all 2"
+            " bodies with them were turned off; meshed again with graded triangles"
+        )
+        self.assertEqual(r.stderr.count(note), 1, r.stderr)
+        self.assertNotIn("got no clean quad layers", r.stderr)
+        self.assertEqual(self.ring_stats()["quads"], 0)
+
     def test_ring_with_along_fails_first_to_no_along_then_to_triangles(self):
         r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), along=2.0, patch=self.INVERTED_TWICE)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -2019,7 +2044,13 @@ class Mesher2DTest(unittest.TestCase):
         # without the fix of the cut's counts gmsh cannot make a piece transfinite: the ring is turned off, not an error
         r = self.cut_item_job(patch="meshcommon.ring_counts = lambda ringed, tf_curves: None")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stderr.count(self.RING_NOTE), 1, r.stderr)
+        # gmsh's warning names a face, not a body: the one note, not MAT_ID 1's
+        note = (
+            "NOTE: Skin Layer: the meshing failed without naming a body, so the quad layers at the corners of the body"
+            " with them were turned off; meshed again with graded triangles"
+        )
+        self.assertEqual(r.stderr.count(note), 1, r.stderr)
+        self.assertNotIn(self.RING_NOTE, r.stderr)
         self.assertNotIn("ERROR", r.stderr)
         self.assertEqual(self.ring_stats()["quads"], 0)
 

@@ -21,7 +21,7 @@ from meshcommon import face_normal, plane_normal
 from meshcommon import air_items
 from meshcommon import AirFailed, PyramidsFailed
 from meshcommon import AlongFailed, along_note, along_again
-from meshcommon import RingFailed, ring_note, ring_again
+from meshcommon import RingFailed, ring_notes, ring_again
 from meshcommon import retry_note, _noted
 import meshfrozen
 import meshsym
@@ -1867,13 +1867,14 @@ def _ring_net(group, job):
     job["ring_off"]: a JobError, or gmsh's own Exception, raised while its cell is built, paired and meshed or while its
     copies are checked becomes RingFailed for every one of them not yet off, so _mesh_retried meshes the job again
     without them (graded triangles) before an error is shown: the pass without them gives it, if it was not theirs.
-    AlongFailed and RingFailed keep their own path; with no ring, or all off, every error passes through."""
+    The error names no ring, so the RingFailed is unnamed (one note for all). AlongFailed and RingFailed keep their own
+    path; with no ring, or all off, every error passes through."""
     rings = {m: e["name"] for m, e in _rings_on(group, job).items()}
     try:
         yield
     except Exception as err:
         if rings and (isinstance(err, JobError) or type(err) is Exception):
-            raise RingFailed(rings, group=group["name"]) from err
+            raise RingFailed(rings, group=group["name"], unnamed=True) from err
         raise
 
 
@@ -1891,7 +1892,7 @@ def _free_net(groups, job):
     JobError, or gmsh's own Exception, raised there becomes, for the first group that has one, AlongFailed for its
     ringed MAT_IDs with a size along the surface (above the first layer height, as meshcommon.along_sizes) not yet in
     job["along_off"], so the rings stay with the first layer height along the surface; once none is left, RingFailed
-    for the first group's rings not yet off. One group per pass: _mesh_retried turns them off and meshes the job
+    (unnamed: the error names no ring) for the first group's rings not yet off. One group per pass: _mesh_retried turns them off and meshes the job
     again, each pass turning something off. With no ring on, every error passes through."""
 
     def long(e):
@@ -1910,7 +1911,7 @@ def _free_net(groups, job):
                 raise AlongFailed(along, group=name) from err
         for name, on in rings:
             if on:
-                raise RingFailed({m: e["name"] for m, e in on.items()}, group=name) from err
+                raise RingFailed({m: e["name"] for m, e in on.items()}, group=name, unnamed=True) from err
         raise
 
 
@@ -2036,9 +2037,7 @@ def _mesh_retried(job_path, job, folder, build, dim):
             if not new:  # its ring is off already: meshing again would fail the same way
                 m, name = next(iter(failed.failed.items()))
                 raise JobError(ring_again(name, m)) from failed
-            for m, name in new.items():
-                if not failed.noted:
-                    _note(ring_note(name, m))
+            ring_notes(failed, new)
             off += list(new)
             extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
         terminal = gmsh.option.getNumber("General.Terminal")

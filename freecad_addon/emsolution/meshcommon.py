@@ -1399,7 +1399,7 @@ def mesh_with_fallback(dim, along=None, ringed=None):
                 raise AlongFailed(along) from exc
             rest = {m: name for m, name in ringed.items() if m not in along}
             if rest:
-                raise RingFailed(rest) from exc
+                raise RingFailed(rest, unnamed=True) from exc
             if not layers:
                 raise
             for f in layers:
@@ -1412,7 +1412,7 @@ def mesh_with_fallback(dim, along=None, ringed=None):
         gmsh.logger.stop()
     failed = [m for m in log if "cannot be meshed using the transfinite" in m]
     if failed and ringed:
-        raise RingFailed(ringed)
+        raise RingFailed(ringed, unnamed=True)
     if failed:
         raise JobError(failed[0].split(":", 1)[-1].strip() + "; it would not be structured")
     return log
@@ -1456,19 +1456,44 @@ def along_note(name, m):
 class RingFailed(Exception):
     """MAT_IDs with a quad-layer ring (job["ringed"]) got no clean quad layers, or their ring did not fit (noted: its
     note is given already): run meshes the job again from the start with them in job["ring_off"], so they get graded
-    triangles. failed: {MAT_ID: skin name}; group: the Symmetric Group whose cell job it is (its MAT_IDs are the
-    cell's own; meshgroups._mesh_retried keeps them in job["ring_off"] per group), None in an ordinary job."""
+    triangles. failed: {MAT_ID: skin name}; unnamed: the failure named no body, so failed is every ring there was (one
+    note for all, ring_unnamed_note, not one per MAT_ID); group: the Symmetric Group whose cell job it is (its MAT_IDs
+    are the cell's own; meshgroups._mesh_retried keeps them in job["ring_off"] per group), None in an ordinary job."""
 
-    def __init__(self, failed, noted=False, group=None):
+    def __init__(self, failed, noted=False, group=None, unnamed=False):
         super().__init__(", ".join(f"MAT_ID {m}" for m in failed))
         self.failed = dict(failed)
         self.noted = noted
         self.group = group
+        self.unnamed = unnamed
 
 
 def ring_note(name, m):
     """The note of a MAT_ID meshed again without its quad-layer ring (RingFailed)."""
     return f"Skin Layer {name}: MAT_ID {m} got no clean quad layers at its corners; meshed again with graded triangles"
+
+
+def ring_unnamed_note(n, group=None):
+    """The one note of n MAT_IDs meshed again without their quad-layer rings after a failure that named no body
+    (RingFailed's unnamed); group: the Symmetric Group whose cell they are in, None in an ordinary job."""
+    bodies = "the body" if n == 1 else f"all {n} bodies"
+    where = f" in the cell of group {group}" if group else ""
+    return (
+        f"Skin Layer: the meshing failed without naming a body, so the quad layers at the corners of {bodies} with"
+        f" them{where} were turned off; meshed again with graded triangles"
+    )
+
+
+def ring_notes(failed, new):
+    """Give the notes of a RingFailed whose MAT_IDs new ({MAT_ID: skin name}) are turned off now: none when noted
+    already, one for all of them when the failure named no body, else one per MAT_ID."""
+    if failed.noted:
+        return
+    if failed.unnamed:
+        _note(ring_unnamed_note(len(new), failed.group))
+        return
+    for m, name in new.items():
+        _note(ring_note(name, m))
 
 
 def ring_again(name, m):
@@ -1727,9 +1752,7 @@ def run(job_path, build, dim):
                 if not new:  # its ring is off already: meshing again would fail the same way
                     m, name = next(iter(failed.failed.items()))
                     raise JobError(ring_again(name, m)) from failed
-                for m, name in new.items():
-                    if not failed.noted:
-                        _note(ring_note(name, m))
+                ring_notes(failed, new)
                 off += list(new)
                 extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
             gmsh.finalize()  # a fresh gmsh: meshing again after the failure leaves the volumes empty
