@@ -1309,7 +1309,7 @@ class ItemPanel:
         self.fine = self.fine_distance = self.coarse = self.growth = self.limit = None
         self.limit_to = []
         self.far = self.far_hint = None
-        self.depth = self.per_depth = self.layer_depth = self.quads = None
+        self.depth = self.per_depth = self.layer_depth = self.ratio = self.layers = self.quads = None
         self.path_size = self.section_size = self.start_list = None
         self.start = (
             [(b, s) for b, subs in obj.StartFace for s in subs] if isinstance(obj.Proxy, objects.SweptBody) else []
@@ -1406,6 +1406,7 @@ class ItemPanel:
             self.depth and self.depth.valueChanged,
             self.per_depth and self.per_depth.valueChanged,
             self.layer_depth and self.layer_depth.valueChanged,
+            self.ratio and self.ratio.valueChanged,
             self.quads and self.quads.toggled,
             self.path_size and self.path_size.valueChanged,
             self.section_size and self.section_size.valueChanged,
@@ -1434,6 +1435,7 @@ class ItemPanel:
                 SkinDepth=self.depth.value(),
                 ElementsPerDepth=self.per_depth.value(),
                 LayerDepth=self.layer_depth.value(),
+                GrowthRatio=self.ratio.value(),
                 Frequency=_float_text(self.frequency, self.obj.Frequency),
                 Conductivity=_float_text(self.conductivity, self.obj.Conductivity),
                 RelativePermeability=_float_text(self.mu_r, self.obj.RelativePermeability),
@@ -1455,6 +1457,14 @@ class ItemPanel:
         layout.addRow("Elements per depth", self.per_depth)
         self.layer_depth = _factor_box(obj.LayerDepth)
         layout.addRow("Layer depth (× δ)", self.layer_depth)
+        self.ratio = _factor_box(obj.GrowthRatio)
+        self.ratio.setRange(1.0, 5.0)
+        self.ratio.setSingleStep(0.05)
+        self.ratio.setToolTip("Each layer is this many times as thick as the one before it. 1 = equal layers.")
+        layout.addRow("Growth ratio", self.ratio)
+        self.layers = QtWidgets.QLabel()
+        self.layers.setWordWrap(True)
+        layout.addRow(self.layers)
         self.quads = QtWidgets.QCheckBox("Quad layers" if study.Dimension == "2D" else "Prism layers")
         self.quads.setChecked(obj.QuadLayers)
         if study.Dimension != "2D":
@@ -1464,6 +1474,11 @@ class ItemPanel:
                 " triangles)."
             )
         layout.addRow(self.quads)
+        self.study_2d = study.Dimension == "2D"
+        for box in (self.depth, self.per_depth, self.layer_depth, self.ratio):
+            box.valueChanged.connect(self.update_layers)
+        self.quads.toggled.connect(self.update_layers)
+        self.update_layers()
         mu_r = obj.RelativePermeability
         if self.new and self.current:  # a material's permeability may be missing or not physical
             found = objects.body_mu_r(study, self.current[0][0])
@@ -1483,6 +1498,22 @@ class ItemPanel:
         form.addRow(self.calculate, self.depth_result)
         layout.addRow(box)
 
+    def update_layers(self, *_):
+        """The layers the mesher will make with the panel's values, as a line under the ratio."""
+        values = (self.depth.value(), self.per_depth.value(), self.layer_depth.value(), self.ratio.value())
+        flat = self.study_2d or (bool(self.current) and all(sub for _body, sub in self.current))
+        dimension = "2D" if flat else "3D"
+        if not all(v > 0 for v in values):
+            text = ""
+        elif not self.quads.isChecked():
+            text = "graded triangles: no layers" if flat else "graded tetrahedra: no layers"
+        else:
+            h = objects.skin_layer_heights(*values, dimension)
+            n = len(h)
+            last = h[-1] - (h[-2] if n > 1 else 0)
+            text = f"{n} layer{'s' if n > 1 else ''}: first {h[0]:.3g} mm, last {last:.3g} mm, reaching {h[-1]:.3g} mm"
+        self.layers.setText(text)
+
     def calculate_depth(self):
         inputs = [_float_text(edit, 0.0) for edit in (self.frequency, self.conductivity, self.mu_r)]
         if not all(v > 0 for v in inputs):
@@ -1496,6 +1527,8 @@ class ItemPanel:
         self.refs.clear()
         self.refs.addItems([objects.ref_label(b, f) for b, f in self.current])
         labels.set_refs(self.obj, self.current)
+        if self.layers is not None and self.quads is not None:
+            self.update_layers()
         if self.far_hint is not None:
             self.far_hint.setText(f"0 = the air's size ({objects.far_size(self.obj, 0, self.current):g} mm)")
 

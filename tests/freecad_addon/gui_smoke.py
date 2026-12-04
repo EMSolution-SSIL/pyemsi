@@ -254,6 +254,14 @@ def main():
     panel = opened.pop()
     assert panel.new and Gui.Control.activeDialog() and panel.current == [(doc.B, "")], panel.current
     assert panel.quads is not None and panel.quads.text() == "Prism layers", "no prism layers in a 3D Study"
+    assert panel.ratio.value() == 1.2, panel.ratio.value()
+    assert panel.layers.text() == "graded tetrahedra: no layers", panel.layers.text()  # the layers are off by default
+    panel.quads.setChecked(True)
+    assert panel.layers.text().startswith("4 layers: first "), panel.layers.text()
+    panel.ratio.setValue(1.0)
+    ratio_values = (panel.depth.value(), panel.per_depth.value(), panel.layer_depth.value(), 1.0)
+    n_layers = len(objects.skin_layer_heights(*ratio_values, study.Dimension))
+    assert panel.layers.text().startswith(f"{n_layers} layers"), (n_layers, panel.layers.text())
     skin_hint = "Select the conductors (whole bodies) in the 3D view or the tree; for a swept body, its section face."
     assert any(w.text().startswith(skin_hint) for w in panel.form.findChildren(QtWidgets.QLabel)), "no Skin Layer hint"
     panel.mu_r.setText("0")
@@ -266,10 +274,11 @@ def main():
     panel.calculate.click()
     assert panel.depth_result.text() == "δ = 2.69 mm", panel.depth_result.text()
     skin_tag = labels.tag_text(panel.obj, panel.unsaved())
-    assert skin_tag == "δ 2.69 mm, 2/δ, 3δ", skin_tag
+    assert skin_tag == "δ 2.69 mm, 2/δ, 3δ, quads", skin_tag
     assert panel.accept()
     (skin,) = objects.skin_layers(study)
     assert abs(skin.SkinDepth.Value - 2.69) < 0.01, skin.SkinDepth.Value
+    assert skin.GrowthRatio == 1.0, skin.GrowthRatio
     assert skin.Frequency == 1000 and skin.Conductivity == 3.5e7 and skin.References == [(doc.B, ("",))]
     skin_errors = [p.text for p in validation.errors(validation.validate(study)) if "Skin Layer" in p.text]
     assert not skin_errors, skin_errors
