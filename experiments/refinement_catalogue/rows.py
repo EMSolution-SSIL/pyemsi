@@ -3027,7 +3027,7 @@ def sa03():
 
 
 def sa04():
-    """A 2D bar 40 x 10 at size 4: sharp corners, so graded triangles whatever the size along the surface."""
+    """A 2D bar 40 x 10 at size 4, δ 1 with Quad layers, along 2: the quad-layer ring at its corners, long along."""
     doc, study, (bar,) = study_of("SA-04", "2D", [("Bar", cases.face(cases.rect(-20, -5, 20, 5)))])
     done(study, [bar], cases.fit_air(study, [bar], 50))
     along(skin(study, bar, depth=1), 2)
@@ -3169,8 +3169,10 @@ def sa_quads(folder, info):
 
 
 def sa04_extra(folder, info):
+    """Quads in the bar, and no Skin Layer note or Validate Skin Layer warning."""
     quads = info["types"].get("Quadrilateral 4", 0)
-    return quads == 0, f"quads: {quads}"
+    skin = [x for x in new_warnings(folder, "SA-04") if x.startswith("Skin Layer ")]
+    return quads > 0 and not info["notes"] and not skin, f"quads: {quads}; Skin Layer warnings: {len(skin)}"
 
 
 def sa05_extra(folder, info):
@@ -3229,7 +3231,7 @@ CASES += [
     ),
     (
         "SA-04",
-        "2D bar 40 x 10 (size 4), δ 1 with Quad layers, along 2: sharp corners, so graded triangles and today's count",
+        "2D bar 40 x 10 (size 4), δ 1 with Quad layers, along 2: the quad layers at its corners, long along the surface",
         sa04,
         "meshes",
         {"zoom": (-24, -8, 24, 8)},
@@ -3336,7 +3338,7 @@ AFTER.update(
         "SA-01d": sa_after(("Wire",), extra=sa_quads),
         "SA-02": sa_after(("Wire",), extra=sa_quads),
         "SA-03": sa_after(("WireA", "WireB"), extra=sa_quads),
-        "SA-04": sa_after(("Bar",), fewer=False, extra=sa04_extra),
+        "SA-04": sa_after(("Bar",), extra=sa04_extra),
         "SA-05": sa_after(("Wire",), extra=sa05_extra),
         "SA-06": sa_after(("Wire",), extra=sa06_extra),
         "SA-07a": sa_after(("Sphere",), dim=3, fewer=False, extra=sa_prisms),
