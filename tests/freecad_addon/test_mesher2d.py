@@ -1331,10 +1331,13 @@ class Mesher2DTest(unittest.TestCase):
 
     # ---- the size along the surface ("along" on a Skin Layer with quad layers): long, flat quads (2D)
 
-    def along_mesh(self, along=None, radius=20, half=False, write=None, depth=1.0, size=4.0, skins=()):
+    def along_mesh(
+        self, along=None, radius=20, half=False, write=None, depth=1.0, size=4.0, skins=(), job=None, patch=None
+    ):
         """Mesh a round wire of radius (the half above y = 0, in the air above it, when half; or the body that write
         makes) at body size in the air, with a Skin Layer with quad layers (δ depth, 2/δ, 3δ) and "along" unless None,
-        and skins after it. Returns (the run, the wire's 2D elements, their lowest minSICN, the wire's quads)."""
+        and skins after it; job: more job keys; patch: as run_job's. Returns (the run, the wire's 2D elements, their
+        lowest minSICN, the wire's quads)."""
         if write:
             write(self.geo("vol_1.brep"))
         else:
@@ -1344,8 +1347,8 @@ class Mesher2DTest(unittest.TestCase):
         entry = dict(skin(depth=depth), quads=True)
         if along is not None:
             entry["along"] = along
-        extra = {"skin": [entry, *skins]}
-        r = self.run_job([self.body(1, "Wire", "vol_1.brep", size=size)], air=air, extra=extra)
+        extra = {"skin": [entry, *skins], **(job or {})}
+        r = self.run_job([self.body(1, "Wire", "vol_1.brep", size=size)], air=air, extra=extra, patch=patch)
         self.assertEqual(r.returncode, 0, r.stderr)
         gmsh.initialize()
         try:
@@ -1434,6 +1437,76 @@ class Mesher2DTest(unittest.TestCase):
         self.assertEqual(along_sizes([e, dict(e, mat_ids=[1], along=0)], {1: 4.0, 2: 1.5}, {1, 2}), {2: 1.5})
         self.assertEqual(along_sizes([dict(e, quads=False)], {1: 4.0, 2: 1.5}, {1, 2}), {})
         self.assertEqual(along_sizes([dict(e, along=0.5)], {1: 4.0, 2: 1.5}, {1, 2}), {})
+
+    ALONG_NOTE = (
+        "NOTE: Skin Layer Skin: MAT_ID 1 got no clean layers with the size along the surface; meshed again without it"
+    )
+    # prints the job["along"] that the check after meshing sees
+    SEE_ALONG = "exec(%r)" % (
+        "real = meshcommon.check_along\n"
+        "def check_along(job, dim):\n"
+        "    print('ALONG', job.get('along'), file=sys.stderr)\n"
+        "    real(job, dim)\n"
+        "meshcommon.check_along = check_along\n"
+    )
+    # the check after meshing finds an inverted element once
+    INVERTED_ONCE = "exec(%r)" % (
+        "real = meshcommon._worst\n"
+        "def worst(dim, tags):\n"
+        "    meshcommon._worst = real\n"
+        "    return -0.1\n"
+        "meshcommon._worst = worst\n"
+    )
+    # the first pass fails on the size along the surface, the second on the air; each pass prints what it was given
+    ALONG_THEN_AIR = "exec(%r)" % (
+        "real = meshcommon.generate\n"
+        "calls = []\n"
+        "def generate(job, dim):\n"
+        "    calls.append(1)\n"
+        "    print('PASS', len(calls), job.get('along_off'), sorted(job.get('along', {})), file=sys.stderr)\n"
+        "    if len(calls) == 1:\n"
+        "        raise meshcommon.AlongFailed({1: 'Skin'})\n"
+        "    if len(calls) == 2:\n"
+        "        raise meshcommon.AirFailed('air')\n"
+        "    real(job, dim)\n"
+        "meshcommon.generate = generate\n"
+    )
+
+    def test_along_check_passes_a_clean_job(self):
+        r, _, _, _ = self.along_mesh(2, patch=self.SEE_ALONG)
+        self.assertIn("ALONG {1: 'Skin'}", r.stderr)
+        self.assertNotIn("meshed again", r.stderr)
+
+    def test_along_restart_when_gmsh_fails_the_quads(self):
+        today = self.along_mesh(0)[1]
+        r, elements, worst, quads = self.along_mesh(2, patch=self.FAIL_ONCE)
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+        self.assertNotIn("graded triangles instead", r.stderr)  # the fallback does not run with the long size
+        self.assertEqual(elements, today)
+        self.assertGreater(len(quads), 0)  # the second pass builds them
+        self.assertGreater(worst, 0)
+
+    def test_along_restart_on_inverted_element(self):
+        today = self.along_mesh(0)[1]
+        r, elements, _, quads = self.along_mesh(2, patch=self.INVERTED_ONCE)
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+        self.assertEqual(elements, today)
+        self.assertGreater(len(quads), 0)
+
+    def test_along_off_survives_the_air_restart(self):
+        today = self.along_mesh(0)[1]
+        r, elements, _, _ = self.along_mesh(2, patch=self.ALONG_THEN_AIR)
+        self.assertIn("PASS 1 None [1]", r.stderr)
+        self.assertIn("PASS 2 [1] []", r.stderr)
+        self.assertIn("PASS 3 [1] []", r.stderr)  # the air's restart keeps it
+        self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+        self.assertEqual(elements, today)
+
+    def test_along_off_key_in_job_is_today(self):
+        today = self.along_mesh(0)[1]
+        r, elements, _, _ = self.along_mesh(2, job={"along_off": [1]})
+        self.assertEqual(elements, today)
+        self.assertNotIn("meshed again", r.stderr)
 
     # ---- sliding motion: the fixed side goes to pre_geom2D.msh, the moving side to rotor_mesh2D.msh
 

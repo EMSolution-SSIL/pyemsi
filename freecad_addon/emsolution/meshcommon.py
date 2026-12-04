@@ -1176,19 +1176,23 @@ def slide_report(job):
     return lines
 
 
-def mesh_with_fallback(dim):
+def mesh_with_fallback(dim, along=None):
     """Mesh the current model to dimension dim. When gmsh cannot make apply_quad_layers' BoundaryLayer quads, mesh
     again with graded triangles instead; a transfinite face or volume that would fall back to unstructured is an error
-    (gmsh only warns). Returns gmsh's log of the meshing."""
+    (gmsh only warns). along: {MAT_ID: skin name} given the size along the surface (job["along"]): then the fallback
+    would leave them with that size and no layers, so AlongFailed is raised for all of them instead (gmsh does not say
+    which body failed). Returns gmsh's log of the meshing."""
     gmsh.logger.start()
     try:
         try:
             gmsh.model.mesh.generate(dim)
-        except Exception:
+        except Exception as exc:
             field = gmsh.model.mesh.field
             layers = [f for f in field.list() if field.getType(f) == "BoundaryLayer"]  # apply_quad_layers'
             if not layers:
                 raise
+            if along:
+                raise AlongFailed(along) from exc
             for f in layers:
                 field.remove(f)
             gmsh.model.mesh.clear()
@@ -1206,7 +1210,8 @@ def mesh_with_fallback(dim):
 def generate(job, dim):
     """Apply the user's mesh settings and mesh the current model to dimension dim (mesh_with_fallback). With swept
     bodies (job["swept_tags"], meshsweep.apply_swept) or prism layers (job["layer_tags"], meshlayers.apply_layers)
-    their hand-made mesh goes in first, see _mesh_swept."""
+    their hand-made mesh goes in first, see _mesh_swept. The bodies given the size along the surface are checked last
+    (check_along)."""
     for name, value in job.get("options", {}).items():  # the user's mesh settings
         gmsh.option.setNumber(name, value)
     gmsh.option.setNumber("Mesh.ElementOrder", 1)  # set last: the settings may not change it
@@ -1214,7 +1219,51 @@ def generate(job, dim):
     if job.get("swept_tags") or job.get("layer_tags"):
         _mesh_swept(job, dim)
     else:
-        mesh_with_fallback(dim)
+        mesh_with_fallback(dim, job.get("along"))
+    check_along(job, dim)
+
+
+class AlongFailed(Exception):
+    """MAT_IDs given the size along the surface (job["along"]) got no clean layers: run (and meshgroups._mesh_retried)
+    mesh the job again from the start with them in job["along_off"]. failed: {MAT_ID: skin name}; group: the
+    Symmetric Group whose cell job it is (its MAT_IDs are the cell's own), set by meshgroups._generate_cell."""
+
+    def __init__(self, failed, group=None):
+        super().__init__(", ".join(f"MAT_ID {m}" for m in failed))
+        self.failed = dict(failed)
+        self.group = group
+
+
+def along_note(name, m):
+    """The note of a MAT_ID meshed again without the size along the surface (AlongFailed)."""
+    return f"Skin Layer {name}: MAT_ID {m} got no clean layers with the size along the surface; meshed again without it"
+
+
+QUAD = 3  # gmsh's element type of the 4-node quadrangle
+
+
+def _worst(dim, tags):
+    """The lowest minSICN of the elements of the entities tags of dimension dim; inf when they have none."""
+    worst = math.inf
+    for t in tags:
+        for etags in gmsh.model.mesh.getElements(dim, t)[1]:
+            if len(etags):
+                worst = min(worst, min(gmsh.model.mesh.getElementQualities(list(etags), "minSICN")))
+    return worst
+
+
+def check_along(job, dim):
+    """After meshing: every MAT_ID of job["along"] ({MAT_ID: skin name}, the build's, with its entities in
+    job["along_tags"]) has its layers and no inverted element (minSICN at or below 0); else AlongFailed with every
+    MAT_ID that fails. 2D: each of its faces holds quads. 3D: nothing is recorded yet, so nothing fails."""
+    failed = {}
+    for m, name in job.get("along", {}).items():
+        tags = job.get("along_tags", {}).get(m, [])
+        layers = all(QUAD in gmsh.model.mesh.getElements(2, t)[0] for t in tags) if dim == 2 else True
+        if not layers or _worst(dim, tags) <= 0:
+            failed[m] = name
+    if failed:
+        raise AlongFailed(failed)
 
 
 def _mesh_swept(job, dim):
@@ -1374,7 +1423,10 @@ def run(job_path, build, dim):
         gmsh.model.add(job["model_name"])
         split = build(job, folder)
         retried = False
-        while True:  # at most once more without the pyramids pushed out and once more after a failed air mesh
+        kept = {"along_off": []}  # every later pass keeps the MAT_IDs whose size along the surface failed
+        # at most once more without the pyramids pushed out and once more after a failed air mesh; and once more for
+        # each failure of the size along the surface, not counted: a MAT_ID in along_off cannot fail again
+        while True:
             try:
                 generate(job, dim)
                 break
@@ -1387,11 +1439,17 @@ def run(job_path, build, dim):
                 retried = True
                 _note(retry_note("air", layers_only(job)))
                 extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
+            except AlongFailed as failed:
+                for m, name in failed.failed.items():
+                    _note(along_note(name, m))
+                kept["along_off"] += [int(m) for m in failed.failed]
+                extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
             gmsh.finalize()  # a fresh gmsh: meshing again after the failure leaves the volumes empty
             gmsh.initialize()
             gmsh.option.setNumber("General.Terminal", 1)
             with open(job_path, encoding="utf-8") as fh:
-                job = json.load(fh) | extra
+                job = json.load(fh) | kept | extra
+            job["bare"] = not job.get("air")  # as on the first pass
             gmsh.model.add(job["model_name"])
             split = build(job, folder)
         gmsh.option.setNumber("Mesh.MshFileVersion", MSH_VERSION)

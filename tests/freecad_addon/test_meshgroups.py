@@ -1450,6 +1450,100 @@ class GroupJobTest(unittest.TestCase):
         self.assertGreater(per_copy[0], 100)  # measured 160; 6 before the free faces were picked
         self.assertEqual(list(per_copy), [per_copy[0]] * 12)
 
+    # ---- the size along the surface ("along" on a Skin Layer with quad layers) in a cell
+
+    def along_wire_group(self, along=None):
+        """The group of test_quad_layers_on_a_cell_wire_copy: iron r 10..30 over 30 degrees (size 2) holding a round
+        wire r 3 at radius 20 (size 1.5), its skin 0.5 deep (first layer height 0.25) with quad layers and "along"
+        unless None; twelve copies."""
+        centre = (20 * math.cos(math.radians(15)), 20 * math.sin(math.radians(15)))
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            for name, cut in (("wire", False), ("iron", True)):
+                occ = gmsh.model.occ
+                disk = [(2, occ.addDisk(*centre, 0, 3, 3))]
+                if cut:
+                    occ.cut(add_sector(10, 30, 0, 30), disk)
+                occ.synchronize()
+                gmsh.write(self.geo(f"{name}.brep"))
+                gmsh.clear()
+        finally:
+            gmsh.finalize()
+        skin = dict(self.skin(1, 0.5), quads=True)
+        if along is not None:
+            skin["along"] = along
+        return self.two_cell_group("wire.brep", "iron.brep", self.TWELVE, [skin], size=1.5, iron_size=2.0)
+
+    @staticmethod
+    def copper(mesh):
+        """(elements, quads per copy, lowest minSICN) of the wires of the copies (part Copper, MAT_ID 4)."""
+        xyz, found = read_mesh(mesh)
+        centroids = xyz[found[3]].mean(axis=1)  # gmsh type 3: the 4-node quads, only in the wires
+        per_copy = np.bincount((np.degrees(np.arctan2(centroids[:, 1], centroids[:, 0])) % 360 // 30).astype(int))
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(mesh)
+            tags = [
+                t
+                for e in gmsh.model.getEntitiesForPhysicalGroup(2, 4)
+                for ts in gmsh.model.mesh.getElements(2, e)[1]
+                for t in ts
+            ]
+            worst = min(gmsh.model.mesh.getElementQualities(tags, "minSICN"))
+        finally:
+            gmsh.finalize()
+        return len(tags), list(per_copy), worst
+
+    ALONG_NOTE = (
+        "NOTE: Skin Layer Skin: MAT_ID 1 got no clean layers with the size along the surface; meshed again without it"
+    )
+
+    def test_along_in_a_cell_2d(self):
+        today, _, _ = self.copper(self.meshed([self.along_wire_group(0)]))
+        mesh = self.meshed([self.along_wire_group(1.0)])  # 4 x the first layer height
+        self.assertEqual(mesh_check(mesh, [10, 30])[1:], (0, 0))  # the copies still fit
+        self.assertNotIn("meshed again", self.result.stderr)
+        elements, per_copy, worst = self.copper(mesh)
+        self.assertLess(elements, today)
+        self.assertGreater(per_copy[0], 0)
+        self.assertEqual(per_copy, [per_copy[0]] * 12)
+        self.assertGreater(worst, 0)
+
+    def test_along_restart_reaches_the_cell_2d(self):
+        # the check after meshing finds an inverted element in the cell once: the job is meshed again, without it
+        once = "import meshcommon; exec(%r)" % (
+            "real = meshcommon._worst\n"
+            "def worst(dim, tags):\n"
+            "    meshcommon._worst = real\n"
+            "    return -0.1\n"
+            "meshcommon._worst = worst\n"
+        )
+        today = self.copper(self.meshed([self.along_wire_group(0)]))
+        mesh = self.meshed([self.along_wire_group(1.0)], patch=once)
+        self.assertEqual(self.result.stderr.count(self.ALONG_NOTE), 1, self.result.stderr)
+        self.assertEqual(mesh_check(mesh, [10, 30])[1:], (0, 0))
+        elements, per_copy, worst = self.copper(mesh)
+        # the counts of today's mesh; its quality differs a little on a second pass in the same process (0.404 against
+        # 0.399, measured 2026-12-04), while a cell job given "along_off" from the start matches today exactly
+        self.assertEqual((elements, per_copy), today[:2])
+        self.assertGreater(worst, 0)
+
+    def test_along_on_a_free_object_is_today_2d(self):
+        # a free round wire in the bore: the copies are meshed apart, so it keeps today's grading (no long size)
+        write_disc(self.geo("wire.brep"), 5)
+        write_rects(self.geo("air_region.brep"), (-30, -30, 60, 60))
+        air = {"name": "Air", "mat_id": 30, "file": "geometry/air_region.brep", "size": 6.0}
+
+        def wire_elements(along):
+            wire = {"mat_id": 21, "name": "Wire", "file": "geometry/wire.brep", "size": 2.0}
+            entry = dict(self.skin(21, 0.5), quads=True, along=along)
+            free = {"side": "fixed", "job": {"bodies": [wire], "sizes": [], "air": air, "skin": [entry]}}
+            return groups(self.meshed([self.sector_group((10, 20, 0, 30), self.TWELVE, self.IRON)], free=[free]))[21]
+
+        self.assertEqual(wire_elements(2.0), wire_elements(0))
+
     def test_skin_on_a_cell_conductor_facing_the_air_3d(self):
         # The cell: an iron block z 0..5 under a conductor block z 5..8 (both size 1), copied once 30 mm along x. The
         # conductor's top face (z 8) faces the free side ("faces"); its bottom is its real surface in the cell job.

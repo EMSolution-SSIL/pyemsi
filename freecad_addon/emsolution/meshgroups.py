@@ -20,6 +20,7 @@ from meshcommon import _field, add_to_background
 from meshcommon import face_normal, plane_normal
 from meshcommon import air_items
 from meshcommon import AirFailed, PyramidsFailed
+from meshcommon import AlongFailed, along_note
 from meshcommon import retry_note, _noted
 import meshfrozen
 import meshsym
@@ -576,9 +577,10 @@ LAYER_KEYS = ("layer_tags", "layer_hidden", "layered", "layer_seams")  # meshlay
 def _with_swept(group, built):
     """group, its cell job given the hand-made mesh of its swept cells and the prism layers of its cells that
     build(built) made (meshsweep.apply_swept's swept_tags and swept_add, meshlayers.apply_layers's LAYER_KEYS): build
-    works on a copy of the job, and generate needs them. They are the same objects: the add closures read the lists
-    of the built job, which _layer_seams fills. A swept entry left without its mesh would be meshed in tetrahedra,
-    silently: that is refused (a layered cell may fall back, with a note)."""
+    works on a copy of the job, and generate needs them; also the MAT_IDs given the size along the surface ("along",
+    "along_tags"), for its check. They are the same objects: the add closures read the lists of the built job, which
+    _layer_seams fills. A swept entry left without its mesh would be meshed in tetrahedra, silently: that is refused (a
+    layered cell may fall back, with a note)."""
     swept = group["job"].get("swept", [])
     made, count = len(built.get("swept_tags", [])), 0
     for entry in swept:
@@ -591,6 +593,8 @@ def _with_swept(group, built):
     carried = {"swept_tags": built["swept_tags"], "swept_add": built["swept_add"]} if swept else {}
     if built.get("layer_tags"):
         carried.update({k: built[k] for k in LAYER_KEYS}, swept_add=built["swept_add"])
+    if built.get("along"):  # for meshcommon.check_along after generate
+        carried.update(along=built["along"], along_tags=built["along_tags"])
     return dict(group, job=dict(group["job"], **carried)) if carried else group
 
 
@@ -744,6 +748,9 @@ def _generate_cell(group, job, dim, late=None):
     settings["swept_group"] = group["name"]  # a failure around its swept cells names the group, not the air
     try:
         generate(settings, dim)
+    except AlongFailed as failed:
+        failed.group = group["name"]  # its MAT_IDs are the cell's own: _mesh_retried keeps them per group
+        raise
     except Exception as err:
         if type(err) is not Exception:
             raise
@@ -777,8 +784,12 @@ def mesh_cell(group, job, folder, build, dim, slide=None):
     """Mesh the cell of a group in a model of its own (removed at the end) and copy it by the group's transforms.
     Returns Copied: the joined nodes V, the elements of each (row, copy), the cell boundary patches that land on an
     excitation, copied with their copy, whether the cell reaches the sliding interface slide, the contact table of the
-    group and the area its copies must share (_expected_area)."""
+    group and the area its copies must share (_expected_area). The cell MAT_IDs whose size along the surface failed on
+    an earlier pass (job["along_off"]: {group name: [MAT_IDs]}, _mesh_retried's) go to the cell job before its build."""
     contacts = None
+    off = job.get("along_off", {}).get(group["name"])
+    if off:
+        group = dict(group, job=dict(group["job"], along_off=off))
     gmsh.model.add(f"cell_{group['name']}")
     try:
         if len(group["transforms"]) > 1 or len(group["cells"]) > 1:
@@ -1918,11 +1929,14 @@ def mesh(job, folder, build, dim):
 def _mesh_retried(job_path, job, folder, build, dim):
     """mesh, on the current model, as meshcommon.run generates: around swept cells gmsh may fail with the pyramids'
     apex pushed out (meshed again without) or fail on the air (its result differs from run to run: meshed once more),
-    each time on a fresh gmsh and the job read anew. At most three passes. Returns (job, Model). The notes are in the
-    prism layers' words when the groups have prism layers and no swept cell."""
+    each time on a fresh gmsh and the job read anew. At most three passes, and one more for each failure of the size
+    along the surface (meshcommon.AlongFailed, not counted: its cell MAT_IDs stay in job["along_off"], per group, for
+    every later pass, and cannot fail again). Returns (job, Model). The notes are in the prism layers' words when the
+    groups have prism layers and no swept cell."""
     groups = [g["job"] for g in job["symmetric"]["groups"]]
     layers = not any(g.get("swept") for g in groups) and any(e.get("quads") for g in groups for e in g.get("skin", []))
     retried = False
+    kept = {"along_off": {}}  # {group name: [cell MAT_IDs]}: their size along the surface failed
     while True:
         try:
             return job, mesh(job, folder, build, dim)
@@ -1935,12 +1949,17 @@ def _mesh_retried(job_path, job, folder, build, dim):
             retried = True
             _note(retry_note("air", layers))
             extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
+        except AlongFailed as failed:
+            for m, name in failed.failed.items():
+                _note(along_note(name, m))
+            kept["along_off"].setdefault(failed.group, []).extend(int(m) for m in failed.failed)
+            extra = {k: job[k] for k in ("optimize_pyramids",) if k in job}
         terminal = gmsh.option.getNumber("General.Terminal")
         gmsh.finalize()  # a fresh gmsh: meshing again after the failure leaves the volumes empty
         gmsh.initialize()
         gmsh.option.setNumber("General.Terminal", terminal)
         with open(job_path, encoding="utf-8") as fh:
-            job = json.load(fh) | extra
+            job = json.load(fh) | kept | extra
         gmsh.model.add(job["model_name"])
 
 

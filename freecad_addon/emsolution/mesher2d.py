@@ -180,12 +180,16 @@ def build(job, folder):
     apart = job.get("copies_apart", False)  # set by meshgroups.mesh_free
     bare = job.get("bare", False)  # set by meshcommon.run: no air around the bodies
     skins = job.get("skin", [])
-    curves = quad_layer_curves(skins, body_faces, recombined, skin_faces, bare)  # {MAT_ID: layer curves}
+    curves = {}  # {MAT_ID: layer curves}, looked for only when a skin has a size along the surface
+    if any(e.get("along", 0) > 0 for e in skins):
+        curves = quad_layer_curves(skins, body_faces, recombined, skin_faces, bare)
     along = {} if apart else along_sizes(skins, sizes, curves, job.get("along_off", ()))  # {MAT_ID: long size}
     picks += skin_refinements(skins, sizes, skin_faces, along)  # graded skins of conductors
     picks += cut_refinements(skins, along, sizes, body_faces, curves)  # the first layer height on cuts
     facet_notes(skins, along, curves)
-    job["along"] = {m: next(e["name"] for e in skins if m in e["mat_ids"]) for m in along}  # for the check after
+    # for the check after meshing (meshcommon.check_along): their skin's name and their faces
+    job["along"] = {m: next(e["name"] for e in skins if m in e["mat_ids"]) for m in along}
+    job["along_tags"] = {m: list(body_faces[m]) for m in along}
     job["refine_fields"] = apply_refinements(picks, body_faces, 2, sliding_air, apart, bare)  # (entry, Distance field)
     apply_quad_layers(job.get("skin", []), body_faces, recombined, skin_faces, bare)  # quads in the smooth skins
     job["air_grading_fields"] = apply_air_grading(
