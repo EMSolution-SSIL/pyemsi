@@ -3,7 +3,9 @@
 The body's layer curves are moved inward by the layer depth. Between the surface and that inset lies one piece per
 layer curve, bounded by the curve, its inset and a line at each end: the mitre at a corner, the common normal at a
 smooth joint, a piece of the cut where the layer curves end at a cut. Plain geometry on coordinates: this module
-imports neither FreeCAD nor gmsh (Validate and the mesher both use it)."""
+imports neither FreeCAD nor gmsh. Validate builds the ring with it (build, layer_heights for its "steps" refusal), the
+job writer and Validate take an arc's angle from arc_sweep, and the mesher (meshcommon.ring_steps) and the Skin Layer
+panel's readout (objects.skin_layer_heights) count the layers with layer_heights."""
 
 import math
 from dataclasses import dataclass
@@ -16,6 +18,7 @@ ANGLE_TOL = 1e-9  # deg: so that exactly 30 degrees passes
 CLEAR = 1e-6  # times the outline's largest extent: curves closer than this are touching (as gmsh/OCC see them)
 SHARP_TURN = 150.0  # deg: the most the outline may turn at a corner between two layer curves
 CUT_ANGLE = 30.0  # deg: the least angle at which a cut may meet the surface
+LAYER_TOL = 1e-9  # relative: a sum of layer steps this much above the layer depth still fits (meshcommon.LAYER_TOL)
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,18 @@ class RingError(ValueError):
         self.reason = reason
 
 
+def layer_heights(first, total, ratio):
+    """The cumulative heights in mm of the quad layers that fit in the layer depth total in 2D, yielded one by one:
+    gmsh adds steps first * ratio**k while the sum stays within total, so none when first is already higher. A sum on
+    total counts: the mesher gives gmsh a Thickness LAYER_TOL above it and the swept steps (meshsweep) stop LAYER_TOL
+    below it, so this tolerance keeps the count what gmsh builds."""
+    height, step = 0.0, first
+    while height + step <= total * (1 + LAYER_TOL):
+        height += step
+        yield height
+        step *= ratio
+
+
 def _sub(a, b):
     return (a[0] - b[0], a[1] - b[1])
 
@@ -79,7 +94,7 @@ def _angle(c, p):
     return math.atan2(p[1] - c[1], p[0] - c[0])
 
 
-def _sweep(seg):
+def arc_sweep(seg):
     """The angle an arc sweeps from start to end in its direction, in (0, 2 pi]."""
     a0, a1 = _angle(seg.centre, seg.start), _angle(seg.centre, seg.end)
     d = ((a1 - a0) if seg.ccw else (a0 - a1)) % (2 * math.pi)
@@ -100,7 +115,7 @@ def _split(seg):
     """A layer arc of more than MAX_SWEEP as even arcs of at most that; anything else as itself."""
     if seg.kind != "arc" or not seg.layer:
         return [seg]
-    total = _sweep(seg)
+    total = arc_sweep(seg)
     n = math.ceil(total / MAX_SWEEP - 1e-9)
     if n <= 1:
         return [seg]
@@ -161,12 +176,12 @@ def _on(seg, p):
         return -1e-9 <= s <= 1 + 1e-9
     a0, a = _angle(seg.centre, seg.start), _angle(seg.centre, p)
     d = ((a - a0) if seg.ccw else (a0 - a)) % (2 * math.pi)
-    return d <= _sweep(seg) + 1e-9 or d >= 2 * math.pi - 1e-9
+    return d <= arc_sweep(seg) + 1e-9 or d >= 2 * math.pi - 1e-9
 
 
 def _arc_points(seg, n):
     """The arc seg's start, n - 1 evenly spaced points along it, and its end."""
-    total, r, a0 = _sweep(seg), math.dist(seg.start, seg.centre), _angle(seg.centre, seg.start)
+    total, r, a0 = arc_sweep(seg), math.dist(seg.start, seg.centre), _angle(seg.centre, seg.start)
     step = (1.0 if seg.ccw else -1.0) * total / n
     mid = [
         (seg.centre[0] + r * math.cos(a0 + step * k), seg.centre[1] + r * math.sin(a0 + step * k)) for k in range(1, n)
@@ -182,8 +197,8 @@ def _points(seg, most=math.inf):
     r, step = math.dist(seg.start, seg.centre), SAMPLE
     if most < r:
         step = min(step, 2 * math.acos(1 - most / r))
-    n = max(1, math.ceil(_sweep(seg) / step))
-    return _arc_points(seg, n), r * (1 - math.cos(_sweep(seg) / n / 2))
+    n = max(1, math.ceil(arc_sweep(seg) / step))
+    return _arc_points(seg, n), r * (1 - math.cos(arc_sweep(seg) / n / 2))
 
 
 def _point_segment(p, a, b):
@@ -259,8 +274,8 @@ def _inset(seg, qs, qe, clear):
 def build(loops, depth):
     """The ring of the outline loops (each closed, the body on its left, consecutive segments sharing end points)
     moved inward by depth. Raises RingError for a corner sharper than 30 degrees, three layer curves in a point or a
-    line of no length ("sharp"), an inward arc no larger than depth ("radius"), a cut meeting the surface at less than 30 degrees
-    ("cut"), and an inset that crosses itself, another inset or the outline ("deep")."""
+    line of no length ("sharp"), an inward arc no larger than depth ("radius"), a cut meeting the surface at less than
+    30 degrees ("cut"), and an inset that crosses itself, another inset or the outline ("deep")."""
     loops = [[part for seg in loop for part in _split(seg)] for loop in loops]
     xs = [p[0] for loop in loops for seg in loop for p in (seg.start, seg.end)]
     ys = [p[1] for loop in loops for seg in loop for p in (seg.start, seg.end)]

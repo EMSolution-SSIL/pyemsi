@@ -7,6 +7,11 @@ import sys
 
 import gmsh
 
+try:
+    import skinring  # the mesher process finds its neighbours by bare name
+except ImportError:  # imported as emsolution.meshcommon, as the tests do
+    from . import skinring
+
 
 class JobError(Exception):
     pass
@@ -15,8 +20,8 @@ class JobError(Exception):
 FIELD_LISTS = {0: "PointsList", 1: "CurvesList", 2: "SurfacesList", 3: "VolumesList"}
 # a skin's steps whose sum lands on its layer depth make the last layer: gmsh gets a Thickness this much (relative)
 # above the depth, and the swept steps stop this much below it, so the float rounding of the sum cannot add or drop a
-# layer. objects.skin_layer_heights ("2D") counts with the same tolerance (measured on gmsh 4.15, 2026-12-04)
-LAYER_TOL = 1e-9
+# layer. skinring.layer_heights counts with the same tolerance (measured on gmsh 4.15, 2026-12-04)
+LAYER_TOL = skinring.LAYER_TOL
 
 
 def apply_size_fields(by_size):
@@ -365,12 +370,9 @@ def apply_quad_layers(entries, body_tags, recombined=(), faces=None, bare=False,
 
 def ring_steps(depth, per_depth, layer, ratio):
     """The cumulative heights of a ring's quad layers as fractions of the layer depth (layer * depth), the last 1.0:
-    as many steps depth / per_depth * ratio**k as the 2D rule of objects.skin_layer_heights counts, scaled to end on
-    the inset. [] when the first step is already higher than the layer depth: that body gets no ring."""
-    total, step, out = layer * depth, depth / per_depth, []
-    while (out[-1] if out else 0.0) + step <= total * (1 + LAYER_TOL):
-        out.append((out[-1] if out else 0.0) + step)
-        step *= ratio
+    as many steps depth / per_depth * ratio**k as skinring.layer_heights counts, scaled to end on the inset. [] when
+    the first step is already higher than the layer depth: that body gets no ring."""
+    out = list(skinring.layer_heights(depth / per_depth, layer * depth, ratio))
     return [h / out[-1] for h in out]
 
 

@@ -4,7 +4,7 @@ import json
 import math
 import re
 
-from . import symmetry
+from . import skinring, symmetry
 
 # Gmsh algorithm numbers; the first entry is the default
 ALGORITHMS_2D = {"Frontal-Delaunay": 6, "Delaunay": 5, "MeshAdapt": 1, "Automatic": 2}
@@ -1128,10 +1128,9 @@ def skin_depth(frequency, conductivity, mu_r):
 
 def skin_layer_heights(depth, per_depth, layer, ratio, dimension):
     """The cumulative heights in mm of the quad or prism layers of a Skin Layer, as the mesher makes them. "3D" mirrors
-    meshlayers.heights (copied: this module must not import the mesher): at least one, the last exactly layer * depth.
-    "2D": gmsh adds steps depth / per_depth * ratio**k while the sum stays within layer * depth; none when the first
-    step is already higher. A sum on layer * depth counts: the mesher gives gmsh a Thickness 1e-9 (meshcommon.LAYER_TOL)
-    above it and the swept steps stop 1e-9 below it, so the same tolerance here keeps the count what gmsh builds."""
+    meshlayers.heights (copied: this module must not import the mesher, which imports gmsh): at least one, the last
+    exactly layer * depth. "2D": skinring.layer_heights, which the mesher uses too (meshcommon.ring_steps): steps
+    depth / per_depth * ratio**k while the sum stays within layer * depth; none when the first step is already higher."""
     total, step, out = layer * depth, depth / per_depth, []
     if dimension == "3D":
         while not out or out[-1] < total:
@@ -1140,10 +1139,7 @@ def skin_layer_heights(depth, per_depth, layer, ratio, dimension):
         if len(out) > 1 and total - out[-2] <= out[-1] - total:
             out.pop()
         return [h * total / out[-1] for h in out]
-    while (out[-1] if out else 0.0) + step <= total * (1 + 1e-9):  # 1e-9: meshcommon.LAYER_TOL, see above
-        out.append((out[-1] if out else 0.0) + step)
-        step *= ratio
-    return out
+    return list(skinring.layer_heights(step, total, ratio))
 
 
 def skin_along_text(first, along):

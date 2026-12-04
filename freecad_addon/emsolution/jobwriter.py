@@ -6,7 +6,7 @@ import os
 
 import Part
 
-from . import airshapes, geometry, objects, sides, sweeps, validation
+from . import airshapes, geometry, objects, sides, skinring, sweeps, validation
 from .geometry import global_shape
 
 
@@ -483,8 +483,7 @@ def _ring_entry(folder, ring, to_3d, mat_id, name):
         if seg.kind == "arc":
             (cx, cy), r = seg.centre, math.dist(seg.start, seg.centre)
             a0 = math.atan2(seg.start[1] - cy, seg.start[0] - cx)
-            a1 = math.atan2(seg.end[1] - cy, seg.end[0] - cx)
-            sweep = ((a1 - a0) if seg.ccw else (a0 - a1)) % (2 * math.pi)  # below pi: skinring splits longer arcs
+            sweep = skinring.arc_sweep(seg)  # below pi: skinring splits longer arcs
             mid = a0 + (sweep / 2 if seg.ccw else -sweep / 2)
             middle = to_3d((cx + r * math.cos(mid), cy + r * math.sin(mid)))
             edges.append(Part.Arc(to_3d(seg.start), middle, to_3d(seg.end)).toShape())

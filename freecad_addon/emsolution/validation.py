@@ -1210,7 +1210,7 @@ def skin_ring(study, body, shape, bodies, depth, first=0.0, known=None):
     edges = layer_edges(study, body, shape, bodies, known)
     if not _sharp(study, body, shape, bodies, depth, edges):
         return None, None, to_3d
-    if first > depth * (1 + 1e-9):  # meshcommon.ring_steps makes no step
+    if next(skinring.layer_heights(first, depth, 1.0), None) is None:  # no step fits (the ratio does not matter)
         return None, "steps", to_3d
     if not all(_ring_curve(e) for e, _ in edges):
         return None, "curve", to_3d
@@ -1429,10 +1429,7 @@ def _loop_area(loop):
         area += 0.5 * (s.start[0] * s.end[1] - s.end[0] * s.start[1])
         if s.kind == "arc":
             r = math.dist(s.start, s.centre)
-            a0 = math.atan2(s.start[1] - s.centre[1], s.start[0] - s.centre[0])
-            a1 = math.atan2(s.end[1] - s.centre[1], s.end[0] - s.centre[0])
-            sweep = ((a1 - a0) if s.ccw else (a0 - a1)) % (2 * math.pi)
-            sweep = sweep if sweep > 1e-12 else 2 * math.pi  # a whole circle
+            sweep = skinring.arc_sweep(s)  # 2 pi for a whole circle
             piece = 0.5 * r * r * (sweep - math.sin(sweep))
             area += piece if s.ccw else -piece
     return area
