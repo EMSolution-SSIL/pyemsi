@@ -3225,6 +3225,87 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(self.ring_of(bar)[:2], (None, "period"))
         self.assertIn(f"Skin Layer {item.Label}: Bar {validation.RING_REASONS['period']}", self.skin_texts(item))
 
+    def ring_mat_ids(self):
+        """{body name: MAT_ID} of the bodies whose ring is in the job."""
+        job = self.read_job()
+        names = {b["mat_id"]: b["name"] for b in job["bodies"]}
+        return {names[r["mat_id"]]: r["mat_id"] for s in job["skin"] for r in s.get("ring", [])}
+
+    def test_validate_ring_split_by_another_bodys_corner(self):
+        """A block 10 x 8 against the middle of the bar's right side: its corners split that side, so the bar gets no
+        ring; the block's own side is whole, so it gets its ring."""
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10, App.Vector(-20, -5, 0)))
+        block = self.shape_body("Block", Part.makePlane(10, 8, App.Vector(20, -4, 0)))
+        self.air_around()
+        item = objects.make_skin_layer(self.study, [(bar, ""), (block, "")], 1.0)
+        item.QuadLayers = True
+        self.assertEqual(self.ring_of(bar)[:2], (None, "split"))
+        ring, reason, _ = self.ring_of(block)
+        self.assertIsNone(reason)
+        self.assertEqual(len(ring.pieces), 4)
+        self.assertEqual(self.skin_texts(item), [f"Skin Layer {item.Label}: Bar {validation.RING_REASONS['split']}"])
+        self.assertEqual(list(self.ring_mat_ids()), ["Block"])
+
+    def test_validate_rings_of_bodies_touching_corner_to_corner(self):
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10, App.Vector(-20, -5, 0)))
+        block = self.shape_body("Block", Part.makePlane(10, 10, App.Vector(20, 5, 0)))
+        self.air_around()
+        item = objects.make_skin_layer(self.study, [(bar, ""), (block, "")], 1.0)
+        item.QuadLayers = True
+        self.assertFalse(self.skin_texts(item))
+        self.assertEqual(sorted(self.ring_mat_ids()), ["Bar", "Block"])
+
+    def test_validate_ring_with_a_tiny_edge(self):
+        """An edge far below the tolerance in the bar's outline is no curve of its ring (and no crash)."""
+        self.make_2d_study()
+        vs = [App.Vector(x, y, 0) for x, y in ((-20, -5), (20, -5), (20, 5), (20, 5 + 5e-8), (-20, 5))]
+        edges = [Part.LineSegment(vs[k], vs[(k + 1) % 5]).toShape() for k in range(5)]
+        bar = self.shape_body("Bar", Part.Face(Part.Wire(edges)))
+        self.assertEqual(len(bar.Shape.Edges), 5)
+        self.air_around()
+        item = self.quad_skin(bar)
+        ring, reason, _ = self.ring_of(bar)
+        self.assertIsNone(reason)
+        self.assertEqual(len(ring.pieces), 4)
+        self.assertFalse(self.skin_texts(item))
+
+    def test_validate_ring_only_for_the_first_ticked_layer(self):
+        """Of two ticked Skin Layers on a bar 10 thick, one 6 mm deep (too deep for a ring): only the first ticked one
+        decides the ring and warns, in either order, as the job writer does."""
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10, App.Vector(-20, -5, 0)))
+        self.air_around()
+        refused = f"Bar {validation.RING_REASONS['deep']}"
+        for deep_first in (False, True):
+            with self.subTest(deep_first=deep_first):
+                items = []
+                for deep in (deep_first, not deep_first):
+                    items.append(self.quad_skin(bar))
+                    items[-1].LayerDepth = 6.0 if deep else 3.0
+                texts, rings = self.problems(), self.ring_mat_ids()
+                deep = (items[0] if deep_first else items[1]).Label
+                for x in items:
+                    self.doc.removeObject(x.Name)
+                self.doc.recompute()
+                said = [t for t in texts if t.startswith("Skin Layer ") and t.endswith("graded triangles.")]
+                self.assertEqual(said, [f"Skin Layer {deep}: {refused}"] if deep_first else [], texts)
+                self.assertEqual(list(rings), [] if deep_first else ["Bar"])
+
+    def test_validate_ring_whose_first_layer_is_higher_than_its_depth(self):
+        self.make_2d_study()
+        bar = self.shape_body("Bar", Part.makePlane(40, 10, App.Vector(-20, -5, 0)))
+        self.air_around()
+        item = self.quad_skin(bar)
+        item.ElementsPerDepth = 0.2  # a first layer of 5 mm in a 3 mm layer
+        self.assertEqual(
+            validation.skin_ring(self.study, bar, geometry.global_shape(bar), self.meshed_bodies(), 3.0, 5.0)[:2],
+            (None, "steps"),
+        )
+        self.assertIn(f"Skin Layer {item.Label}: Bar {validation.RING_REASONS['steps']}", self.skin_texts(item))
+        self.assertEqual(self.ring_mat_ids(), {})
+
     def test_validate_smooth_body_unchanged(self):
         self.make_2d_study()
         wire = self.disk("Wire", 5)
@@ -3310,13 +3391,13 @@ class StudyTest(unittest.TestCase):
         bar = self.shape_body("Bar", Part.makePlane(40, 10))
         self.air_around()
         first = objects.make_skin_layer(self.study, [(bar, "")], 1.0)
-        second, third = self.quad_skin(bar), self.quad_skin(bar)
+        for _ in range(2):  # the second and the third, ticked
+            self.quad_skin(bar)
         skins = self.read_job()["skin"]
         self.assertEqual(["ring" in s for s in skins], [False, True, False])
         self.assertEqual(skins[1]["ring"][0]["file"], "geometry/skin_ring_2_1.brep")
         first.QuadLayers = True
         self.assertEqual(["ring" in s for s in self.read_job()["skin"]], [True, False, False])
-        self.assertTrue(second.QuadLayers and third.QuadLayers)
 
     def assert_no_ring(self, quads=True):
         """The job's one skin entry is today's (no "ring" key) and no ring file is written."""

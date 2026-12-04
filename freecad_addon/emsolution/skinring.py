@@ -9,7 +9,8 @@ import math
 from dataclasses import dataclass
 
 MAX_SWEEP = math.radians(120)  # longer arcs are split evenly into pieces of at most this
-SAMPLE = math.radians(5)  # arcs are sampled at this step for the crossing tests
+SAMPLE = math.radians(5)  # arcs are sampled at this step for the crossing tests, or finer (SAGITTA)
+SAGITTA = 1 / 20  # times the layer depth: the most a sampled arc strays from its polyline
 TANGENT = 1e-6  # rad: two directions closer than this make a smooth joint
 ANGLE_TOL = 1e-9  # deg: so that exactly 30 degrees passes
 CLEAR = 1e-6  # times the outline's largest extent: curves closer than this are touching (as gmsh/OCC see them)
@@ -173,13 +174,16 @@ def _arc_points(seg, n):
     return [seg.start, *mid, seg.end]
 
 
-def _points(seg):
-    """seg as a polyline and how far the curve may stray from it: a line by its ends (0), an arc sampled every SAMPLE
-    (the sagitta of one step)."""
+def _points(seg, most=math.inf):
+    """seg as a polyline and how far the curve may stray from it: a line by its ends (0), an arc sampled every SAMPLE,
+    or finer so that it strays no more than most (the sagitta of one step)."""
     if seg.kind == "line":
         return [seg.start, seg.end], 0.0
-    n = max(1, math.ceil(_sweep(seg) / SAMPLE))
-    return _arc_points(seg, n), math.dist(seg.start, seg.centre) * (1 - math.cos(_sweep(seg) / n / 2))
+    r, step = math.dist(seg.start, seg.centre), SAMPLE
+    if most < r:
+        step = min(step, 2 * math.acos(1 - most / r))
+    n = max(1, math.ceil(_sweep(seg) / step))
+    return _arc_points(seg, n), r * (1 - math.cos(_sweep(seg) / n / 2))
 
 
 def _point_segment(p, a, b):
@@ -200,14 +204,30 @@ def _segment_distance(p1, p2, q1, q2):
     )
 
 
+def _box(points, grow=0.0):
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return (min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow)
+
+
+def _overlap(a, b):
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
 def _near(a, b, clear):
     """The curves a and b, each (polyline, sagitta) from _points, may come within clear of each other: the polylines'
-    distance is measured and each curve's sagitta allowed for, so an arc is never taken as farther than it is."""
+    distance is measured and each curve's sagitta allowed for, so an arc is never taken as farther than it is. Boxes
+    first: only segments whose boxes come that close are measured."""
     (pa, sa), (pb, sb) = a, b
-    d = min(
-        _segment_distance(pa[i], pa[i + 1], pb[j], pb[j + 1]) for i in range(len(pa) - 1) for j in range(len(pb) - 1)
-    )
-    return d <= clear + sa + sb
+    reach = clear + sa + sb
+    if not _overlap(_box(pa, reach), _box(pb)):
+        return False
+    boxes = [_box(pb[j : j + 2]) for j in range(len(pb) - 1)]
+    for i in range(len(pa) - 1):
+        box = _box(pa[i : i + 2], reach)
+        for j, other in enumerate(boxes):
+            if _overlap(box, other) and _segment_distance(pa[i], pa[i + 1], pb[j], pb[j + 1]) <= reach:
+                return True
+    return False
 
 
 def _area(points):
@@ -238,13 +258,17 @@ def _inset(seg, qs, qe, clear):
 
 def build(loops, depth):
     """The ring of the outline loops (each closed, the body on its left, consecutive segments sharing end points)
-    moved inward by depth. Raises RingError for a corner sharper than 30 degrees or three layer curves in a point
-    ("sharp"), an inward arc no larger than depth ("radius"), a cut meeting the surface at less than 30 degrees
+    moved inward by depth. Raises RingError for a corner sharper than 30 degrees, three layer curves in a point or a
+    line of no length ("sharp"), an inward arc no larger than depth ("radius"), a cut meeting the surface at less than 30 degrees
     ("cut"), and an inset that crosses itself, another inset or the outline ("deep")."""
     loops = [[part for seg in loop for part in _split(seg)] for loop in loops]
     xs = [p[0] for loop in loops for seg in loop for p in (seg.start, seg.end)]
     ys = [p[1] for loop in loops for seg in loop for p in (seg.start, seg.end)]
     clear = CLEAR * max(max(xs) - min(xs), max(ys) - min(ys)) if xs else 0.0
+    for loop in loops:  # a line of no length: two corners in one point (and no direction to take)
+        for seg in loop:
+            if seg.kind == "line" and math.dist(seg.start, seg.end) <= clear:
+                raise RingError("sharp", f"two corners meet at {seg.start}")
     turns = []
     for loop in loops:
         row = []
@@ -307,12 +331,13 @@ def build(loops, depth):
                 pieces.append(Piece(seg, inner, (seg.start, seg.end, inner.end, inner.start)))
                 inner_of.append((li, i))
 
-    # Rule 6: positive areas, nothing crossing.
+    # Rule 6: positive areas, nothing crossing. Arcs are sampled finely enough for the layer depth.
+    most = SAGITTA * depth
     for piece in pieces:
-        if _area(_points(piece.outer)[0] + _points(piece.inner)[0][::-1]) <= 0:
+        if _area(_points(piece.outer, most)[0] + _points(piece.inner, most)[0][::-1]) <= 0:
             raise _deep()
-    inner_pts = [_points(p.inner) for p in pieces]
-    outline_pts = [[_points(seg) for seg in loop] for loop in loops]
+    inner_pts = [_points(p.inner, most) for p in pieces]
+    outline_pts = [[_points(seg, most) for seg in loop] for loop in loops]
     for k, ((li, i), pts) in enumerate(zip(inner_of, inner_pts)):
         loop = loops[li]
         n = len(loop)

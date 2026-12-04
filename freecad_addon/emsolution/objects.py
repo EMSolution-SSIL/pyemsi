@@ -384,8 +384,9 @@ class SkinLayer(_Proxy):
             "App::PropertyBool",
             "QuadLayers",
             "EMSolution",
-            "Quad layers (2D) or prism layers (3D) along smooth surfaces; on the section face of a swept body, or on a"
-            " swept closed ring, quad rows along the smooth outline of the section",
+            "Quad layers (2D) along the surface, also around its corners where the outline is lines and circular arcs,"
+            " or prism layers (3D) along smooth surfaces; on the section face of a swept body, or on a swept closed"
+            " ring, quad rows along the smooth outline of the section",
         )
         obj.addProperty("App::PropertyFloat", "Frequency", "EMSolution", "Calculator: frequency in Hz")
         obj.Frequency = 50.0

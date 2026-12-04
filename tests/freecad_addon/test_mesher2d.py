@@ -1990,6 +1990,52 @@ class Mesher2DTest(unittest.TestCase):
         self.assertEqual(len(self.nodes_on(lambda p: abs(p[1] + 5) < 1e-9 and abs(p[0]) <= 20 + 1e-9)), 11)
         self.assertEqual(len(self.nodes_on(lambda p: abs(p[1] + 2) < 1e-9 and abs(p[0]) <= 17 + 1e-9)), 11)
 
+    HALF_BAR = polygon([(0, -5), (20, -5), (20, 5), (0, 5)], cuts={3})
+    STEPS_ON_CUT = (
+        "NOTE: Skin Layer Skin: MAT_ID 1: the layers' steps are used on the cut where a Transfinite Edges item is set"
+    )
+
+    def cut_item_job(self, patch=None):
+        """The half bar on the model's edge x = 0 with a Transfinite Edges item of 10 elements on that cut, which the
+        ring splits into three curves (3 + 4 + 3)."""
+        edge = self.edge_item("Cut", [((0, -5, 0), (0, 5, 0))], 10)
+        job = {"transfinite": {"bodies": [], "edges": [edge]}}
+        return self.ring_job([self.HALF_BAR], (0, -25, 40, 50), job=job, patch=patch)[0]
+
+    def test_transfinite_edges_on_a_cut_keeps_the_layers_steps(self):
+        r = self.cut_item_job()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.count(self.STEPS_ON_CUT), 1, r.stderr)
+        self.assertNotIn("graded triangles", r.stderr)
+        self.assertEqual(clockwise(os.path.join(self.dir, "pre_geom2D.msh"), (0, 0, 1)), 0)
+        stats = self.ring_stats()
+        self.assertEqual((stats["pieces"], stats["mixed"]), (3, 0), stats)
+        self.assertGreater(min(stats["worst"]["pieces"], stats["worst"]["core"], stats["worst"]["air"]), 0, stats)
+        self.open_msh()
+        # the cut: 4 layers on each piece's end and the item's 4 elements between them
+        self.assertEqual(len(self.nodes_on(lambda p: abs(p[0]) < 1e-9 and abs(p[1]) <= 5 + 1e-9)), 13)
+
+    def test_transfinite_failure_of_a_ring_is_meshed_again_as_triangles(self):
+        # without the fix of the cut's counts gmsh cannot make a piece transfinite: the ring is turned off, not an error
+        r = self.cut_item_job(patch="meshcommon.ring_counts = lambda ringed, tf_curves: None")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.count(self.RING_NOTE), 1, r.stderr)
+        self.assertNotIn("ERROR", r.stderr)
+        self.assertEqual(self.ring_stats()["quads"], 0)
+
+    def test_ring_whose_first_layer_is_higher_than_its_depth(self):
+        bar, entry = self.ringed_bar(1, [self.BAR_40])
+        entry["per_depth"] = 0.2  # a first layer of 5 mm in a 3 mm layer
+        write_rects(self.geo("air.brep"), [(-40, -25, 80, 50)])
+        air = {"name": "Air", "mat_id": 9, "file": "geometry/air.brep", "size": 8.0}
+        r = self.run_job([bar], air=air, extra={"skin": [entry]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        note = "Skin Layer Skin1: MAT_ID 1: the first layer is higher than the layer depth; graded triangles instead"
+        self.assertEqual(r.stderr.count(note), 1, r.stderr)
+        self.assertNotIn("did not fit", r.stderr)
+        self.open_msh()
+        self.assertNotIn("Quadrilateral 4", self.element_counts(1))
+
     def test_structured_neighbour_sets_the_count(self):
         # a structured block 10 x 10 (5 elements a side) against the bar's right side: the piece there takes its 5
         bar, entry = self.ringed_bar(1, [self.BAR_40])

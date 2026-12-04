@@ -381,6 +381,11 @@ def fit_note(name, m):
     )
 
 
+def steps_note(name, m):
+    """The note of a ring whose first layer is higher than its layer depth (ring_entries)."""
+    return f"Skin Layer {name}: MAT_ID {m}: the first layer is higher than the layer depth; graded triangles instead"
+
+
 def ring_entries(entries, off=()):
     """The (index of the skin entry, its "ring" entry) pairs whose ring files build imports: not a MAT_ID of off
     (job["ring_off"]: its ring failed on an earlier pass, so it meshes as a job without it), nor one whose first layer
@@ -391,7 +396,7 @@ def ring_entries(entries, off=()):
             if r["mat_id"] in off:
                 continue
             if not ring_steps(e["depth"], e["per_depth"], e["layer"], e.get("ratio", 1.2)):
-                _note(fit_note(e["name"], r["mat_id"]))
+                _note(steps_note(e["name"], r["mat_id"]))
                 continue
             out.append((k, r))
     return out
@@ -435,8 +440,9 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
     first layer is higher than its layer depth, which ring_entries leaves out already) is noted and not built: its
     MAT_ID goes into misfit, and generate meshes the job again without it (RingFailed). Returns ({MAT_ID: {"name": the
     skin's, "entry": its index, "pieces": [faces], "core": [the body's other faces], "inner": [inset curves], "outer":
-    [layer curves], "sides": [(each piece's layer curve, its inset curve)], "step": the size along}}, misfit: {MAT_ID:
-    the skin's name})."""
+    [layer curves], "sides": [(each piece's layer curve, its inset curve)], "ends": [(each piece's end curve, True when
+    it runs from the outer side)], "nodes": the nodes across a piece, "ratio": the skin's, "step": the size along}},
+    misfit: {MAT_ID: the skin's name})."""
     out, misfit = {}, {}
     if not rings:
         return out, misfit
@@ -481,6 +487,9 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
             "inner": [sides["inner"] for _, _, sides in found],
             "outer": outer,
             "sides": [(sides["outer"], sides["inner"]) for _, _, sides in found],
+            "ends": [c for _, _, sides in found for c in sides["ends"]],
+            "nodes": len(steps) + 1,
+            "ratio": ratio,
             "step": step,
         }
     return out, misfit
@@ -489,11 +498,25 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None):
 def ring_counts(ringed, tf_curves):
     """2D, after apply_transfinite: a ring piece (ringed: apply_rings' result) whose layer curve has a count of its own
     (tf_curves: apply_transfinite's {curve: (nodes, item name)}; a Transfinite Edges item on that curve, or the edges
-    of a structured neighbour) takes that count on its inset curve too, in place of the size along the surface."""
-    for ring in ringed.values():
+    of a structured neighbour) takes that count on its inset curve too, in place of the size along the surface. A
+    piece's end curve on a cut that a Transfinite Edges item gave a count takes the layers' steps again (noted once):
+    the item's count stays on the rest of the cut."""
+    mesh = gmsh.model.mesh
+    for m, ring in ringed.items():
         for outer, inner in ring["sides"]:
             if outer in tf_curves:
-                gmsh.model.mesh.setTransfiniteCurve(inner, tf_curves[outer][0])
+                mesh.setTransfiniteCurve(inner, tf_curves[outer][0])
+        overridden = False
+        for c, outward in ring["ends"]:
+            if c in tf_curves:
+                ratio = ring["ratio"]
+                mesh.setTransfiniteCurve(c, ring["nodes"], "Progression", ratio if outward else 1 / ratio)
+                overridden = True
+        if overridden:
+            _note(
+                f"Skin Layer {ring['name']}: MAT_ID {m}: the layers' steps are used on the cut where a Transfinite"
+                " Edges item is set"
+            )
 
 
 def graded_air(by_size, entries, body_tags, sizes, dim, same_body=()):
@@ -1356,7 +1379,9 @@ def mesh_with_fallback(dim, along=None, ringed=None):
     (gmsh only warns). along: {MAT_ID: skin name} given the size along the surface (job["along"]): then the fallback
     would leave them with that size and no layers, so AlongFailed is raised for all of them instead (gmsh does not say
     which body failed); so too when one of them has a quad-layer ring. ringed: {MAT_ID: skin name} of the bodies with
-    a ring (job["ringed"]): one not in along makes RingFailed for all of them. Returns gmsh's log of the meshing."""
+    a ring (job["ringed"]): one not in along makes RingFailed for all of them. A face that gmsh cannot make transfinite
+    makes RingFailed for all of ringed too, when there are any (a ring's piece may be that face): the pass without them
+    gives the error if it was not theirs. Returns gmsh's log of the meshing."""
     along, ringed = along or {}, ringed or {}
     gmsh.logger.start()
     try:
@@ -1381,6 +1406,8 @@ def mesh_with_fallback(dim, along=None, ringed=None):
     finally:
         gmsh.logger.stop()
     failed = [m for m in log if "cannot be meshed using the transfinite" in m]
+    if failed and ringed:
+        raise RingFailed(ringed)
     if failed:
         raise JobError(failed[0].split(":", 1)[-1].strip() + "; it would not be structured")
     return log

@@ -462,7 +462,8 @@ def skin_entries(study, ids, quads=True, folder=None, prefix="", group=None):
                     if bodies is None:
                         bodies = geometry.study_geometry(study)[0] + objects.cell_bodies(study)
                     depth = item.LayerDepth * item.SkinDepth.Value
-                    ring, _, to_3d = validation.skin_ring(study, body, global_shape(body), bodies, depth)
+                    first = item.SkinDepth.Value / item.ElementsPerDepth if item.ElementsPerDepth > 0 else 0.0
+                    ring, _, to_3d = validation.skin_ring(study, body, global_shape(body), bodies, depth, first)
                     if ring is not None:
                         found.append(_ring_entry(folder, ring, to_3d, ids[body.Name][0], f"{prefix}skin_ring_{k}_{j}"))
                 if found:

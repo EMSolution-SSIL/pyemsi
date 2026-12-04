@@ -396,6 +396,11 @@ def _skin_layers(study, included, bodies, r, sections=None):
     swept_items = objects.swept_bodies(study)
     swept = {b.Name for w in swept_items for b, _ in objects.subs_by_body(w)}
     owners = {}  # body Name -> the first Skin Layer that has it
+    ticked = {}  # body Name -> the first Skin Layer with Quad layers that has it whole: its ring's (jobwriter's)
+    for s in objects.skin_layers(study):
+        for b, sub in objects.item_refs(s) if s.QuadLayers else ():
+            if sub == "":
+                ticked.setdefault(b.Name, s)
     ringed = set()  # the bodies with a quad-layer ring whose finer picks _finer_picks has looked at
     for s in objects.skin_layers(study):
         if not any(b.Name in included for b, _ in s.References):
@@ -539,8 +544,8 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 else:
                     continue
                 r.warning(f"Skin Layer {s.Label}: {text}", s, [(b, "")])
-            else:
-                ring, reason, _ = skin_ring(study, b, shape, bodies, layer)
+            elif ticked.get(b.Name) is s:  # only the first ticked Skin Layer decides the ring
+                ring, reason, _ = skin_ring(study, b, shape, bodies, layer, depth / s.ElementsPerDepth)
                 if reason:
                     r.warning(f"Skin Layer {s.Label}: {name} {RING_REASONS[reason]}", s, [(b, "")])
                 elif ring and b.Name not in ringed:
@@ -1076,6 +1081,9 @@ RING_REASONS = {  # why a 2D body with corners gets no quad-layer ring (skin_rin
     " triangles.",
     "cell": "has sharp corners on its surface; quad layers at corners are not made in a Study with Symmetric Groups"
     " yet, so it gets graded triangles.",
+    "split": "has another body's corner on its surface; quad layers at corners are not made there yet, so it gets"
+    " graded triangles.",
+    "steps": "has a first layer higher than the layer depth; no quad layers fit, so it gets graded triangles.",
 }
 SNAP = 1e-7  # mm: end points of a body's edges closer than this are one point of its outline (skin_ring)
 
@@ -1141,19 +1149,24 @@ def _sharp(study, body, shape, bodies, layer, edges=None):
     return False
 
 
-def skin_ring(study, body, shape, bodies, depth):
+def skin_ring(study, body, shape, bodies, depth, first=0.0):
     """The quad-layer ring of a 2D body with corners (design rules 2 to 9), as (ring, reason, to_3d): (ring, None, _)
     when the body gets it; (None, reason, _) when it has corners but no ring, reason a key of RING_REASONS; (None,
     None, _) when its layer edges are smooth (_sharp false) or it has none. depth: the layer depth, LayerDepth *
-    SkinDepth. A 2D Study lies in the plane z = 0 or y = 0 (airshapes.study_plane): the ring is in that plane's
-    coordinates, (x, y) or (z, x), and to_3d((u, v)) gives the App.Vector of a point of it. The quad-layer conditions
-    of rule 1 (the first Skin Layer with the tick, not structured, recombined or a free object) are the caller's."""
+    SkinDepth; first: the first layer height, SkinDepth / ElementsPerDepth ("steps" when it is higher than depth). The
+    "curve" refusal counts every edge of the outline, cuts too. "split": a corner of another meshed body or of the Air
+    Region's outline lies inside a layer edge (the fragment would split that piece). A 2D Study lies in the plane z = 0
+    or y = 0 (airshapes.study_plane): the ring is in that plane's coordinates, (x, y) or (z, x), and to_3d((u, v))
+    gives the App.Vector of a point of it. The quad-layer conditions of rule 1 (the first Skin Layer with the tick,
+    not structured, recombined or a free object) are the caller's."""
     to_2d, to_3d = _plane_maps(airshapes.study_plane(study))
     edges = layer_edges(study, body, shape, bodies)
     if not _sharp(study, body, shape, bodies, depth, edges):
         return None, None, to_3d
     if objects.is_grouped(study):  # cell objects come in stage 3; free objects get no layers
         return None, "cell", to_3d
+    if first > depth * (1 + 1e-9):  # meshcommon.ring_steps makes no step
+        return None, "steps", to_3d
     if not all(_ring_curve(e) for e, _ in edges):
         return None, "curve", to_3d
     if len(shape.Faces) != 1:
@@ -1165,7 +1178,33 @@ def skin_ring(study, body, shape, bodies, depth):
         return None, error.reason, to_3d
     if _ends_on_period(study, shape, edges):
         return None, "period", to_3d
+    if _corner_inside(study, body, shape, bodies, edges):
+        return None, "split", to_3d
     return ring, None, to_3d
+
+
+def _corner_inside(study, body, shape, bodies, edges):
+    """True when a vertex of another meshed body (bodies) or of the Air Region's outline lies on a layer edge of the 2D
+    body (edges: layer_edges'), not at one of its ends."""
+    tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
+    box = shape.BoundBox
+    box.enlarge(tol)
+    points = [v.Point for o in bodies if o.Name != body.Name for v in geometry.global_shape(o).Vertexes]
+    airs = objects.air_regions(study)
+    if airs:
+        try:
+            points += [v.Point for v in airshapes.air_shape(airs[0], airshapes.study_plane(study)).Vertexes]
+        except ValueError:  # _air reports it
+            pass
+    points = [p for p in points if box.isInside(p)]
+    for e, real in edges:
+        if not real:
+            continue
+        ends = (e.valueAt(e.FirstParameter), e.valueAt(e.LastParameter))
+        for p in points:
+            if min(p.distanceToPoint(q) for q in ends) > tol and e.distToShape(Part.Vertex(p))[0] <= tol:
+                return True
+    return False
 
 
 def _plane_maps(plane):
@@ -1184,8 +1223,8 @@ def _ring_curve(edge):
 def _ring_loops(face, is_layer, to_2d):
     """The outline of face as skinring.build takes it: one loop per wire, the outer wire counter-clockwise and the
     holes clockwise in to_2d's coordinates, each a list of skinring.Seg whose layer is is_layer(edge). End points
-    closer than SNAP are one point. RingError "curve" for an edge that is neither a line nor a circular arc, "faces"
-    for a wire that is not one simple loop (three curves in a point)."""
+    closer than SNAP are one point, and a line whose ends are one point is left out. RingError "curve" for an edge that
+    is neither a line nor a circular arc, "faces" for a wire that is not one simple loop (three curves in a point)."""
     points = []
 
     def snap(v):
@@ -1203,7 +1242,12 @@ def _ring_loops(face, is_layer, to_2d):
         for e in wire.Edges:
             if not _ring_curve(e):
                 raise skinring.RingError("curve", "an edge is neither a line nor a circular arc")
-            left.append((snap(e.valueAt(e.FirstParameter)), snap(e.valueAt(e.LastParameter)), e))
+            a, b = snap(e.valueAt(e.FirstParameter)), snap(e.valueAt(e.LastParameter))
+            if a == b and not isinstance(e.Curve, Part.Circle):  # shorter than SNAP: its neighbours meet in a point
+                continue
+            left.append((a, b, e))
+        if not left:
+            raise skinring.RingError("faces", "a wire of the outline has no length")
         loop, at = [], left[0][0]
         while left:
             found = [k for k, (a, b, _) in enumerate(left) if at in (a, b)] if loop else [0]

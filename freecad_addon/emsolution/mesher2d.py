@@ -214,7 +214,7 @@ def build(job, folder):
         job.get("air_grading", []), graded, sizes, 2, apart
     )  # (entry, Extend field) pairs
     tf = apply_transfinite(job, mapped, body_faces, 2)
-    ring_counts(ringed, tf[0])  # a ring's layer curve with Transfinite Edges: its inset takes that count
+    ring_counts(ringed, tf[0])  # Transfinite Edges on a ring's layer curve: its inset too; on a cut: not the ends
     apply_recombine(job, body_faces, 2, tf, mapped)
     if job.get("periodic"):
         apply_periodic(job["periodic"], 2)

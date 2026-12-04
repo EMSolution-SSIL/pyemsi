@@ -284,3 +284,33 @@ def test_cut_that_is_an_arc():
 def test_no_layer_segment_gives_empty_ring():
     ring = skinring.build([poly([(0, 0), (10, 0), (10, 5), (0, 5)], layer=False)], 1.0)
     assert ring.pieces == () and ring.inner == () and ring.ends == ()
+
+
+def test_refuses_zero_length_segment():
+    # a repeated point: a line of length 0 between two corners
+    assert reason([poly([(0, 0), (40, 0), (40, 10), (40, 10), (0, 10)])], 3.0) == "sharp"
+
+
+def sector(r0, r1, half):
+    """An annular sector about the origin between the radii r0 < r1, from -half to +half degrees."""
+    a = math.radians(half)
+
+    def p(r, s):
+        return (r * math.cos(s * a), r * math.sin(s * a))
+
+    return [
+        Seg("line", p(r0, -1), p(r1, -1)),
+        Seg("arc", p(r1, -1), p(r1, 1), centre=(0.0, 0.0)),
+        Seg("line", p(r1, 1), p(r0, 1)),
+        Seg("arc", p(r0, 1), p(r0, -1), centre=(0.0, 0.0), ccw=False),
+    ]
+
+
+def test_large_radius_arc_is_not_taken_for_thin():
+    # 20 mm thick sectors: an arc's sagitta between 5 degree samples (0.0019 r) once exceeded the layer depth
+    for r1, depth in ((100, 3.0), (100, 0.3), (100, 0.15), (500, 0.9), (1000, 1.0)):
+        assert len(skinring.build([sector(r1 - 20, r1, 10)], depth).pieces) == 4, (r1, depth)
+
+
+def test_large_radius_sector_too_thin_is_still_deep():
+    assert reason([sector(995, 1000, 10)], 3.0) == "deep"
