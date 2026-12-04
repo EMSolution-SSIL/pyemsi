@@ -566,6 +566,31 @@ def test_skin_ring_of_a_cell_object_split_by_another_cell_object(ring_doc):
     assert _ring(study, feats["BarCell"])[:2] == (None, "split")
 
 
+def test_skin_ring_of_a_cell_object_split_by_cell_objects_sharing_an_edge(ring_doc):
+    """A block r 32..34 against one half of the bar's outer end, the iron against the other: that edge is surface on
+    both halves (no free face, as the job writer's free_faces reads it; the cell job shares it with two bodies), and
+    the block's corner in its middle splits it."""
+    from emsolution import geometry, validation
+
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    bar = _rect_at(30, 18, 32, 5)
+    block = _poly(*[(u * c - v * s, u * s + v * c) for u, v in ((32, -5), (34, -5), (34, 0), (32, 0))])
+    iron = symcases.sector(10, 40, 0, 60).cut(bar).cut(block).Faces[0]
+    cells = [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper"), ("BlockCell", block, "Steel")]
+    study, feats, item = _skinned_group(ring_doc, cells, [symcases.rotate_rule(60, 6)], ["BarCell"])
+    bar = feats["BarCell"]
+    shape = geometry.global_shape(bar)
+    found = validation.layer_edges(study, bar, shape, _ring_bodies(study))
+    (end,) = [(e, real) for e, real in found if abs(e.CenterOfMass.Length - 32) < 1e-6]
+    assert end[1]
+    (group,) = objects.symmetric_groups(study)
+    assert not [n for n in validation.free_faces(study, group, bar) if shape.getElement(n).isSame(end[0])]
+    assert _ring(study, bar)[:2] == (None, "split")
+    assert _skin_texts(study, item) == [
+        f"Skin Layer {item.Label}: {objects.display_name(bar)} {validation.RING_REASONS['split']}"
+    ]
+
+
 def test_skin_ring_of_a_cell_object_not_split_by_a_free_object_or_the_air(ring_doc):
     """A half bar on a mirror with its top toward the air: a free block's corners, or the Air Region's corner (a notch
     reaching down to the bar), in the middle of that top edge are not in the cell's model."""

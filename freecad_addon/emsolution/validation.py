@@ -1097,8 +1097,8 @@ def layer_edges(study, body, shape, bodies):
     the surface (meshcommon.real_boundary). A layer edge is shared with another meshed body, or lies inside the Air
     Region's face (not on its outline); in a Study with no Air Region every edge of a body outside the Symmetric
     Groups is a layer edge (the mesher's bare model). For a cell object the edges it shares with the other cell
-    objects of its groups and its edges toward the free side (free_faces), as its cell job sees them: an edge on a
-    seam or against a copy is a cut."""
+    objects of its groups (each stretch against one of them) and its edges toward the free side (free_faces), as its
+    cell job sees them: an edge on a seam or against a copy is a cut."""
     tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
     outline = None
     airs = objects.air_regions(study)
@@ -1125,7 +1125,11 @@ def layer_edges(study, body, shape, bodies):
             found.append((e, True))
             continue
         samples = [e.valueAt(e.FirstParameter + k * (e.LastParameter - e.FirstParameter) / 4) for k in (1, 2, 3)]
-        shared = any(_on(samples, o, tol) for o in others) or any(e.isSame(f) for f in free)
+        if cells:  # an edge can lie against several cell objects, one stretch each: each sample on one of them
+            shared = all(any(_on([p], o, tol) for o in others) for p in samples)
+        else:
+            shared = any(_on(samples, o, tol) for o in others)
+        shared = shared or any(e.isSame(f) for f in free)
         found.append((e, shared or (outline is not None and not _on(samples, outline, tol))))
     return found
 
@@ -1197,9 +1201,9 @@ def skin_ring(study, body, shape, bodies, depth, first=0.0):
 
 
 def _cell_copies(groups, shape):
-    """[(cell, its shape moved, App.Matrix)] for every cell object of groups and every relative transform m (not the
-    identity) of their copies (symmetry.relative_transforms and their inverses: copy j lies as copy i would if the cell were moved
-    by m) that brings it next to shape, the cell object where it is drawn."""
+    """[(cell, its shape moved, App.Matrix)] for every cell object of groups and every relative transform m of their
+    copies, the identity left out, that brings it next to shape (the cell object where it is drawn). The transforms
+    are symmetry.relative_transforms and their inverses: copy j lies as copy i would if the cell were moved by m."""
     tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
     mine = _box(shape)
     mine = (*(v - tol for v in mine[:3]), *(v + tol for v in mine[3:]))
