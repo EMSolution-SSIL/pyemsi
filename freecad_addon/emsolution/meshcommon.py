@@ -317,7 +317,7 @@ def _layer_plan(entries, body_tags, recombined, faces, bare, rings=None):
             elif m in recombined:
                 yield e, m, None, "is structured or recombined; no quad layers"
             elif not _smooth(curves, e["layer"] * e["depth"]):
-                yield e, m, None, "has a sharp corner on its surface; graded triangles instead of quad layers"
+                yield e, m, None, "gets no quad layers here; graded triangles instead"
             else:
                 layered[m] = e["name"]
                 yield e, m, curves, None

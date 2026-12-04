@@ -1285,7 +1285,7 @@ class Mesher2DTest(unittest.TestCase):
     def test_quad_layers_fall_back_on_a_bar(self):
         r = self.quad_job([self.BAR])
         self.assertEqual(r.returncode, 0, r.stderr)
-        note = "Skin Layer Skin: MAT_ID 1 has a sharp corner on its surface; graded triangles instead of quad layers"
+        note = "Skin Layer Skin: MAT_ID 1 gets no quad layers here; graded triangles instead"
         self.assertIn(note, r.stderr)
         bar = simplices(os.path.join(self.dir, "pre_geom2D.msh"), 2, group=1)
         self.assertLess(depth_edge(bar, self.bar_depth, 0, 1), 0.6)  # the graded band, as without quad layers
@@ -1473,7 +1473,7 @@ class Mesher2DTest(unittest.TestCase):
             write_rects(path, [(-10, -5, 20, 10)])
 
         r, long, _, quads = self.along_mesh(2, write=bar)
-        self.assertIn("has a sharp corner on its surface; graded triangles", r.stderr)
+        self.assertIn("gets no quad layers here; graded triangles", r.stderr)
         self.assertEqual(quads, [])
         self.assertEqual(long, self.along_mesh(0, write=bar)[1])
 
@@ -1811,7 +1811,7 @@ class Mesher2DTest(unittest.TestCase):
     def test_job_without_ring_key_is_today(self):
         r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), ring=False, patch=self.SEE_FIELDS)
         self.assertEqual(r.returncode, 0, r.stderr)
-        note = "Skin Layer Skin: MAT_ID 1 has a sharp corner on its surface; graded triangles instead of quad layers"
+        note = "Skin Layer Skin: MAT_ID 1 gets no quad layers here; graded triangles instead"
         self.assertIn(note, r.stderr)
         self.assertNotIn("did not fit", r.stderr)
         self.assertIn("RINGED []", r.stderr)

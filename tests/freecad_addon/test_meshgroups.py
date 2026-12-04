@@ -3044,8 +3044,8 @@ def test_refused_cell_objects_mesh_as_today(cell_ring_doc, cell_spy, capsys, nam
     capsys.readouterr()
     stats = mesh_stats(mesh_in_process(path))
     (m,) = _cell_mat_ids(study, ["BarCell"], feats)
-    sharp = f"NOTE: Skin Layer {item.Label}: MAT_ID {m} has a sharp corner on its surface; graded triangles instead of"
-    assert capsys.readouterr().err.splitlines() == [f"{sharp} quad layers"]
+    sharp = f"NOTE: Skin Layer {item.Label}: MAT_ID {m} gets no quad layers here; graded triangles instead"
+    assert capsys.readouterr().err.splitlines() == [sharp]
     assert _passes(cell_spy, group["name"]) == [None]
     assert stats["quads"] == 0
     assert_like_today(stats["elements"], today)

@@ -1048,7 +1048,7 @@ def mesher_notes(folder):
     return [x[len("NOTE: ") :] for x in r.stderr.splitlines() if x.startswith("NOTE: ")]
 
 
-SHARP_NOTE = "has a sharp corner on its surface; graded triangles instead of quad layers"
+SHARP_NOTE = "gets no quad layers here; graded triangles instead"
 DEEPER = "is deeper than half of"
 
 
