@@ -1868,14 +1868,49 @@ def _ring_net(group, job):
     copies are checked becomes RingFailed for every one of them not yet off, so _mesh_retried meshes the job again
     without them (graded triangles) before an error is shown: the pass without them gives it, if it was not theirs.
     AlongFailed and RingFailed keep their own path; with no ring, or all off, every error passes through."""
-    off = job.get("ring_off", {}).get(group["name"], [])
-    rings = {r["mat_id"]: e["name"] for e in group["job"].get("skin", []) for r in e.get("ring", [])}
-    rings = {m: name for m, name in rings.items() if m not in off}
+    rings = {m: e["name"] for m, e in _rings_on(group, job).items()}
     try:
         yield
     except Exception as err:
         if rings and (isinstance(err, JobError) or type(err) is Exception):
             raise RingFailed(rings, group=group["name"]) from err
+        raise
+
+
+def _rings_on(group, job):
+    """{cell MAT_ID: its skin entry} of the quad-layer rings of a group's cell job not in its job["ring_off"]."""
+    off = job.get("ring_off", {}).get(group["name"], [])
+    rings = {r["mat_id"]: e for e in group["job"].get("skin", []) for r in e.get("ring", [])}
+    return {m: e for m, e in rings.items() if m not in off}
+
+
+@contextmanager
+def _free_net(groups, job):
+    """The net of the free objects' jobs, meshed around the copies of cells with quad-layer rings not yet off: a ring's
+    layer curve takes its long size along the surface, so a free object's corner on it may land on no node. A
+    JobError, or gmsh's own Exception, raised there becomes, for the first group that has one, AlongFailed for its
+    ringed MAT_IDs with a size along the surface (above the first layer height, as meshcommon.along_sizes) not yet in
+    job["along_off"], so the rings stay with the first layer height along the surface; once none is left, RingFailed
+    for the first group's rings not yet off. One group per pass: _mesh_retried turns them off and meshes the job
+    again, each pass turning something off. With no ring on, every error passes through."""
+
+    def long(e):
+        return e.get("quads") and e.get("along", 0) > e["depth"] / e["per_depth"] * (1 + 1e-9)
+
+    try:
+        yield
+    except Exception as err:
+        if not (isinstance(err, JobError) or type(err) is Exception):
+            raise
+        rings = [(g["name"], _rings_on(g, job)) for g in groups]
+        for name, on in rings:
+            off = job.get("along_off", {}).get(name, [])
+            along = {m: e["name"] for m, e in on.items() if m not in off and long(e)}
+            if along:
+                raise AlongFailed(along, group=name) from err
+        for name, on in rings:
+            if on:
+                raise RingFailed({m: e["name"] for m, e in on.items()}, group=name) from err
         raise
 
 
@@ -1914,10 +1949,11 @@ def mesh(job, folder, build, dim):
                 )
     offsets = np.cumsum([0] + [len(one.V) for one in copied[:-1]]) if copied else np.zeros(0, dtype=np.int64)
     free_bodies = []  # (side, len(V of the side), full-model number of each node of V, mat_id, FreeBody)
-    for free in symmetric.get("free", []):
-        V, pool, tags = _side_pool(free["side"], symmetric["groups"], copied, wholes, offsets)
-        for mat_id, body in mesh_free(free, pool, V, job, folder, build, dim).items():
-            free_bodies.append((free["side"], len(V), tags, mat_id, body))
+    with _free_net(symmetric["groups"], job):
+        for free in symmetric.get("free", []):
+            V, pool, tags = _side_pool(free["side"], symmetric["groups"], copied, wholes, offsets)
+            for mat_id, body in mesh_free(free, pool, V, job, folder, build, dim).items():
+                free_bodies.append((free["side"], len(V), tags, mat_id, body))
     gmsh.model.add("full")
     entities = {}  # (dim, side, id) -> (name, _Entity)
     offset = 0
@@ -1961,8 +1997,8 @@ def _mesh_retried(job_path, job, folder, build, dim):
     each time on a fresh gmsh and the job read anew. At most three passes, and one more for each failure of the size
     along the surface (meshcommon.AlongFailed, not counted: its cell MAT_IDs stay in job["along_off"], per group, for
     every later pass, and cannot fail again) and for each failure of a quad-layer ring (meshcommon.RingFailed, the same
-    way in job["ring_off"]; _ring_net's too). Returns (job, Model). The notes are in the prism layers' words when the
-    groups have prism layers and no swept cell."""
+    way in job["ring_off"]; _ring_net's and _free_net's too). Returns (job, Model). The notes are in the prism layers'
+    words when the groups have prism layers and no swept cell."""
     groups = [g["job"] for g in job["symmetric"]["groups"]]
     layers = not any(g.get("swept") for g in groups) and any(e.get("quads") for g in groups for e in g.get("skin", []))
     retried = False

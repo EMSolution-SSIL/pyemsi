@@ -2873,6 +2873,103 @@ def test_along_failing_in_a_ringed_cell_goes_to_along_off(cell_ring_doc, cell_sp
     assert stats["quads"] > 0
 
 
+ALONG_NOTE = "Skin Layer {}: MAT_ID {} got no clean layers with the size along the surface; meshed again without it"
+
+
+def _block_case(cell_ring_doc, along):
+    """A half bar x -8..8, y 0..6 on a mirror (a cell object, layers 1.5 mm deep, along the surface), a free block
+    x -2..2, y 6..8 on its top edge, an Air Region. Returns (the job's path, the job's path without rings, the bar's
+    group name, its cell MAT_ID, the Skin Layer)."""
+    doc, file = cell_ring_doc
+    bar = _poly((-8, 0), (8, 0), (8, 6), (-8, 6))
+    air = dict(Center=App.Vector(), Length=100, Width=100)
+    free = [("Block", _poly((-2, 6), (2, 6), (2, 8), (-2, 8)))]
+    cells = [("BarCell", bar, "Copper")]
+    study, feats, item = _skinned_group(doc, cells, [symcases.mirror_rule(0)], ["BarCell"], air=air, free=free)
+    item.LayerDepth, item.SurfaceSize = 1.5, along
+    symcases.finish(study, file)
+    path, today_path, where = ring_cell_job(study, [feats["BarCell"]])
+    ((group, m),) = where.values()
+    return path, today_path, group, m, item
+
+
+def _spy_along_off(monkeypatch):
+    """The job["along_off"] of each pass (one entry per mesh_cell)."""
+    seen, real = [], meshgroups.mesh_cell
+
+    def mesh_cell(group, job, *args, **kw):
+        seen.append(json.loads(json.dumps(job.get("along_off"))))
+        return real(group, job, *args, **kw)
+
+    monkeypatch.setattr(meshgroups, "mesh_cell", mesh_cell)
+    return seen
+
+
+def test_free_object_failing_on_a_ring_with_size_along_keeps_the_ring(cell_ring_doc, cell_spy, capsys, monkeypatch):
+    """The free block's corners on the bar's top edge, whose ring takes 3 mm along the surface: the free job fails
+    (a copy crosses the block's surface), so the job is meshed again with the bar's MAT_ID in along_off: one restart,
+    the ring kept (quads in its pieces), the note of the size along the surface."""
+    path, _, group, m, item = _block_case(cell_ring_doc, 3.0)
+    along_off = _spy_along_off(monkeypatch)
+    capsys.readouterr()
+    stats = mesh_stats(mesh_in_process(path))
+    notes = capsys.readouterr().err
+    assert notes.count(ALONG_NOTE.format(item.Label, m)) == 1, notes
+    assert "graded triangles" not in notes, notes
+    assert along_off == [None, {group: [m]}]
+    assert _passes(cell_spy, group) == [None, None]
+    ringed = _last_cells(cell_spy)[group]
+    assert list(ringed) == [m] and all(t == [meshcommon.QUAD] for t in ringed[m]["types"]), ringed
+    assert stats["quads"] == 2 * ringed[m]["quads"] > 0, stats  # measured 2026-12-04: 2530 elements, 224 quads
+
+
+def test_free_object_failing_beside_rings_turns_them_off(cell_ring_doc, cell_spy, capsys, monkeypatch):
+    """The free job fails on every pass (patched): first the ring's size along the surface goes off, then the ring,
+    and the error shown is the free job's own."""
+    path, _, group, m, item = _block_case(cell_ring_doc, 3.0)
+    along_off = _spy_along_off(monkeypatch)
+    error = "free object Block: patched"
+
+    def mesh_free(*args):
+        raise meshcommon.JobError(error)
+
+    monkeypatch.setattr(meshgroups, "mesh_free", mesh_free)
+    capsys.readouterr()
+    with pytest.raises(meshcommon.JobError) as failed:
+        mesh_in_process(path)
+    assert str(failed.value) == error
+    notes = capsys.readouterr().err
+    assert notes.count(ALONG_NOTE.format(item.Label, m)) == 1, notes
+    assert notes.count(RING_NOTE.format(item.Label, m)) == 1, notes
+    assert along_off == [None, {group: [m]}, {group: [m]}]
+    assert _passes(cell_spy, group) == [None, None, {group: [m]}]
+
+
+def test_free_object_failing_without_rings_passes_through(cell_ring_doc, cell_spy, capsys, monkeypatch):
+    """The same Study meshed without its rings, the free job failing (gmsh's own error, patched): shown at once, no
+    note, one pass; KeyboardInterrupt is never caught."""
+    path, today_path, group, m, item = _block_case(cell_ring_doc, 3.0)
+
+    def mesh_free(*args):
+        raise Exception("patched")
+
+    monkeypatch.setattr(meshgroups, "mesh_free", mesh_free)
+    capsys.readouterr()
+    with pytest.raises(Exception, match="^patched$"):
+        mesh_in_process(today_path)
+    assert "meshed again" not in capsys.readouterr().err
+    assert _passes(cell_spy, group) == [None]
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(meshgroups, "mesh_free", interrupted)
+    cell_spy["passes"].clear()
+    with pytest.raises(KeyboardInterrupt):
+        mesh_in_process(path)
+    assert _passes(cell_spy, group) == [None]
+
+
 # ---- end to end: the Study validated, its job written by the job writer (no hand-made ring), meshed in this process
 
 
@@ -2952,6 +3049,12 @@ def test_refused_cell_objects_mesh_as_today(cell_ring_doc, cell_spy, capsys, nam
     assert _passes(cell_spy, group["name"]) == [None]
     assert stats["quads"] == 0
     assert_like_today(stats["elements"], today)
+
+
+def test_cell_object_against_a_cell_object_on_a_cut_meshes_as_today(cell_ring_doc, cell_spy, capsys):
+    """The semi-closed slot (its top edge against the tooth tips, the opening left to the Air Region): refused with
+    "split" as the refused cases above, so one pass and no ring note (measured 2026-12-04: 1900 elements)."""
+    test_refused_cell_objects_mesh_as_today(cell_ring_doc, cell_spy, capsys, "slot", "split", 1900)
 
 
 if __name__ == "__main__":

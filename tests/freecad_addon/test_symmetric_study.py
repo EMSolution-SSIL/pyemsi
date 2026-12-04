@@ -443,7 +443,9 @@ def _skinned_group(doc, cells, rules, skinned, air=None, free=()):
 
 
 def _case(doc, name, plane="XY"):
-    """The Study of a row of the plan's geometry table (A to G), the conductor BarCell; A also in the plane y = 0."""
+    """The Study of a row of the plan's geometry table (A to G), the conductor BarCell; A also in the plane y = 0.
+    "slot": a semi-closed slot on a mirror, the bar's top edge against the iron's two tooth tips with the opening
+    x -2..2 between them left to the Air Region."""
     if name == "A":
         bar = _poly((-8, 0), (8, 0), (8, 6), (-8, 6), plane=plane)
         iron = _poly((-20, 0), (20, 0), (20, 16), (-20, 16), plane=plane).cut(bar).Faces[0]
@@ -484,6 +486,13 @@ def _case(doc, name, plane="XY"):
         rules = [symcases.mirror_rule(0), symcases.rotate_rule(60, 6)]
         air = dict(Center=App.Vector(), Length=100, Width=100)
         return _skinned_group(doc, [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper")], rules, ["BarCell"], air)
+    if name == "slot":
+        bar = _poly((-8, 6), (8, 6), (8, 14), (-8, 14))
+        opening = _poly((-2, 14), (2, 14), (2, 16), (-2, 16))
+        iron = _poly((-20, 0), (20, 0), (20, 16), (-20, 16)).cut(bar).cut(opening).Faces[0]
+        air = dict(Center=App.Vector(), Length=100, Width=100)
+        cells = [("IronCell", iron, "Steel"), ("BarCell", bar, "Copper")]
+        return _skinned_group(doc, cells, [symcases.mirror_rule(0)], ["BarCell"], air)
     raise KeyError(name)
 
 
@@ -589,6 +598,18 @@ def test_skin_ring_of_a_cell_object_split_by_cell_objects_sharing_an_edge(ring_d
     assert _skin_texts(study, item) == [
         f"Skin Layer {item.Label}: {objects.display_name(bar)} {validation.RING_REASONS['split']}"
     ]
+
+
+def test_skin_ring_of_a_cell_object_split_by_a_cell_object_along_a_cut(ring_doc):
+    """The semi-closed slot: the bar's top edge is not all against cell objects, so its cell job reads it as a cut,
+    but the fragment splits it where the tooth tips end, and their stretches are surface: no ring, "split" warning."""
+    from emsolution import validation
+
+    study, feats, item = _case(ring_doc, "slot")
+    bar = feats["BarCell"]
+    assert _ring(study, bar)[:2] == (None, "split")
+    want = [f"Skin Layer {item.Label}: {objects.display_name(bar)} {validation.RING_REASONS['split']}"]
+    assert _skin_texts(study, item) == want
 
 
 def test_skin_ring_of_a_cell_object_not_split_by_a_free_object_or_the_air(ring_doc):

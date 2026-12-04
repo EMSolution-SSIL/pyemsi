@@ -1255,7 +1255,7 @@ def _cell_ring(body, shape, edges, ring, to_3d, copies):
     own = [m for c, _, m in copies if c.Name == body.Name]
     every = [e for e, _ in edges]
     for e, real in edges:
-        if real and any(_same_edge(e.transformed(m), f, tol) for m in own for f in every):
+        if real and any(_same_edge(moved, f, tol) for moved in (e.transformed(m) for m in own) for f in every):
             return "row"
     cuts = [e for e, real in edges if not real]
     for e in cuts:
@@ -1285,14 +1285,19 @@ def _corner_inside(study, body, shape, bodies, edges, cell=None):
     body (edges: layer_edges'), not at one of its ends. cell: (groups, copies) for a cell object (copies:
     _cell_copies'), whose cell job holds neither the Air Region nor the free objects: there the vertices of the other
     cell objects of its groups where they are drawn count, and the ends of each stretch of a layer edge that a copy of
-    a cell object lies against."""
+    a cell object lies against; and a cut (not a layer edge) with a stretch against another cell object where it is
+    drawn is split too: the fragment makes that stretch surface (an edge partly against a cell object, the rest of it
+    left to the Air Region or a free object)."""
     tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
     box = shape.BoundBox
     box.enlarge(tol)
     if cell:
         groups, copies = cell
         others = {c.Name: c for g in groups for c in g.Cells if c.Name != body.Name}
-        points = [v.Point for o in others.values() for v in geometry.global_shape(o).Vertexes]
+        shapes = [geometry.global_shape(o) for o in others.values()]
+        if any(_shared_edges(e, s, tol) for e, real in edges if not real for s in shapes):
+            return True
+        points = [v.Point for s in shapes for v in s.Vertexes]
         for e, real in edges:
             if real:
                 points += [v.Point for _, s, _ in copies for x in _shared_edges(e, s, tol) for v in x.Vertexes]
