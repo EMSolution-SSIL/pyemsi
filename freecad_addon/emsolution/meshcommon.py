@@ -483,6 +483,7 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None, free=None, no
             for c, outward in sides["ends"]:
                 mesh.setTransfiniteCurve(c, len(steps) + 1, "Progression", ratio if outward else 1 / ratio)
             mesh.setTransfiniteSurface(face, "Left", corners)
+            mesh.setSmoothing(2, face, 0)  # Mesh.Smoothing (the user's Smoothing Steps) would flatten the layers
             mesh.setRecombine(2, face)
         faces = [face for face, _, _ in found]
         out[m] = {

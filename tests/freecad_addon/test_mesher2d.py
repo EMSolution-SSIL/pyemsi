@@ -1742,6 +1742,20 @@ class Mesher2DTest(unittest.TestCase):
         on = sorted(math.dist(p, corner) / length for p in nodes if abs(p[0] + p[1] - 15) < 1e-6 and p[0] >= 17 - 1e-9)
         self.assertEqual(on, approx([0.0] + ring_steps(1.0, 2.0, 3.0, 1.2), abs=1e-6))
 
+    def test_ring_steps_with_smoothing(self):
+        # the user's Smoothing Steps (10) do not move the ring's layers
+        r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), job={"options": {"Mesh.Smoothing": 10}})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.open_msh()
+        steps = [0.0] + meshcommon.ring_steps(1.0, 2.0, 3.0, 1.2)
+        nodes = {p for q in self.quads_of(1) for p in q}
+        corner, inset = (20, -5, 0), (17, -2, 0)  # the mitre at the corner (20, -5)
+        length = math.dist(corner, inset)
+        on = sorted(math.dist(p, corner) / length for p in nodes if abs(p[0] + p[1] - 15) < 1e-6 and p[0] >= 17 - 1e-9)
+        self.assertEqual(on, approx(steps, abs=1e-6))
+        mid = sorted(p[0] + 20 for p in nodes if abs(p[1]) < 1e-6 and p[0] < 0)  # across the left side at mid height
+        self.assertEqual(mid, approx([3 * x for x in steps], abs=1e-6))
+
     def test_ring_takes_the_size_along(self):
         counts = {}
         for along in (0.0, 2.0):

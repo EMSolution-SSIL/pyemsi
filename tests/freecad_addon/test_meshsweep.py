@@ -1813,6 +1813,31 @@ def test_cornered_section_gets_the_ring(tmp_path, capsys):
     assert "NOTE" not in capsys.readouterr().err
 
 
+def wide_mid_layers(s):
+    """The distances from WIDE's left side of the quads' nodes at mid height, left of the middle."""
+    quad_nodes = np.unique(s.quad)
+    mid = quad_nodes[np.isclose(s.xyz[quad_nodes, 1], 0, atol=1e-6) & (s.xyz[quad_nodes, 0] < 0)]
+    return np.unique((s.xyz[mid, 0] + 5).round(6))
+
+
+def test_cornered_section_smoothing_keeps_the_layers(tmp_path, capsys):
+    """The user's Smoothing Steps (10) do not move the ring's layers: the same steps as with the default."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("main")
+        e, smooth = entry("wide.brep", skin=RING), {"Mesh.Smoothing": 10}
+        s = meshsweep.section_mesh(e, 0, [0, 1, 2, 3], str(tmp_path), smooth)
+    finally:
+        gmsh.finalize()
+    assert len(s.quad) > 0
+    assert np.allclose(wide_mid_layers(s), LAYERS, rtol=0, atol=1e-6)
+    tidy(s)
+    assert "NOTE" not in capsys.readouterr().err
+
+
 def test_cornered_section_with_a_cut_side(tmp_path, capsys):
     """HALF: the bottom side of WIDE is a cut. No quad row along it: the ring's three pieces end on it, their end lines
     on it with the layers' steps within 3 mm of its ends, triangles between them."""
