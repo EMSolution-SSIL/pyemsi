@@ -15,7 +15,9 @@ from meshcommon import _note, import_brep, mesh_with_fallback, real_boundary
 from meshcommon import apply_recombine, apply_transfinite, transfinite_files
 from meshcommon import _loop, _set_face, face_corners, on_faces
 from meshcommon import LAYER_TOL
+from meshcommon import apply_rings, ring_steps
 from meshfrozen import FLIP, _options
+import skinring
 
 RATIO = 1.2  # the growth of a skin's steps away from the surface
 SIZE_OPTIONS = ("Mesh.MeshSizeExtendFromBoundary", "Mesh.MeshSizeFromPoints", "Mesh.MeshSizeFromCurvature")
@@ -35,6 +37,28 @@ NO_ITEMS = {
     "transfinite": {"structured": False, "corner_files": [], "edges": []},
     "recombine": False,
 }
+SNAP = 1e-7  # mm: end points of the section's curves closer than this are one point of its outline (as validation's)
+# why a cornered free section gets no quad-layer ring, by the reason of _ring_note (skinring.RingError's and _free's)
+RING_REASONS = {
+    "curve": "has a spline or an ellipse in its outline",
+    "sharp": "has a corner sharper than 30°",
+    "radius": "has a rounded corner smaller than the layer depth",
+    "deep": "is too thin for the layer depth",
+    "cut": "is cut at less than 30° to its surface",
+    "steps": "has a first layer higher than the layer depth",
+    "faces": "is split into several faces by its picks",
+    "fit": "got no clean quad layers at its corners",
+    "cell": "is a cell object's, where quad layers at corners are not made yet",
+}
+
+
+class RingRefused(Exception):
+    """The quad-layer ring of a free section failed after _free split the section for it (reason: a key of
+    RING_REASONS), so the section must be meshed again from its profile, without the ring."""
+
+    def __init__(self, reason):
+        super().__init__(RING_REASONS[reason])
+        self.reason = reason
 
 
 def graded_positions(length, size, first=None, depth=0.0, ratio=RATIO, ends=(True, True)):
@@ -447,7 +471,146 @@ def _section_grid(entry, block, fragmented):
     return _read([face], ())
 
 
-def _free(entry, block, fragmented, options, along=True):
+def _ring_note(entry, reason):
+    """Note that the cross-section of entry gets no quad-layer ring, for reason (a key of RING_REASONS)."""
+    _note(
+        f"Swept Body {entry['name']}: the cross-section of MAT_ID {entry['mat_id']} {RING_REASONS[reason]}; graded"
+        " triangles, so prisms"
+    )
+
+
+def _circle(p, q, r):
+    """(centre, radius) of the circle through the points p, q, r (x, y), or None when they lie on a line."""
+    (bx, by), (cx, cy) = q - p, r - p
+    d = 2 * (bx * cy - by * cx)
+    if d == 0:
+        return None
+    b2, c2 = bx * bx + by * by, cx * cx + cy * cy
+    centre = p + np.array([cy * b2 - by * c2, bx * c2 - cx * b2]) / d
+    return centre, float(np.linalg.norm(p - centre))
+
+
+def _ring_seg(c, layer, snap):
+    """The section's curve c (current model, in a plane z = constant) as a skinring.Seg in x, y in the curve's own
+    direction, its ends snap(x, y). By its geometry, as gmsh calls the straight sides of an imported profile
+    TrimmedCurves: a line when its length is its chord, a circular arc when five of its points lie on the circle through
+    its start, middle and end (a closed curve: its start and its points at a third and two thirds), else RingError
+    "curve"."""
+    lo, hi, a, b = _ends_of(c)
+    start, end = snap(a[:2]), snap(b[:2])
+    length = float(gmsh.model.occ.getMass(1, c))
+    if abs(length - math.dist(a[:2], b[:2])) <= 1e-9 * length:
+        return skinring.Seg("line", start, end, layer=layer)
+    at = np.reshape(gmsh.model.getValue(1, c, list(np.linspace(lo, hi, 7))), (-1, 3))[:, :2]
+    three = (at[0], at[3], at[6]) if start != end else (at[0], at[2], at[4])
+    circle = _circle(*three)
+    if circle is not None:
+        centre, r = circle
+        if (np.abs(np.linalg.norm(at[1:6] - centre, axis=1) - r) <= 1e-7 * r).all():
+            (bx, by), (cx, cy) = three[1] - three[0], three[2] - three[0]
+            return skinring.Seg("arc", start, end, (float(centre[0]), float(centre[1])), bx * cy - by * cx > 0, layer)
+    raise skinring.RingError("curve", "a curve of the outline is neither a line nor a circular arc")
+
+
+def _reversed(seg):
+    """The skinring.Seg seg run the other way."""
+    ccw = not seg.ccw if seg.kind == "arc" else seg.ccw
+    return skinring.Seg(seg.kind, seg.end, seg.start, seg.centre, ccw, seg.layer)
+
+
+def _loop_area(loop):
+    """The signed area a loop of skinring.Seg encloses, positive when counter-clockwise (validation._loop_area)."""
+    area = 0.0
+    for s in loop:
+        area += 0.5 * (s.start[0] * s.end[1] - s.end[0] * s.start[1])
+        if s.kind == "arc":
+            r, sweep = math.dist(s.start, s.centre), skinring.arc_sweep(s)
+            area += (1 if s.ccw else -1) * 0.5 * r * r * (sweep - math.sin(sweep))
+    return area
+
+
+def _outline(face, real):
+    """The outline of the section face (current model, in a plane z = constant) as skinring.build takes it: one loop of
+    skinring.Seg (_ring_seg) per wire, the outer wire counter-clockwise and the holes clockwise, a Seg's layer True on
+    the curves of real. End points closer than SNAP are one point, and a line whose ends are one point is left out.
+    RingError "curve" for a curve that is neither a line nor a circular arc, "faces" for a wire that is not one loop.
+    The mesher's twin of validation._ring_loops."""
+    points = []
+
+    def snap(p):
+        for q in points:
+            if math.dist(p, q) <= SNAP:
+                return q
+        points.append((float(p[0]), float(p[1])))
+        return points[-1]
+
+    loops = []
+    for wire in gmsh.model.occ.getCurveLoops(face)[1]:
+        segs = [_ring_seg(c, c in real, snap) for c in (abs(int(t)) for t in wire)]
+        left = [s for s in segs if s.kind == "arc" or s.start != s.end]
+        if not left:
+            raise skinring.RingError("faces", "a wire of the outline has no length")
+        loop, at = [], left[0].start
+        while left:
+            found = [k for k, s in enumerate(left) if at in (s.start, s.end)] if loop else [0]
+            if len(found) != 1:
+                raise skinring.RingError("faces", f"the outline is not one loop at {at}")
+            s = left.pop(found[0])
+            loop.append(s if s.start == at else _reversed(s))
+            at = loop[-1].end
+        if at != loop[0].start:
+            raise skinring.RingError("faces", "a wire of the outline does not close")
+        loops.append(loop)
+    outer = max(range(len(loops)), key=lambda k: abs(_loop_area(loops[k])))
+    return [
+        loop if (_loop_area(loop) > 0) == (k == outer) else [_reversed(s) for s in reversed(loop)]
+        for k, loop in enumerate(loops)
+    ]
+
+
+def _ringed(entry, face, real, found, ring):
+    """The section face (current model, in a plane z = constant) split by its quad-layer ring (ring: skinring.build's):
+    the ring's inset curves (lines, and arcs by start, centre and end) and end lines fragmented into it, the real
+    curves found again (as _fragment does) and the picks' dimtags on the section (found: _fragment's) moved to what the
+    fragment made of them; then meshcommon.apply_rings makes the pieces structured, with the real curves as the
+    surface. Returns (the faces, the real curves, found, apply_rings' {MAT_ID: ring}); RingRefused "fit" when a piece
+    is not found."""
+    occ = gmsh.model.occ
+    m, z = entry["mat_id"], float(gmsh.model.getBoundingBox(2, face)[2])
+    points, centres, tools = {}, [], []
+
+    def point(p):
+        if p not in points:
+            points[p] = occ.addPoint(p[0], p[1], z)
+        return points[p]
+
+    for seg in ring.inner:
+        if seg.kind == "arc":
+            centres.append((0, occ.addPoint(*seg.centre, z)))
+            tools.append((1, occ.addCircleArc(point(seg.start), centres[-1][1], point(seg.end))))
+        else:
+            tools.append((1, occ.addLine(point(seg.start), point(seg.end))))
+    tools += [(1, occ.addLine(point(a), point(b))) for a, b in ring.ends]
+    occ.remove(centres)  # the arcs keep their geometry; a point left over would be meshed
+    copies = occ.copy([(1, c) for c in real])  # the fragment renumbers the real curves it splits
+    picked = list(dict.fromkeys(dt for here in found for dt in here if dt[0] < 2))  # the picks' points and curves
+    _, out_map = occ.fragment([(2, face), *picked], tools)
+    occ.synchronize()
+    faces = sorted({t for d, t in out_map[0] if d == 2})
+    moved = {(2, face): [(2, f) for f in faces], **{dt: out_map[k + 1] for k, dt in enumerate(picked)}}
+    found = [list(dict.fromkeys(x for dt in here for x in moved[dt])) for here in found]
+    real = _real_again(faces, [t for _, t in copies])
+    occ.remove(copies, recursive=True)
+    occ.synchronize()
+    pieces = [{"corners": [[x, y, z] for x, y in p.corners]} for p in ring.pieces]
+    skins = [{"name": entry["name"], "mat_ids": [m], **entry["skin"]}]
+    ringed, misfit = apply_rings(skins, {m: faces}, {(0, m): pieces}, free={m: real})  # the real curves: the surface
+    if misfit:
+        raise RingRefused("fit")
+    return faces, real, found, ringed
+
+
+def _free(entry, block, fragmented, options, along=True, ring=True):
     """The section with the items of its block on a free mesh, in the order of mesher2d.build: the profile face
     (current model) fragmented with the pick files (fragmented: _fragment's result, with the real curves found
     again); the section size on its faces, where a Mesh Size on a face replaces it, and the picks' sizes; Refine Near
@@ -456,9 +619,36 @@ def _free(entry, block, fragmented, options, along=True):
     Section of every face the fragment leaves, without edges. With quad rows and along, the skin's size along the
     surface ("along", clamped to the section size) as in 2D (meshcommon.along_sizes): AlongFailed when the section then
     gets no clean quad rows (_clean_rows) or gmsh cannot make them, else its faceting note; along=False: today's
-    fields."""
+    fields. Quad rows asked for on a real outline with corners, not recombined: with ring, the quad-layer ring of 2D
+    (_outline, skinring.build, _ringed), the skin's graded field then sizing only the core from the ring's inset
+    curves; RingRefused when the ring, already in the section's geometry, does not fit or gets no clean quads. A ring
+    refused before that (a cell object's section, picks that split it, the first layer higher than the layer depth, a
+    skinring.RingError) is noted (_ring_note), and so graded triangles."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
     faces, real, picks, found = fragmented
+    # quad rows only when asked for ("quads": the Skin Layer's Prism layers checkbox, of the section face's Skin Layer
+    # or of a closed ring's whole-body one, as in 2D); no key: not asked
+    asked = bool(skin and real) and skin.get("quads", False)
+    quads = asked and _smooth(real, skin["layer"] * skin["depth"])
+    cornered = asked and not quads and not entry["recombine"] and not _smooth(real, 0)
+    ringed = {}  # apply_rings' {m: ring} when the section gets the ring
+    if cornered and ring:
+        reason = None
+        if "free_faces" in entry:  # its layers on a seam would have to meet the copy's
+            reason = "cell"
+        elif len(faces) != 1:
+            reason = "faces"
+        elif not ring_steps(skin["depth"], skin["per_depth"], skin["layer"], skin.get("ratio", RATIO)):
+            reason = "steps"
+        else:
+            try:
+                built = skinring.build(_outline(faces[0], real), skin["layer"] * skin["depth"])
+            except skinring.RingError as exc:
+                reason = exc.reason
+        if reason:
+            _ring_note(entry, reason)
+        else:
+            faces, real, found, ringed = _ringed(entry, faces[0], real, found, built)
     tf_job = {"transfinite": {"edges": block["transfinite"]["edges"], "bodies": []}}
     picked = {}  # Mesh Size -> {dim: [final tags]}
     refine = [(e, {}) for e in block["refine"]]
@@ -476,30 +666,23 @@ def _free(entry, block, fragmented, options, along=True):
         for d, tags in by_dim.items():
             by_size.setdefault(z, {}).setdefault(d, []).extend(tags)
     apply_size_fields(by_size)
-    skins, quads, asked, long, facets = [], False, False, {}, []
+    skins, long, facets = [], {}, []
     if skin and real:
-        # quad rows only when asked for ("quads": the Skin Layer's Prism layers checkbox, of the section face's Skin
-        # Layer or of a closed ring's whole-body one, as in 2D); no key: not asked
-        asked = skin.get("quads", False)
-        quads = asked and _smooth(real, skin["layer"] * skin["depth"])
         skins = [{"name": name, "mat_ids": [m], **skin, "quads": quads}]
         long = along_sizes(skins, {m: size}, {m}) if quads and along else {}  # {m: the size along the surface}
-        refine += skin_refinements(skins, {m: size}, {(0, m): {1: real}}, long)
+        refine += skin_refinements(skins, {m: size}, {(0, m): {1: real}}, long, ringed)  # a ring's: the core only
         refine += cut_refinements(skins, long, {m: size}, {m: faces}, {m: real})  # the first layer height on cuts
         facets = facet_notes(skins, long, {m: real}, "Swept Body")  # noted once the rows are clean
     apply_refinements(refine, {m: faces}, 2)
     if quads:
         apply_quad_layers(skins, {m: faces}, (), {(0, m): {1: real}})
-    elif skins and asked and not entry["recombine"]:
+    elif asked and not entry["recombine"] and not cornered:  # _smooth's other reason: the rows would fold
         deep, tight = skin["layer"] * skin["depth"], _tightest(real)
-        if deep > (1 + 1e-9) * tight:  # _smooth's other reason: the rows would fold where the outline curves
-            _note(
-                f"Swept Body {name}: the quad rows of MAT_ID {m} would be {deep:g} mm deep, and the outline of its"
-                f" cross-section curves with a radius of about {tight:.3g} mm; graded triangles, so prisms. A layer"
-                " shallower than that radius gets the quad rows"
-            )
-        else:
-            _note(f"Swept Body {name}: the cross-section of MAT_ID {m} has sharp corners; graded triangles, so prisms")
+        _note(
+            f"Swept Body {name}: the quad rows of MAT_ID {m} would be {deep:g} mm deep, and the outline of its"
+            f" cross-section curves with a radius of about {tight:.3g} mm; graded triangles, so prisms. A layer"
+            " shallower than that radius gets the quad rows"
+        )
     mapped = [
         ("edge", item, os.path.basename(path), here)
         for (kind, item, path, _), here in zip(picks, found)
@@ -509,11 +692,18 @@ def _free(entry, block, fragmented, options, along=True):
     recombined = [m] if entry["recombine"] else []
     job = {"bodies": [{"mat_id": m, "name": name}], "recombine": recombined, "options": options or {}}
     apply_recombine(job, {m: faces}, 2, tf, mapped)
-    mesh_with_fallback(2, {m: name} if long else None)
+    try:
+        mesh_with_fallback(2, {m: name} if long else None)
+    except Exception as exc:
+        if ringed:  # gmsh could not make the ring's pieces, or not around them
+            raise RingRefused("fit") from exc
+        raise
     # the faces the real curves reach hold the rows; the others (a core split off by a pick) need none, but no
     # inverted element either
     if long and not (_clean_rows(layer_faces(faces, real)) and _worst(2, faces) > 0):
         raise AlongFailed({m: name})
+    if ringed and not (_clean_rows(ringed[m]["pieces"]) and _worst(2, faces) > 0):
+        raise RingRefused("fit")
     for text in facets:
         _note(text)
     return _read(faces, ())

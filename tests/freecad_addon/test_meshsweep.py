@@ -1105,6 +1105,24 @@ def test_entry_skin_follows_its_checkbox(tmp_path, capsys):
     assert "so prisms" not in capsys.readouterr().err
 
 
+# the texts of the notes of a cornered section that gets no quad-layer ring, by reason (meshsweep.RING_REASONS)
+REASONS = {
+    "curve": "has a spline or an ellipse in its outline",
+    "sharp": "has a corner sharper than 30°",
+    "radius": "has a rounded corner smaller than the layer depth",
+    "deep": "is too thin for the layer depth",
+    "cut": "is cut at less than 30° to its surface",
+    "steps": "has a first layer higher than the layer depth",
+    "faces": "is split into several faces by its picks",
+    "fit": "got no clean quad layers at its corners",
+    "cell": "is a cell object's, where quad layers at corners are not made yet",
+}
+
+
+def ring_note(reason):
+    return f"NOTE: Swept Body Bar: the cross-section of MAT_ID 7 {REASONS[reason]}; graded triangles, so prisms"
+
+
 def test_entry_skin_on_sharp_corners(tmp_path, capsys):
     """A bar is no grid because it has four sides: graded triangles, and the note only when rows were asked for."""
     meshcommon._noted.clear()
@@ -1112,14 +1130,14 @@ def test_entry_skin_on_sharp_corners(tmp_path, capsys):
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, skin=SKIN)
     assert len(s.quad) == 0 and "so prisms" not in capsys.readouterr().err
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, skin={**SKIN, "quads": True})
-    note = "NOTE: Swept Body Bar: the cross-section of MAT_ID 7 has sharp corners; graded triangles, so prisms"
+    note = ring_note("deep")
     assert len(s.quad) == 0 and note in capsys.readouterr().err
 
 
 def test_section_skin_rows_asked_for_on_sharp_corners(tmp_path, capsys):
     meshcommon._noted.clear()
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
-    note = "NOTE: Swept Body Bar: the cross-section of MAT_ID 7 has sharp corners; graded triangles, so prisms"
+    note = ring_note("deep")
     e = with_section(entry("bar.brep", skin=None), skin={**SKIN, "quads": False})
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=e)
     assert len(s.quad) == 0 and note not in capsys.readouterr().err
@@ -1262,7 +1280,7 @@ def test_a_free_skinned_bar_has_sharp_corners(tmp_path, capsys):
     write_rect(str(tmp_path / "bar.brep"), -5, -2, 3, 10, 4)
     write_line(str(tmp_path / "edge.brep"), (-5, -2, 3), (5, -2, 3))
     sizes = [{"name": "Fine", "size": 0.5, "files": ["edge.brep"]}]
-    note = "NOTE: Swept Body Bar: the cross-section of MAT_ID 7 has sharp corners; graded triangles, so prisms"
+    note = ring_note("deep")
     rows = entry("bar.brep", skin={**SKIN, "quads": True})  # quad rows asked for
     section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(rows, sizes=sizes))
     assert note in capsys.readouterr().err
@@ -1711,3 +1729,166 @@ def test_section_along_fragmented_by_a_pick_keeps_it(tmp_path, capsys):
     assert REMESHED not in capsys.readouterr().err
     assert quad_rows(s) == quad_rows(today) > 0
     assert len(s.quad) < len(today.quad) and worst(s) > 0
+
+
+# WIDE: the bar 10 x 40 in z = 3; its quad layers 0.5, 0.6, 0.72, 0.864 (SKIN, ratio 1.2) scaled to the 3 mm depth
+LAYERS = np.array([0, 0.5, 1.1, 1.82, 2.684]) * 3 / 2.684
+RING = {**SKIN, "quads": True}
+
+
+def write_wide(path, spline=False):
+    (write_spline_rect if spline else write_rect)(str(path), -5, -20, 3, 10, 40)
+
+
+def wide_depth(xyz):
+    """How far the points (n x 3) lie inside the outline of WIDE."""
+    return np.min([xyz[:, 0] + 5, 5 - xyz[:, 0], xyz[:, 1] + 20, 20 - xyz[:, 1]], axis=0)
+
+
+def write_outline(path, edges):
+    """One BREP holding the plane face in z = 0 bounded by edges: (x, y) pairs joined by lines, (start, centre, end)
+    circular arcs, or ("spline", points) B-splines through those control points."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        points = {}
+
+        def point(p):
+            if p not in points:
+                points[p] = occ.addPoint(p[0], p[1], 0)
+            return points[p]
+
+        curves = []
+        for e in edges:
+            if e[0] == "spline":
+                curves.append(occ.addBSpline([point(p) for p in e[1]], degree=2))
+            elif len(e) == 2:
+                curves.append(occ.addLine(point(e[0]), point(e[1])))
+            else:
+                curves.append(occ.addCircleArc(point(e[0]), occ.addPoint(*e[1], 0), point(e[2])))
+        occ.addPlaneSurface([occ.addCurveLoop(curves)])
+        occ.synchronize()
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+
+
+# NOTCH: about 20 x 12, two sharp corners at the bottom, one inward corner where the bottom steps up by 2, and the two
+# top corners rounded with a radius of 4 (above the 3 mm layer depth)
+NOTCH = [
+    ((0, 0), (10, 0)),
+    ((10, 0), (10, 2)),
+    ((10, 2), (20, 2)),
+    ((20, 2), (20, 8)),
+    ((20, 8), (16, 8), (16, 12)),
+    ((16, 12), (4, 12)),
+    ((4, 12), (4, 8), (0, 8)),
+    ((0, 8), (0, 0)),
+]
+# SPLINE: WIDE in z = 0 with its top side a curved B-spline (a parabola, no circle)
+SPLINE = [((-5, -20), (5, -20)), ((5, -20), (5, 20)), ("spline", [(5, 20), (0, 22), (-5, 20)]), ((-5, 20), (-5, -20))]
+WEDGE_TOP = (40, 40 * math.tan(math.radians(20)))  # WEDGE: a triangle with a corner of 20° at the origin
+
+
+def test_cornered_section_gets_the_ring(tmp_path, capsys):
+    """Quad rows asked for on a bar with corners: the quad-layer ring, quads within the layer depth of the outline and
+    triangles inside it; across the ring the layers of ring_steps. A straight B-spline side is a line."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    assert len(s.quad) > 0 and len(s.tri) > 0
+    assert wide_depth(s.xyz[np.unique(s.quad)]).max() <= 3 + 1e-6
+    assert wide_depth(s.xyz[s.tri].mean(axis=1)).min() >= 3 - 1e-6
+    quad_nodes = np.unique(s.quad)
+    mid = quad_nodes[np.isclose(s.xyz[quad_nodes, 1], 0, atol=1e-6) & (s.xyz[quad_nodes, 0] < 0)]
+    assert np.allclose(np.unique((s.xyz[mid, 0] + 5).round(6)), LAYERS, rtol=0, atol=1e-6)
+    tidy(s)
+    assert "NOTE" not in capsys.readouterr().err
+    write_wide(tmp_path / "spline.brep", spline=True)
+    splined = section("spline.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    assert (len(splined.quad), len(splined.tri)) == (len(s.quad), len(s.tri))
+
+
+def test_cornered_section_with_a_cut_side(tmp_path, capsys):
+    """HALF: the bottom side of WIDE is a cut. No quad row along it: the ring's three pieces end on it, their end lines
+    on it with the layers' steps within 3 mm of its ends, triangles between them."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    cut = next(k for k, box in enumerate(curve_boxes(tmp_path / "wide.brep")) if np.isclose(box[4], -20))
+    s = section("wide.brep", [k for k in range(4) if k != cut], tmp_path, skin=RING)
+    assert len(s.quad) > 0 and len(s.tri) > 0
+    depth = np.min([s.xyz[:, 0] + 5, 5 - s.xyz[:, 0], 20 - s.xyz[:, 1]], axis=0)  # from the real sides only
+    assert depth[np.unique(s.quad)].max() <= 3 + 1e-6
+    rows = beside(s, 1, -20)
+    quads = {tuple(c.round(6)) for c in s.xyz[s.quad].mean(axis=1)}
+    near = [abs(c[0]) >= 2 - 1e-6 for _, c in rows if tuple(c.round(6)) in quads]
+    assert near and all(near)  # the quads beside the cut lie within 3 mm of its ends
+    x = np.sort(s.xyz[on(s, 1, -20), 0])
+    assert np.allclose(x[x <= -2 + 1e-6] + 5, LAYERS, rtol=0, atol=1e-6)
+    assert np.allclose(5 - x[x >= 2 - 1e-6][::-1], LAYERS, rtol=0, atol=1e-6)
+    tidy(s)
+    assert "NOTE" not in capsys.readouterr().err
+
+
+def test_cornered_section_with_arcs(tmp_path, capsys):
+    """NOTCH: the ring with arc pieces; no element turned over."""
+    meshcommon._noted.clear()
+    write_outline(tmp_path / "notch.brep", NOTCH)
+    s = section("notch.brep", list(range(len(NOTCH))), tmp_path, skin=RING)
+    assert len(s.quad) > 0 and len(s.tri) > 0
+    tidy(s)
+
+    def area(cells):  # signed, in the plane z = 0
+        p = s.xyz[cells][:, :, :2]
+        q = np.roll(p, -1, axis=1)
+        return 0.5 * (p[:, :, 0] * q[:, :, 1] - q[:, :, 0] * p[:, :, 1]).sum(axis=1)
+
+    areas = np.concatenate([area(s.quad), area(s.tri)])
+    assert (areas * np.sign(areas[0]) > 0).all()
+    assert "NOTE" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "outline, reason",
+    [
+        ([((-5, -2), (5, -2)), ((5, -2), (5, 2)), ((5, 2), (-5, 2)), ((-5, 2), (-5, -2))], "deep"),  # THIN: 10 x 4
+        (SPLINE, "curve"),
+        ([((0, 0), (40, 0)), ((40, 0), WEDGE_TOP), (WEDGE_TOP, (0, 0))], "sharp"),
+    ],
+)
+def test_cornered_section_refusals(tmp_path, capsys, outline, reason):
+    meshcommon._noted.clear()
+    write_outline(tmp_path / "profile.brep", outline)
+    s = section("profile.brep", list(range(len(outline))), tmp_path, skin=RING)
+    assert len(s.quad) == 0 and len(s.tri) > 0
+    assert ring_note(reason) in capsys.readouterr().err
+
+
+def test_cornered_section_first_layer_too_high(tmp_path, capsys):
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin={"depth": 4.0, "per_depth": 1.0, "layer": 0.5, "quads": True})
+    assert len(s.quad) == 0 and ring_note("steps") in capsys.readouterr().err
+
+
+def test_cornered_section_of_a_cell_keeps_triangles(tmp_path, capsys):
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    e = entry("wide.brep", skin=RING)
+    e["free_faces"] = []
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, e=e)
+    assert len(s.quad) == 0 and ring_note("cell") in capsys.readouterr().err
+
+
+def test_smooth_and_recombined_sections_are_untouched(tmp_path, monkeypatch):
+    def refused(*args):
+        raise AssertionError("no ring here")
+
+    monkeypatch.setattr(meshsweep.skinring, "build", refused)
+    write_disc(tmp_path / "wire.brep", 5)
+    s = section("wire.brep", [0], tmp_path, skin=RING)
+    assert len(s.quad) > 0 and len(s.tri) > 0
+    write_wide(tmp_path / "wide.brep")
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING, recombine=True)
+    assert len(s.quad) > 0 and len(s.tri) == 0
