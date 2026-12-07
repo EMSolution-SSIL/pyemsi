@@ -4,6 +4,7 @@ Run from the repo root: pixi run -e addon pytest tests/freecad_addon/test_meshsw
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 
@@ -1897,6 +1898,28 @@ def test_cornered_section_refusals(tmp_path, capsys, outline, reason):
     assert ring_note(reason) in capsys.readouterr().err
 
 
+def test_every_ring_reason_has_a_note():
+    """Every reason skinring raises a RingError with (read from its source) has a note text in RING_REASONS."""
+    with open(meshsweep.skinring.__file__, encoding="utf-8") as fh:
+        reasons = set(re.findall(r'RingError\("(\w+)"', fh.read()))
+    assert reasons and reasons <= set(meshsweep.RING_REASONS)
+
+
+def test_cornered_section_unknown_ring_reason_is_fit(tmp_path, monkeypatch, capsys):
+    """A RingError with a reason RING_REASONS does not know: graded triangles with the note "fit"; the job goes on."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+
+    def refused(*args):
+        raise meshsweep.skinring.RingError("unheard", "")
+
+    monkeypatch.setattr(meshsweep.skinring, "build", refused)
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    err = capsys.readouterr().err
+    assert len(s.quad) == 0 and len(s.tri) > 0
+    assert ring_note("fit") in err and err.count("NOTE") == 1
+
+
 def test_cornered_section_first_layer_too_high(tmp_path, capsys):
     meshcommon._noted.clear()
     write_wide(tmp_path / "wide.brep")
@@ -1962,6 +1985,29 @@ def test_cornered_section_with_a_count_on_a_side(tmp_path, capsys):
     assert "NOTE" not in capsys.readouterr().err
 
 
+CUT_STEPS = "Swept Body Bar: MAT_ID 7: the layers' steps are used on the cut where a Transfinite Edges item is set"
+
+
+@pytest.mark.parametrize("clean", [True, False])
+def test_cornered_section_count_on_the_cut(tmp_path, monkeypatch, capsys, clean):
+    """HALF with a Transfinite Edges count on its cut: the ring's end lines on it take the layers' steps, noted once as
+    the Swept Body's. Rows that are not clean refuse the ring: then only the note "fit", none about the steps."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    write_line(str(tmp_path / "edge.brep"), (-5, -20, 3), (5, -20, 3))
+    cut = next(k for k, box in enumerate(curve_boxes(tmp_path / "wide.brep")) if np.isclose(box[4], -20))
+    e = with_section(entry("wide.brep", skin=RING), transfinite={"edges": [count_edges("Eleven", 11, ["edge.brep"])]})
+    if not clean:
+        monkeypatch.setattr(meshsweep, "_clean_rows", lambda faces: False)
+    s = section("wide.brep", [k for k in range(4) if k != cut], tmp_path, e=e)
+    err = capsys.readouterr().err
+    assert "Skin Layer" not in err
+    if clean:
+        assert len(s.quad) > 0 and CUT_STEPS in err and err.count("the layers' steps") == 1
+    else:
+        assert len(s.quad) == 0 and ring_note("fit") in err and "the layers' steps" not in err
+
+
 def test_cornered_section_split_at_points(tmp_path, capsys):
     """WIDE with its left side split in the middle (section_mesh's points): the two halves are one side of the ring,
     with quads on both."""
@@ -1971,6 +2017,49 @@ def test_cornered_section_split_at_points(tmp_path, capsys):
     left = s.xyz[left_piece(s, s.quad)].mean(axis=1)
     assert (left[:, 1] < 0).any() and (left[:, 1] > 0).any()
     assert wide_depth(s.xyz[np.unique(s.quad)]).max() <= 3 + 1e-6
+    tidy(s)
+    assert "NOTE" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("pick", ["point", "edge"])
+def test_cornered_section_with_a_mesh_size_pick(tmp_path, capsys, pick):
+    """WIDE with a Mesh Size of 0.5 on a point in the middle of its left side or on its right side: still the ring,
+    its quads within the layer depth; no note."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    if pick == "point":
+        write_point(str(tmp_path / "pick.brep"), (-5, 0, 3))
+    else:
+        write_line(str(tmp_path / "pick.brep"), (5, -20, 3), (5, 20, 3))
+    sizes = [{"name": "Fine", "size": 0.5, "files": ["pick.brep"]}]
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("wide.brep", skin=RING), sizes=sizes))
+    assert len(s.quad) > 0 and len(s.tri) > 0
+    assert wide_depth(s.xyz[np.unique(s.quad)]).max() <= 3 + 1e-6
+    tidy(s)
+    assert "NOTE" not in capsys.readouterr().err
+
+
+def test_cornered_section_with_a_hole(tmp_path, capsys):
+    """A 30 x 30 square with a 10 x 10 square hole, every side real: quads along the outer outline and around the hole,
+    all within the layer depth of one of them; the elements fill the face; no note."""
+    meshcommon._noted.clear()
+    write_polygons(
+        str(tmp_path / "holed.brep"), [[(0, 0), (30, 0), (30, 30), (0, 30)], [(10, 10), (20, 10), (20, 20), (10, 20)]]
+    )
+    s = section("holed.brep", list(range(8)), tmp_path, skin=RING)
+    assert len(s.quad) > 0 and len(s.tri) > 0
+    xy = s.xyz[np.unique(s.quad)][:, :2]
+    outer = np.min([xy[:, 0], 30 - xy[:, 0], xy[:, 1], 30 - xy[:, 1]], axis=0)
+    hole = np.max([np.abs(xy[:, 0] - 15), np.abs(xy[:, 1] - 15)], axis=0) - 5  # from the hole's sides, outside it
+    assert (outer <= 3 + 1e-6).any() and (hole <= 3 + 1e-6).any()
+    assert (np.minimum(outer, hole) <= 3 + 1e-6).all()
+
+    def area(cells):
+        p = s.xyz[cells][:, :, :2]
+        q = np.roll(p, -1, axis=1)
+        return np.abs(0.5 * (p[:, :, 0] * q[:, :, 1] - q[:, :, 0] * p[:, :, 1]).sum(axis=1)).sum()
+
+    assert area(s.quad) + area(s.tri) == pytest.approx(30 * 30 - 10 * 10, rel=1e-9)
     tidy(s)
     assert "NOTE" not in capsys.readouterr().err
 

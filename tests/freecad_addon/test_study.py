@@ -1751,6 +1751,28 @@ class StudyTest(unittest.TestCase):
     def test_cornered_closed_ring_with_room(self):
         self.assertEqual(self.closed_ring_says(self.tube(32, 20, 12))[0], [])  # a 12 x 12 section
 
+    def test_cornered_closed_ring_not_recognised_says_nothing(self):
+        # recognise_body refuses the ring (a str) where _skin_layers asks for its profiles: no section warning, no error
+        texts, skin, ring = self.closed_ring_says(self.tube())
+        self.assertEqual(texts, [self.section_text(skin, ring, "deep")])  # the branch is reached
+        real = sweeps.recognise_body
+
+        def refused(*args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "_skin_layers":
+                return "not a sweep"
+            return real(*args, **kwargs)
+
+        with mock.patch.object(sweeps, "recognise_body", refused):
+            self.assertEqual(self.section_texts(skin), [])
+
+    def test_cornered_section_whose_lines_give_no_face(self):
+        # the section's straight edges made lines give no face (Part.OCCError): "fit", and Validate goes on
+        bar, skin = self.section_skin(polygon_face(WIDE))
+        with mock.patch.object(
+            validation, "_straight_as_lines", side_effect=Part.OCCError("BRep_API: command not done")
+        ):
+            self.assertEqual(self.section_texts(skin), [self.section_text(skin, bar, "fit")])
+
     def meshed_agree(self, skin):
         """Validate's section warning for skin and the mesher's note on the section agree: the same reason, or
         neither. Returns the reason or None."""

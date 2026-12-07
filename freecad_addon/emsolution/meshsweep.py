@@ -581,7 +581,8 @@ def _ringed(entry, face, real, found, ring, along):
     surface and along ({MAT_ID: the size along the surface}, along_sizes) along them. Returns (the faces, the real
     curves, found, apply_rings' {MAT_ID: ring}); RingRefused "fit" when a piece is not found."""
     occ = gmsh.model.occ
-    m, z = entry["mat_id"], float(gmsh.model.getBoundingBox(2, face)[2])
+    box = gmsh.model.getBoundingBox(2, face)
+    m, z = entry["mat_id"], (box[2] + box[5]) / 2  # the box is padded: its middle is the face's plane
     points, centres, tools = {}, [], []
 
     def point(p):
@@ -655,7 +656,7 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
                 if along:  # the skin has "quads", which along_sizes asks for
                     long = along_sizes([{"name": name, "mat_ids": [m], **skin}], {m: size}, {m})
             except skinring.RingError as exc:
-                reason = exc.reason
+                reason = exc.reason if exc.reason in RING_REASONS else "fit"  # a reason without a note text: "fit"
             except Exception:  # nothing of the ring is in the section yet: graded triangles on the spot
                 reason = "fit"
         if reason:
@@ -706,7 +707,13 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
             if kind == "Transfinite Edges"
         ]
         tf = apply_transfinite(tf_job, mapped, {m: faces}, 2)
-        ring_counts(ringed, tf[0])  # a count on a ring's layer curve: on its inset curve too
+        held = []
+        ring_counts(ringed, tf[0], held)  # a count on a ring's layer curve: on its inset curve too
+        if held:  # noted with the faceting notes, once the rows are clean: a refused ring has no steps on the cut
+            facets.append(
+                f"Swept Body {name}: MAT_ID {m}: the layers' steps are used on the cut where a Transfinite Edges item"
+                " is set"
+            )
         recombined = [m] if entry["recombine"] else []
         job = {"bodies": [{"mat_id": m, "name": name}], "recombine": recombined, "options": options or {}}
         apply_recombine(job, {m: faces}, 2, tf, mapped)

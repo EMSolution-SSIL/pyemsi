@@ -514,7 +514,8 @@ def _skin_layers(study, included, bodies, r, sections=None):
             shape = geometry.global_shape(b)
             _deeper_than_half(r, s, b, name, shape, three, layer)
             if ring and s.QuadLayers and b.Name not in recombined and owners[b.Name] is s:  # its rows: the first's
-                profiles = [x.face for x in sweeps.recognise_body(shape)]  # once per shape while Validate runs
+                result = sweeps.recognise_body(shape)  # once per shape while Validate runs
+                profiles = [] if isinstance(result, str) else [x.face for x in result]  # a str: no sweep, nothing said
                 height = depth / s.ElementsPerDepth
                 found = [section_ring(study, b, shape, bodies, f, layer, height, swept_known) for f in profiles]
                 for why in dict.fromkeys(x for x in found if x):
@@ -696,7 +697,8 @@ def section_ring(study, body, shape, bodies, face, depth, first, known=None):
     - None when it has corners and gets the quad-layer ring;
     - else why it gets graded triangles: a key of SECTION_REASONS. In the mesher's order: "cell" for a cell object of
       a Symmetric Group, "steps", then skinring.build's RingError. Not foreseen here: "faces" (picks that split the
-      section) and "fit", which only the mesher finds; a wire that is not one loop is "fit", as in the mesher.
+      section) and "fit", which only the mesher finds; a wire that is not one loop is "fit", as in the mesher, and so is
+      a face whose straight edges made lines give no face.
     face: the section, the start face in shape (the body's global shape) or a closed ring's profile; depth: the layer
     depth, LayerDepth * SkinDepth; first: the first layer height. An edge of face is a layer curve when the side face
     of the solid on it is real surface (_swept_real). known: a dict the caller keeps for every section of one Validate
@@ -728,7 +730,11 @@ def section_ring(study, body, shape, bodies, face, depth, first, known=None):
     u = normal.cross(App.Vector(1, 0, 0) if abs(normal.x) < 0.9 else App.Vector(0, 1, 0)).normalize()
     v = normal.cross(u)
     try:
-        skinring.build(_ring_loops(_straight_as_lines(face), is_layer, lambda p: (p.dot(u), p.dot(v))), depth)
+        flat = _straight_as_lines(face)
+    except (Part.OCCError, ValueError, RuntimeError):  # its straight edges made lines give no face: no loop to build on
+        return "fit"
+    try:
+        skinring.build(_ring_loops(flat, is_layer, lambda p: (p.dot(u), p.dot(v))), depth)
     except skinring.RingError as error:
         return "fit" if error.reason == "faces" else error.reason
     return None

@@ -502,12 +502,13 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None, free=None, no
     return out, misfit
 
 
-def ring_counts(ringed, tf_curves):
+def ring_counts(ringed, tf_curves, held=None):
     """2D, after apply_transfinite: a ring piece (ringed: apply_rings' result) whose layer curve has a count of its own
     (tf_curves: apply_transfinite's {curve: (nodes, item name)}; a Transfinite Edges item on that curve, or the edges
     of a structured neighbour) takes that count on its inset curve too, in place of the size along the surface. A
     piece's end curve on a cut that a Transfinite Edges item gave a count takes the layers' steps again (noted once):
-    the item's count stays on the rest of the cut."""
+    the item's count stays on the rest of the cut. held: a list that gets the MAT_IDs of those rings in place of the
+    note (meshsweep notes a swept section's once its rows are clean)."""
     mesh = gmsh.model.mesh
     for m, ring in ringed.items():
         for outer, inner in ring["sides"]:
@@ -519,7 +520,9 @@ def ring_counts(ringed, tf_curves):
                 ratio = ring["ratio"]
                 mesh.setTransfiniteCurve(c, ring["nodes"], "Progression", ratio if outward else 1 / ratio)
                 overridden = True
-        if overridden:
+        if overridden and held is not None:
+            held.append(m)
+        elif overridden:
             _note(
                 f"Skin Layer {ring['name']}: MAT_ID {m}: the layers' steps are used on the cut where a Transfinite"
                 " Edges item is set"
