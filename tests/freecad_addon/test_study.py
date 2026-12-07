@@ -24,6 +24,29 @@ from .test_mesher import inner_free_faces
 
 MESHER = os.path.join(os.path.dirname(__file__), "..", "..", "freecad_addon", "emsolution", "mesher.py")
 MESHER2D = os.path.join(os.path.dirname(__file__), "..", "..", "freecad_addon", "emsolution", "mesher2d.py")
+sys.path.insert(0, os.path.dirname(MESHER))  # meshsweep imports its neighbours by bare name, as in the mesher process
+import meshsweep  # noqa: E402 - needs the path above
+
+# sections in z = 0 of test_meshsweep's cornered sections: WIDE 10 x 40, THIN 10 x 4, WEDGE a 20° corner at the origin
+WIDE = ((-5, -20), (5, -20), (5, 20), (-5, 20))
+THIN = ((-5, -2), (5, -2), (5, 2), (-5, 2))
+WEDGE = ((0, 0), (40, 0), (40, 40 * math.tan(math.radians(20))))
+
+
+def polygon_face(points):
+    """The plane face in z = 0 inside the polygon through points (x, y)."""
+    corners = [App.Vector(x, y, 0) for x, y in points]
+    return Part.Face(Part.makePolygon(corners + corners[:1]))
+
+
+def spline_face(straight=False):
+    """WIDE with its top side a B-spline: curved (a parabola, test_meshsweep's SPLINE), or straight."""
+    corners = [App.Vector(x, y, 0) for x, y in WIDE]
+    top = Part.BSplineCurve()
+    top.buildFromPoles([corners[2], App.Vector(0, 20 if straight else 22, 0), corners[3]], False, 2)
+    edges = [Part.LineSegment(corners[k], corners[k + 1]).toShape() for k in (0, 1)]
+    edges += [top.toShape(), Part.LineSegment(corners[3], corners[0]).toShape()]
+    return Part.Face(Part.Wire(edges))
 
 
 def msh_element_types(path, dim):
@@ -1588,6 +1611,150 @@ class StudyTest(unittest.TestCase):
         self.assertEqual([t for t in self.problems("warning") if "quad rows" in t], [])
         skin.LayerDepth, skin.QuadLayers = 4, False
         self.assertEqual([t for t in self.problems("warning") if "quad rows" in t], [])
+
+    # ---- the quad-layer ring at the corners of a swept section (meshsweep._free): Validate says when it is not made
+
+    def section_skin(self, face):
+        """(bar, Skin Layer): the plane face (in z = 0) swept 40 mm along z, no Air Region, its section face with a
+        Skin Layer of skin depth 1 mm and Prism layers ticked: 3 mm of layers."""
+        bar, item = self.swept_job(face.extrude(App.Vector(0, 0, 40)))
+        shape = geometry.global_shape(bar)
+        start = next(f"Face{k}" for k, f in enumerate(shape.Faces, 1) if abs(f.CenterOfMass.z) < 1e-9)
+        item.StartFace = [(bar, (start,))]
+        skin = objects.make_skin_layer(self.study, [(bar, start)], 1)
+        skin.QuadLayers = True
+        self.doc.recompute()
+        return bar, skin
+
+    def section_texts(self, skin):
+        """Validate's warnings that the section of a swept body gets no quad layers at its corners."""
+        return [t for t in self.problems("warning") if t.startswith(f"Skin Layer {skin.Label}: the section of")]
+
+    def section_text(self, skin, body, reason):
+        text = validation.SECTION_REASONS[reason]
+        return f"Skin Layer {skin.Label}: the section of {objects.display_name(body)} {text}; it gets graded triangles."
+
+    def test_section_reasons_are_the_meshers(self):
+        self.assertEqual(validation.SECTION_REASONS, meshsweep.RING_REASONS)
+
+    def assert_section_says(self, face, reason):
+        """The section face swept (section_skin) gets Validate's warning for reason, or none (reason None)."""
+        bar, skin = self.section_skin(face)
+        self.assertEqual(self.section_texts(skin), [self.section_text(skin, bar, reason)] if reason else [])
+
+    def test_cornered_section_too_thin(self):
+        self.assert_section_says(polygon_face(THIN), "deep")
+
+    def test_cornered_section_too_sharp(self):
+        self.assert_section_says(polygon_face(WEDGE), "sharp")
+
+    def test_cornered_section_with_a_spline(self):
+        self.assert_section_says(spline_face(), "curve")
+
+    def test_cornered_section_that_gets_the_ring(self):
+        self.assert_section_says(polygon_face(WIDE), None)
+
+    def test_cornered_section_with_a_straight_spline_side(self):
+        # the mesher takes a straight B-spline as a line (meshsweep._ring_seg): WIDE's ring
+        self.assert_section_says(spline_face(straight=True), None)
+
+    def test_cornered_section_first_layer_too_high(self):
+        bar, skin = self.section_skin(polygon_face(WIDE))
+        skin.SkinDepth, skin.ElementsPerDepth, skin.LayerDepth = 4, 1, 0.5  # a first layer of 4 mm in 2 mm of layers
+        self.assertEqual(self.section_texts(skin), [self.section_text(skin, bar, "steps")])
+
+    def test_cornered_section_of_a_cell(self):
+        cell, _ = self.swept_sector()  # a 2 x 4 section
+        (air,) = objects.air_regions(self.study)
+        for side in objects.SIDES:  # air above and below too: all four sides of the section toward the free side
+            setattr(air, f"Pad{side}", 3)
+        (s,) = validation.swept_sections(self.study)[cell.Name]
+        skin = objects.make_skin_layer(self.study, [(cell, s.start)], 0.5)
+        skin.QuadLayers = True
+        self.doc.recompute()
+        self.assertEqual(self.section_texts(skin), [self.section_text(skin, cell, "cell")])
+
+    def test_cornered_section_without_quad_rows_says_nothing(self):
+        """THIN with the tick off, recombined, or structured by a Transfinite Body on its section: no ring is asked."""
+        bar, skin = self.section_skin(polygon_face(THIN))
+        start = skin.References[0][1][0]
+        skin.QuadLayers = False
+        self.assertEqual(self.section_texts(skin), [])
+        skin.QuadLayers = True
+        for kind in ("Recombine", "Transfinite Body"):
+            item = self.make_pick(kind, bar, start)
+            self.doc.recompute()
+            self.assertEqual(self.section_texts(skin), [], kind)
+            self.doc.removeObject(item.Name)
+
+    def closed_ring_says(self, tube):
+        """Validate's section warnings for a closed ring of the shape tube in an Air Region, swept, with a whole-body
+        Skin Layer asking for quad rows; and the Skin Layer and the ring."""
+        ring = self.shape_body("Ring", tube)
+        objects.make_air_region(self.study)
+        cases.swept(self.study, [(ring, "")])
+        skin = objects.make_skin_layer(self.study, [(ring, "")])
+        skin.QuadLayers = True
+        self.doc.recompute()
+        return self.section_texts(skin), skin, ring
+
+    def test_cornered_closed_ring_too_thin(self):
+        texts, skin, ring = self.closed_ring_says(self.tube())  # a 5 x 8 section: no room for 3 mm of layers
+        self.assertEqual(texts, [self.section_text(skin, ring, "deep")])
+
+    def test_cornered_closed_ring_with_room(self):
+        self.assertEqual(self.closed_ring_says(self.tube(32, 20, 12))[0], [])  # a 12 x 12 section
+
+    def meshed_agree(self, skin):
+        """Validate's section warning for skin and the mesher's note on the section agree: the same reason, or
+        neither. Returns the reason or None."""
+        texts = self.section_texts(skin)
+        r = subprocess.run(
+            [sys.executable, MESHER, jobwriter.write_job(self.study)],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        notes = [line for line in r.stderr.splitlines() if line.endswith("graded triangles, so prisms")]
+        said = [k for k, text in meshsweep.RING_REASONS.items() if any(f" {text};" in line for line in notes)]
+        warned = [k for k, text in validation.SECTION_REASONS.items() if any(f" {text};" in t for t in texts)]
+        self.assertEqual(warned, said, (texts, notes))
+        return said[0] if said else None
+
+    def test_thin_section_validate_and_mesher_agree(self):
+        # in a Study with no Air Region every side of the section is surface, in Validate and in the mesher
+        self.assertEqual(self.meshed_agree(self.section_skin(polygon_face(THIN))[1]), "deep")
+
+    def test_sharp_section_validate_and_mesher_agree(self):
+        self.assertEqual(self.meshed_agree(self.section_skin(polygon_face(WEDGE))[1]), "sharp")
+
+    def test_spline_section_validate_and_mesher_agree(self):
+        self.assertEqual(self.meshed_agree(self.section_skin(spline_face())[1]), "curve")
+
+    def test_wide_section_validate_and_mesher_agree(self):
+        self.assertIsNone(self.meshed_agree(self.section_skin(polygon_face(WIDE))[1]))
+
+    def test_cornered_section_on_the_air_outside_agrees(self):
+        """WIDE with its short side y = -20 on the outside of the Air Region (a symmetry plane): a cut, so the ring has
+        three pieces and nothing is said, by Validate or by the mesher."""
+        bar, skin = self.section_skin(polygon_face(WIDE))
+        air = objects.make_air_region(self.study, "Box", SizeMode="Padding")
+        for side in objects.SIDES:
+            setattr(air, f"Pad{side}Percent", 0)
+            setattr(air, f"Pad{side}", 0 if side == "YMinus" else 10)
+        objects.make_mesh_size(self.study, 10.0, [(air, "")])
+        self.doc.recompute()
+        shape = geometry.global_shape(bar)
+        real = validation._swept_real(self.study, bar, shape, [bar], shape.Solids[0])
+        self.assertEqual(sorted(round(f.CenterOfMass.y, 6) + 0.0 for f in real), [0, 0, 0, 0, 20])  # not y = -20
+        self.assertIsNone(self.meshed_agree(skin))
+        gmsh.initialize()
+        self.addCleanup(gmsh.finalize)
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.open(jobwriter.mesh_file(self.study))
+        kinds = {gmsh.model.mesh.getElementProperties(t)[0] for t in gmsh.model.mesh.getElements(3)[0]}
+        self.assertIn("Hexahedron 8", kinds)  # the ring's layers, swept
 
     def test_section_items_lists_every_section_pick(self):
         bar, _, start, end, side = self.section_job()
