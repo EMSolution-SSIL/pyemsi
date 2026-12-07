@@ -15,7 +15,7 @@ from meshcommon import _note, import_brep, mesh_with_fallback, real_boundary
 from meshcommon import apply_recombine, apply_transfinite, transfinite_files
 from meshcommon import _loop, _set_face, face_corners, on_faces
 from meshcommon import LAYER_TOL
-from meshcommon import apply_rings, ring_steps
+from meshcommon import apply_rings, ring_steps, ring_counts
 from meshfrozen import FLIP, _options
 import skinring
 
@@ -50,6 +50,11 @@ RING_REASONS = {
     "fit": "got no clean quad layers at its corners",
     "cell": "is a cell object's, where quad layers at corners are not made yet",
 }
+
+
+class RingAlongFailed(AlongFailed):
+    """AlongFailed of a section that _free split for its quad-layer ring: section_mesh meshes it again from its profile,
+    with the ring and without the size along the surface."""
 
 
 class RingRefused(Exception):
@@ -533,7 +538,7 @@ def _outline(face, real):
     """The outline of the section face (current model, in a plane z = constant) as skinring.build takes it: one loop of
     skinring.Seg (_ring_seg) per wire, the outer wire counter-clockwise and the holes clockwise, a Seg's layer True on
     the curves of real. End points closer than SNAP are one point, and a line whose ends are one point is left out.
-    RingError "curve" for a curve that is neither a line nor a circular arc, "faces" for a wire that is not one loop.
+    RingError "curve" for a curve that is neither a line nor a circular arc, "fit" for a wire that is not one loop.
     The mesher's twin of validation._ring_loops."""
     points = []
 
@@ -549,17 +554,17 @@ def _outline(face, real):
         segs = [_ring_seg(c, c in real, snap) for c in (abs(int(t)) for t in wire)]
         left = [s for s in segs if s.kind == "arc" or s.start != s.end]
         if not left:
-            raise skinring.RingError("faces", "a wire of the outline has no length")
+            raise skinring.RingError("fit", "a wire of the outline has no length")
         loop, at = [], left[0].start
         while left:
             found = [k for k, s in enumerate(left) if at in (s.start, s.end)] if loop else [0]
             if len(found) != 1:
-                raise skinring.RingError("faces", f"the outline is not one loop at {at}")
+                raise skinring.RingError("fit", f"the outline is not one loop at {at}")
             s = left.pop(found[0])
             loop.append(s if s.start == at else _reversed(s))
             at = loop[-1].end
         if at != loop[0].start:
-            raise skinring.RingError("faces", "a wire of the outline does not close")
+            raise skinring.RingError("fit", "a wire of the outline does not close")
         loops.append(loop)
     outer = max(range(len(loops)), key=lambda k: abs(_loop_area(loops[k])))
     return [
@@ -568,13 +573,13 @@ def _outline(face, real):
     ]
 
 
-def _ringed(entry, face, real, found, ring):
+def _ringed(entry, face, real, found, ring, along):
     """The section face (current model, in a plane z = constant) split by its quad-layer ring (ring: skinring.build's):
     the ring's inset curves (lines, and arcs by start, centre and end) and end lines fragmented into it, the real
     curves found again (as _fragment does) and the picks' dimtags on the section (found: _fragment's) moved to what the
     fragment made of them; then meshcommon.apply_rings makes the pieces structured, with the real curves as the
-    surface. Returns (the faces, the real curves, found, apply_rings' {MAT_ID: ring}); RingRefused "fit" when a piece
-    is not found."""
+    surface and along ({MAT_ID: the size along the surface}, along_sizes) along them. Returns (the faces, the real
+    curves, found, apply_rings' {MAT_ID: ring}); RingRefused "fit" when a piece is not found."""
     occ = gmsh.model.occ
     m, z = entry["mat_id"], float(gmsh.model.getBoundingBox(2, face)[2])
     points, centres, tools = {}, [], []
@@ -604,7 +609,8 @@ def _ringed(entry, face, real, found, ring):
     occ.synchronize()
     pieces = [{"corners": [[x, y, z] for x, y in p.corners]} for p in ring.pieces]
     skins = [{"name": entry["name"], "mat_ids": [m], **entry["skin"]}]
-    ringed, misfit = apply_rings(skins, {m: faces}, {(0, m): pieces}, free={m: real})  # the real curves: the surface
+    # the real curves: the surface; a misfit is noted once, by section_mesh
+    ringed, misfit = apply_rings(skins, {m: faces}, {(0, m): pieces}, along=along, free={m: real}, note=False)
     if misfit:
         raise RingRefused("fit")
     return faces, real, found, ringed
@@ -621,9 +627,11 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
     gets no clean quad rows (_clean_rows) or gmsh cannot make them, else its faceting note; along=False: today's
     fields. Quad rows asked for on a real outline with corners, not recombined: with ring, the quad-layer ring of 2D
     (_outline, skinring.build, _ringed), the skin's graded field then sizing only the core from the ring's inset
-    curves; RingRefused when the ring, already in the section's geometry, does not fit or gets no clean quads. A ring
-    refused before that (a cell object's section, picks that split it, the first layer higher than the layer depth, a
-    skinring.RingError) is noted (_ring_note), and so graded triangles."""
+    curves, along them the size along the surface (along) and the Transfinite Edges counts (ring_counts); when the
+    ring, already in the section's geometry, gets no clean quads: RingAlongFailed with the size along the surface,
+    else RingRefused, as when the ring does not fit or gmsh cannot mesh the section. A ring refused before that (a
+    cell object's section, picks that split it, the first layer higher than the layer depth, a skinring.RingError) is
+    noted (_ring_note), and so graded triangles."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
     faces, real, picks, found = fragmented
     # quad rows only when asked for ("quads": the Skin Layer's Prism layers checkbox, of the section face's Skin Layer
@@ -631,7 +639,7 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
     asked = bool(skin and real) and skin.get("quads", False)
     quads = asked and _smooth(real, skin["layer"] * skin["depth"])
     cornered = asked and not quads and not entry["recombine"] and not _smooth(real, 0)
-    ringed = {}  # apply_rings' {m: ring} when the section gets the ring
+    ringed, long = {}, {}  # apply_rings' {m: ring} when the section gets the ring; {m: the size along the surface}
     if cornered and ring:
         reason = None
         if "free_faces" in entry:  # its layers on a seam would have to meet the copy's
@@ -648,7 +656,9 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
         if reason:
             _ring_note(entry, reason)
         else:
-            faces, real, found, ringed = _ringed(entry, faces[0], real, found, built)
+            if along:  # the skin has "quads", which along_sizes asks for
+                long = along_sizes([{"name": name, "mat_ids": [m], **skin}], {m: size}, {m})
+            faces, real, found, ringed = _ringed(entry, faces[0], real, found, built, long)
     tf_job = {"transfinite": {"edges": block["transfinite"]["edges"], "bodies": []}}
     picked = {}  # Mesh Size -> {dim: [final tags]}
     refine = [(e, {}) for e in block["refine"]]
@@ -666,12 +676,14 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
         for d, tags in by_dim.items():
             by_size.setdefault(z, {}).setdefault(d, []).extend(tags)
     apply_size_fields(by_size)
-    skins, long, facets = [], {}, []
+    skins, facets = [], []
     if skin and real:
         skins = [{"name": name, "mat_ids": [m], **skin, "quads": quads}]
-        long = along_sizes(skins, {m: size}, {m}) if quads and along else {}  # {m: the size along the surface}
+        if quads and along:
+            long = along_sizes(skins, {m: size}, {m})
         refine += skin_refinements(skins, {m: size}, {(0, m): {1: real}}, long, ringed)  # a ring's: the core only
-        refine += cut_refinements(skins, long, {m: size}, {m: faces}, {m: real})  # the first layer height on cuts
+        # the first layer height on cuts; a ring's pieces end on the cuts themselves
+        refine += cut_refinements(skins, {} if ringed else long, {m: size}, {m: faces}, {m: real})
         facets = facet_notes(skins, long, {m: real}, "Swept Body")  # noted once the rows are clean
     apply_refinements(refine, {m: faces}, 2)
     if quads:
@@ -689,6 +701,7 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
         if kind == "Transfinite Edges"
     ]
     tf = apply_transfinite(tf_job, mapped, {m: faces}, 2)
+    ring_counts(ringed, tf[0])  # a count on a ring's layer curve: on its inset curve too
     recombined = [m] if entry["recombine"] else []
     job = {"bodies": [{"mat_id": m, "name": name}], "recombine": recombined, "options": options or {}}
     apply_recombine(job, {m: faces}, 2, tf, mapped)
@@ -698,12 +711,13 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
         if ringed:  # gmsh could not make the ring's pieces, or not around them
             raise RingRefused("fit") from exc
         raise
-    # the faces the real curves reach hold the rows; the others (a core split off by a pick) need none, but no
-    # inverted element either
-    if long and not (_clean_rows(layer_faces(faces, real)) and _worst(2, faces) > 0):
-        raise AlongFailed({m: name})
-    if ringed and not (_clean_rows(ringed[m]["pieces"]) and _worst(2, faces) > 0):
-        raise RingRefused("fit")
+    # the faces the real curves reach hold the rows (a ring's: its pieces); the others (a core split off by a pick,
+    # a ring's core) need none, but no inverted element either
+    rows = ringed[m]["pieces"] if ringed else layer_faces(faces, real)
+    if (long or ringed) and not (_clean_rows(rows) and _worst(2, faces) > 0):
+        if ringed and not long:
+            raise RingRefused("fit")
+        raise (RingAlongFailed if ringed else AlongFailed)({m: name})
     for text in facets:
         _note(text)
     return _read(faces, ())
@@ -715,7 +729,7 @@ def _clean_rows(faces):
     return all(QUAD in gmsh.model.mesh.getElements(2, f)[0] for f in faces) and _worst(2, faces) > 0
 
 
-def section_mesh(entry, solid_index, real_curves, folder, options=None, points=()):
+def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(), ring=True):
     """Mesh the profile of entry["solids"][solid_index] in a model of its own, removed afterwards; the current
     (main) model stays current. real_curves: the indexes (in getBoundary order of the profile face, split at points)
     of the profile curves whose side faces are real surface; the others are cuts and get no skin. options: the user's
@@ -724,13 +738,21 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
     (the items on its section face) is meshed as a 2D face is: structured (_section_grid) only when a Transfinite Body
     picks the section, else free (_free); nothing is chosen from the section's shape. A solid without a block is
     meshed as with an empty one (NO_ITEMS): free triangles at the section size. A free section whose quad rows fail
-    with the skin's size along the surface (AlongFailed) is meshed again on the spot without it, once, with a note."""
+    with the skin's size along the surface (AlongFailed) is meshed again on the spot without it, once, with a note;
+    one split for its quad-layer ring (RingAlongFailed) is built again from its profile first. A ring that fails
+    (RingRefused) is noted (_ring_note) and the section meshed again from its profile with ring=False: without it."""
     main = gmsh.model.getCurrent()
     name = entry["name"]
     block = entry["solids"][solid_index].get("section") or NO_ITEMS
-    gmsh.model.add(f"swept section {name} {solid_index}")
-    try:
-        path = os.path.join(folder, entry["solids"][solid_index]["profile"])
+    path = os.path.join(folder, entry["solids"][solid_index]["profile"])
+    # the section's own skin and Recombine, else the body's
+    skin, recombine = block.get("skin") or entry["skin"], block["recombine"] or entry["recombine"]
+    entry = {**entry, "skin": skin, "recombine": recombine}
+
+    def build():
+        """The profile face in a new model (current), split at points, turned (_to_xy) and fragmented with the picks:
+        (_fragment's result, turn, centre)."""
+        gmsh.model.add(f"swept section {name} {solid_index}")
         faces = import_brep(path, 2)
         gmsh.model.occ.synchronize()
         if len(faces) != 1:
@@ -738,37 +760,45 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
         face = _split(faces[0][1], points)
         curves = [abs(t) for _, t in gmsh.model.getBoundary([(2, face)], oriented=False)]
         real = [curves[k] for k in real_curves]
-        # the section's own skin and Recombine, else the body's
-        skin, recombine = block.get("skin") or entry["skin"], block["recombine"] or entry["recombine"]
-        entry = {**entry, "skin": skin, "recombine": recombine}
         turn, centre = np.eye(3), np.zeros(3)
         if real and skin and skin.get("quads") and not block["transfinite"]["structured"]:
-            # quad rows (gmsh's BoundaryLayer, _free): in the XY plane; the picks are turned too, in _fragment. Other
-            # sections stay where they are, so their meshes do not change
+            # quad rows (gmsh's BoundaryLayer, or the quad-layer ring at corners; _free): in the XY plane; the picks
+            # are turned too, in _fragment. Other sections stay where they are, so their meshes do not change
             turn, centre = _to_xy(face)
-        # apply_size_fields sets options, which hold for every model: the main model gets its own back
-        user = {o: v for o, v in (options or {}).items() if o in SECTION_OPTIONS}
+        return _fragment(entry, block, face, real, folder, (turn, centre)), turn, centre
+
+    # apply_size_fields sets options, which hold for every model: the main model gets its own back
+    user = {o: v for o, v in (options or {}).items() if o in SECTION_OPTIONS}
+    try:
         with _options({**{o: gmsh.option.getNumber(o) for o in SIZE_OPTIONS}, **user}):
-            fragmented = _fragment(entry, block, face, real, folder, (turn, centre))
+            fragmented, turn, centre = build()
             if block["transfinite"]["structured"]:  # only a Transfinite Body makes the section a grid
                 section = _section_grid(entry, block, fragmented)
             else:
                 try:
-                    section = _free(entry, block, fragmented, options)
-                except AlongFailed:  # no clean quad rows with the size along the surface: once more without it
-                    field = gmsh.model.mesh.field
-                    for f in field.list():
-                        field.remove(f)
-                    gmsh.model.mesh.clear()
-                    section = _free(entry, block, fragmented, options, along=False)
+                    section = _free(entry, block, fragmented, options, ring=ring)
+                except AlongFailed as exc:  # no clean quad rows with the size along the surface: once more without it
+                    if isinstance(exc, RingAlongFailed):  # the section is split by the ring: from its profile again
+                        gmsh.model.remove()
+                        fragmented, turn, centre = build()
+                    else:
+                        field = gmsh.model.mesh.field
+                        for f in field.list():
+                            field.remove(f)
+                        gmsh.model.mesh.clear()
+                    section = _free(entry, block, fragmented, options, along=False, ring=ring)
                     _note(
                         f"Swept Body {name}: the section of MAT_ID {entry['mat_id']} got no clean quad rows with the"
                         " size along the surface; meshed again without it"
                     )
             return section._replace(xyz=section.xyz @ turn + centre)  # turned back where the section is
+    except RingRefused as exc:
+        refused = exc.reason
     finally:
         gmsh.model.remove()
         gmsh.model.setCurrent(main)
+    _ring_note(entry, refused)
+    return section_mesh(entry, solid_index, real_curves, folder, options, points, ring=False)
 
 
 def stations(piece, positions, rc=None):

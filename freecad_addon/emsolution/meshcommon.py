@@ -431,7 +431,7 @@ def _ring_piece(corners, faces, tol):
     return None
 
 
-def apply_rings(entries, body_tags, rings, bare=False, along=None, free=None):
+def apply_rings(entries, body_tags, rings, bare=False, along=None, free=None, note=True):
     """2D: the quad-layer rings of the bodies with corners, after the fragment that split their faces with the rings'
     curves. rings: {(index of the skin entry, MAT_ID): the job's pieces ({"corners": four [x, y, z]})}. Each piece's
     face is found among body_tags[m] by its corners, and the pieces' outer sides must be the body's real surface
@@ -446,7 +446,7 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None, free=None):
     skin's, "entry": its index, "pieces": [faces], "core": [the body's other faces], "inner": [inset curves], "outer":
     [layer curves], "sides": [(each piece's layer curve, its inset curve)], "ends": [(each piece's end curve, True when
     it runs from the outer side)], "nodes": the nodes across a piece, "ratio": the skin's, "step": the size along}},
-    misfit: {MAT_ID: the skin's name})."""
+    misfit: {MAT_ID: the skin's name}). note=False: a misfit is not noted here (meshsweep notes a swept section's)."""
     out, misfit = {}, {}
     if not rings:
         return out, misfit
@@ -461,7 +461,8 @@ def apply_rings(entries, body_tags, rings, bare=False, along=None, free=None):
         outer = sorted(sides["outer"] for _, _, sides in filter(None, found))
         surface = sorted(set(real_boundary(2, tags, bare)) | set((free or {}).get(m, [])))
         if None in found or m in fitted or m in misfit or outer != surface:
-            _note(fit_note(e["name"], m))
+            if note:
+                _note(fit_note(e["name"], m))
             fitted.pop(m, None)
             misfit[m] = e["name"]
             continue

@@ -37,9 +37,9 @@ def entry(profile, skin=SKIN, section_size=2.0, recombine=False):
     }
 
 
-def section(profile, real, folder, e=None, **options):
-    """section_mesh of the profile (or of the entry e) in a gmsh session with a main model, as in the mesher: the main
-    model is current afterwards and the section's own model is gone."""
+def section(profile, real, folder, e=None, points=(), **options):
+    """section_mesh of the profile (or of the entry e; its curves split at points) in a gmsh session with a main model,
+    as in the mesher: the main model is current afterwards and the section's own model is gone."""
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
@@ -47,7 +47,9 @@ def section(profile, real, folder, e=None, **options):
         gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
         gmsh.model.occ.synchronize()
         models, opts = gmsh.model.list(), [gmsh.option.getNumber(o) for o in meshsweep.SIZE_OPTIONS]
-        s = meshsweep.section_mesh(e if e is not None else entry(profile, **options), 0, real, str(folder))
+        s = meshsweep.section_mesh(
+            e if e is not None else entry(profile, **options), 0, real, str(folder), None, points
+        )
         assert gmsh.model.getCurrent() == "main"
         assert gmsh.model.list() == models and len(gmsh.model.getEntities(3)) == 1
         assert [gmsh.option.getNumber(o) for o in meshsweep.SIZE_OPTIONS] == opts
@@ -1808,6 +1810,7 @@ def test_cornered_section_gets_the_ring(tmp_path, capsys):
     write_wide(tmp_path / "spline.brep", spline=True)
     splined = section("spline.brep", [0, 1, 2, 3], tmp_path, skin=RING)
     assert (len(splined.quad), len(splined.tri)) == (len(s.quad), len(s.tri))
+    assert "NOTE" not in capsys.readouterr().err
 
 
 def test_cornered_section_with_a_cut_side(tmp_path, capsys):
@@ -1832,11 +1835,15 @@ def test_cornered_section_with_a_cut_side(tmp_path, capsys):
 
 
 def test_cornered_section_with_arcs(tmp_path, capsys):
-    """NOTCH: the ring with arc pieces; no element turned over."""
+    """NOTCH: the ring with arc pieces, their inset arcs of radius 4 - 3 about the fillets' centres; no element turned
+    over."""
     meshcommon._noted.clear()
     write_outline(tmp_path / "notch.brep", NOTCH)
     s = section("notch.brep", list(range(len(NOTCH))), tmp_path, skin=RING)
     assert len(s.quad) > 0 and len(s.tri) > 0
+    quad_xy = s.xyz[np.unique(s.quad)][:, :2]
+    for centre in ((16, 8), (4, 8)):
+        assert np.isclose(np.linalg.norm(quad_xy - centre, axis=1), 1, rtol=0, atol=1e-6).sum() >= 3
     tidy(s)
 
     def area(cells):  # signed, in the plane z = 0
@@ -1892,3 +1899,97 @@ def test_smooth_and_recombined_sections_are_untouched(tmp_path, monkeypatch):
     write_wide(tmp_path / "wide.brep")
     s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING, recombine=True)
     assert len(s.quad) > 0 and len(s.tri) == 0
+
+
+def left_piece(s, cells):
+    """The cells of WIDE's section whose centres lie nearer its left side (x = -5) than any other side."""
+    c = s.xyz[cells].mean(axis=1)
+    return cells[(c[:, 0] + 5 < np.min([5 - c[:, 0], c[:, 1] + 20, 20 - c[:, 1]], axis=0))]
+
+
+def test_cornered_section_with_a_size_along_the_surface(tmp_path, capsys):
+    """WIDE with a size along the surface of 2: 20 quads along each 40 mm side (between its mitres), the same layers
+    across the ring, fewer quads than without it; no note."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    today = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin={**RING, "along": 2.0})
+    assert len(on(s, 0, -5)) == math.ceil(40 / 2) + 1
+    assert len(left_piece(s, s.quad)) == 20 * (len(LAYERS) - 1)
+    quad_nodes = np.unique(s.quad)
+    mid = quad_nodes[np.isclose(s.xyz[quad_nodes, 1], 0, atol=1e-6) & (s.xyz[quad_nodes, 0] < 0)]
+    assert np.allclose(np.unique((s.xyz[mid, 0] + 5).round(6)), LAYERS, rtol=0, atol=1e-6)
+    assert 0 < len(s.quad) < len(today.quad) and worst(s) > 0
+    tidy(s)
+    assert "NOTE" not in capsys.readouterr().err
+
+
+def test_cornered_section_with_a_count_on_a_side(tmp_path, capsys):
+    """WIDE with a Transfinite Edges count of 11 nodes on its left side: 10 quads along it in each of the 4 layers."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    write_line(str(tmp_path / "edge.brep"), (-5, -20, 3), (-5, 20, 3))
+    e = with_section(entry("wide.brep", skin=RING), transfinite={"edges": [count_edges("Eleven", 11, ["edge.brep"])]})
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, e=e)
+    assert len(on(s, 0, -5)) == 11
+    assert len(left_piece(s, s.quad)) == 10 * (len(LAYERS) - 1)
+    tidy(s)
+    assert "NOTE" not in capsys.readouterr().err
+
+
+def test_cornered_section_split_at_points(tmp_path, capsys):
+    """WIDE with its left side split in the middle (section_mesh's points): the two halves are one side of the ring,
+    with quads on both."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    s = section("wide.brep", list(range(5)), tmp_path, skin=RING, points=[(-5, 0, 3)])
+    left = s.xyz[left_piece(s, s.quad)].mean(axis=1)
+    assert (left[:, 1] < 0).any() and (left[:, 1] > 0).any()
+    assert wide_depth(s.xyz[np.unique(s.quad)]).max() <= 3 + 1e-6
+    tidy(s)
+    assert "NOTE" not in capsys.readouterr().err
+
+
+def test_cornered_section_ring_that_fails_is_rebuilt(tmp_path, monkeypatch, capsys):
+    """A ring that does not fit the split section: meshed again from its profile without the ring, as a ring refused
+    before the split is (nothing of the ring's curves left), with the one note "fit"."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    with monkeypatch.context() as patch:
+        patch.setattr(meshsweep, "apply_rings", lambda *a, **k: ({}, {7: "Bar"}))
+        s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    assert len(s.quad) == 0 and len(s.tri) > 0
+    err = capsys.readouterr().err
+    assert ring_note("fit") in err and err.count("NOTE") == 1
+
+    def refused(*args):
+        raise meshsweep.skinring.RingError("deep", "")
+
+    monkeypatch.setattr(meshsweep.skinring, "build", refused)
+    plain = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    assert (len(s.xyz), len(s.tri)) == (len(plain.xyz), len(plain.tri))
+
+
+def test_cornered_section_misfit_has_one_note(tmp_path, monkeypatch, capsys):
+    """apply_rings finds no piece of the ring: the Swept Body's note, not apply_rings' own."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    monkeypatch.setattr(meshcommon, "_ring_piece", lambda *a: None)
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    err = capsys.readouterr().err
+    assert len(s.quad) == 0 and ring_note("fit") in err and err.count("NOTE") == 1
+
+
+def test_cornered_section_unclean_rows_first_drop_the_long_size(tmp_path, monkeypatch, capsys):
+    """The ring's pieces are not clean with the size along the surface: the section is meshed again with the ring and
+    without that size."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    real, calls = meshsweep._clean_rows, []
+    monkeypatch.setattr(meshsweep, "_clean_rows", lambda faces: bool(calls.append(1)) or len(calls) > 1 and real(faces))
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin={**RING, "along": 2.0})
+    err = capsys.readouterr().err
+    assert len(s.quad) > 0 and len(calls) == 2
+    assert REMESHED in err and err.count("NOTE") == 1
+    assert len(on(s, 0, -5)) == 40 / 0.5 + 1  # the first layer height along the surface
+    tidy(s)
