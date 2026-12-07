@@ -1986,10 +1986,70 @@ def test_cornered_section_unclean_rows_first_drop_the_long_size(tmp_path, monkey
     meshcommon._noted.clear()
     write_wide(tmp_path / "wide.brep")
     real, calls = meshsweep._clean_rows, []
-    monkeypatch.setattr(meshsweep, "_clean_rows", lambda faces: bool(calls.append(1)) or len(calls) > 1 and real(faces))
+
+    def clean_after_the_first(faces):
+        calls.append(1)
+        return len(calls) > 1 and real(faces)
+
+    monkeypatch.setattr(meshsweep, "_clean_rows", clean_after_the_first)
     s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin={**RING, "along": 2.0})
     err = capsys.readouterr().err
     assert len(s.quad) > 0 and len(calls) == 2
     assert REMESHED in err and err.count("NOTE") == 1
     assert len(on(s, 0, -5)) == 40 / 0.5 + 1  # the first layer height along the surface
     tidy(s)
+
+
+@pytest.mark.parametrize("along", [{"along": 2.0}, {}])
+def test_cornered_section_rows_never_clean(tmp_path, monkeypatch, capsys, along):
+    """The ring's pieces are never clean: with the size along the surface, meshed again with the ring without it
+    (RingAlongFailed), then from the profile without the ring (RingRefused); without it, straight to the latter.
+    Either way graded triangles and the one note "fit", not the note of the size along the surface."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    calls = []
+
+    def never_clean(faces):
+        calls.append(1)
+        return False
+
+    monkeypatch.setattr(meshsweep, "_clean_rows", never_clean)
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin={**RING, **along})
+    err = capsys.readouterr().err
+    assert len(s.quad) == 0 and len(s.tri) > 0 and len(calls) == (2 if along else 1)
+    assert ring_note("fit") in err and err.count("NOTE") == 1 and REMESHED not in err
+
+
+def raise_once(monkeypatch, name):
+    """meshsweep.<name> raises on its first call, then is the real one again; returns the list of its calls."""
+    real, calls = getattr(meshsweep, name), []
+
+    def failing(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise Exception("boom")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(meshsweep, name, failing)
+    return calls
+
+
+@pytest.mark.parametrize("name", ["mesh_with_fallback", "apply_transfinite"])
+def test_cornered_section_error_after_the_split(tmp_path, monkeypatch, capsys, name):
+    """gmsh, or a step between the ring's split and the mesh, raises on a ringed section: meshed again from its
+    profile without the ring, with the one note "fit"; the job does not fail."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    calls = raise_once(monkeypatch, name)
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    err = capsys.readouterr().err
+    assert len(s.quad) == 0 and len(s.tri) > 0 and len(calls) == 2
+    assert ring_note("fit") in err and err.count("NOTE") == 1
+
+
+def test_error_in_a_section_without_the_ring_is_raised(tmp_path, monkeypatch):
+    """The same error in a section that gets no ring (no quad rows asked for) fails as before."""
+    write_wide(tmp_path / "wide.brep")
+    raise_once(monkeypatch, "apply_transfinite")
+    with pytest.raises(Exception, match="boom"):
+        section("wide.brep", [0, 1, 2, 3], tmp_path)
