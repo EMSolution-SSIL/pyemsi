@@ -39,6 +39,41 @@ def polygon_face(points):
     return Part.Face(Part.makePolygon(corners + corners[:1]))
 
 
+def outline_face(edges):
+    """The plane face in z = 0 bounded by edges: (x, y) pairs joined by lines, or (start, centre, end) circular arcs of
+    at most 180° (test_meshsweep's write_outline)."""
+    out = []
+    for e in edges:
+        a, b = App.Vector(*e[0], 0), App.Vector(*e[-1], 0)
+        if len(e) == 2:
+            out.append(Part.LineSegment(a, b).toShape())
+            continue
+        c = App.Vector(*e[1], 0)
+        mid = (a - c).normalize() + (b - c).normalize()
+        out.append(Part.Arc(a, c + mid.normalize() * (a - c).Length, b).toShape())
+    return Part.Face(Part.Wire(out))
+
+
+# 20 x 12, one corner rounded by a radius of 2 (below the 3 mm of layers), the others sharp
+ROUNDED_2 = [
+    ((0, 0), (20, 0)),
+    ((20, 0), (20, 10)),
+    ((20, 10), (18, 10), (18, 12)),
+    ((18, 12), (0, 12)),
+    ((0, 12), (0, 0)),
+]
+# an L 20 x 20 with arms 10 wide, its inward corner rounded by a radius of 1: a hollow arc, the ring takes it
+HOLLOW_1 = [
+    ((0, 0), (20, 0)),
+    ((20, 0), (20, 10)),
+    ((20, 10), (11, 10)),
+    ((11, 10), (11, 11), (10, 11)),
+    ((10, 11), (10, 20)),
+    ((10, 20), (0, 20)),
+    ((0, 20), (0, 0)),
+]
+
+
 def spline_face(straight=False):
     """WIDE with its top side a B-spline: curved (a parabola, test_meshsweep's SPLINE), or straight."""
     corners = [App.Vector(x, y, 0) for x, y in WIDE]
@@ -1654,6 +1689,17 @@ class StudyTest(unittest.TestCase):
     def test_cornered_section_that_gets_the_ring(self):
         self.assert_section_says(polygon_face(WIDE), None)
 
+    def test_cornered_section_with_a_tight_rounded_corner(self):
+        # the one warning of the ring's refusal, not also _rows_too_deep's, which is for smooth outlines
+        bar, skin = self.section_skin(outline_face(ROUNDED_2))
+        texts = [t for t in self.problems("warning") if "graded triangles" in t]
+        self.assertEqual(texts, [self.section_text(skin, bar, "radius")])
+
+    def test_cornered_section_with_a_tight_hollow_arc(self):
+        # a hollow arc tighter than the layers is no refusal of the ring: nothing about graded triangles
+        _, skin = self.section_skin(outline_face(HOLLOW_1))
+        self.assertEqual([t for t in self.problems("warning") if "graded triangles" in t], [])
+
     def test_cornered_section_with_a_straight_spline_side(self):
         # the mesher takes a straight B-spline as a line (meshsweep._ring_seg): WIDE's ring
         self.assert_section_says(spline_face(straight=True), None)
@@ -1732,6 +1778,12 @@ class StudyTest(unittest.TestCase):
     def test_spline_section_validate_and_mesher_agree(self):
         self.assertEqual(self.meshed_agree(self.section_skin(spline_face())[1]), "curve")
 
+    def test_rounded_section_validate_and_mesher_agree(self):
+        self.assertEqual(self.meshed_agree(self.section_skin(outline_face(ROUNDED_2))[1]), "radius")
+
+    def test_hollow_arc_section_validate_and_mesher_agree(self):
+        self.assertIsNone(self.meshed_agree(self.section_skin(outline_face(HOLLOW_1))[1]))
+
     def test_wide_section_validate_and_mesher_agree(self):
         self.assertIsNone(self.meshed_agree(self.section_skin(polygon_face(WIDE))[1]))
 
@@ -1746,7 +1798,7 @@ class StudyTest(unittest.TestCase):
         objects.make_mesh_size(self.study, 10.0, [(air, "")])
         self.doc.recompute()
         shape = geometry.global_shape(bar)
-        real = validation._swept_real(self.study, bar, shape, [bar], shape.Solids[0])
+        real = validation._swept_real(self.study, bar, shape, [bar], shape.Solids[0], {})
         self.assertEqual(sorted(round(f.CenterOfMass.y, 6) + 0.0 for f in real), [0, 0, 0, 0, 20])  # not y = -20
         self.assertIsNone(self.meshed_agree(skin))
         gmsh.initialize()

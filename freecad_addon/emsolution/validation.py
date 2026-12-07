@@ -403,6 +403,7 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 ticked.setdefault(b.Name, s)
     ringed = set()  # the bodies with a quad-layer ring whose finer picks _finer_picks has looked at
     known = None  # ring_context, made for the first body that asks for a ring
+    swept_known = {}  # section_ring's, for every swept section
     for s in objects.skin_layers(study):
         if not any(b.Name in included for b, _ in s.References):
             continue
@@ -465,11 +466,12 @@ def _skin_layers(study, included, bodies, r, sections=None):
                     _deeper_than_half(r, s, b, name, shape, three, layer, "its section face")
                     if s.QuadLayers and b.Name not in recombined and b.Name not in gridded:
                         face = shape.getElement(on_section[k])
-                        _rows_too_deep(r, s, b, name, face, layer)
-                        if owners[(b.Name, k)] is s:  # only the first Skin Layer on the section makes quad rows
-                            why = section_ring(study, b, shape, bodies, face, layer, depth / s.ElementsPerDepth)
-                            if why:
-                                _section_warning(r, s, b, name, why)
+                        height = depth / s.ElementsPerDepth
+                        why = section_ring(study, b, shape, bodies, face, layer, height, swept_known)
+                        if why == "":  # a smooth outline: quad rows, if they fit its curves
+                            _rows_too_deep(r, s, b, name, face, layer)
+                        elif why and owners[(b.Name, k)] is s:  # only the first Skin Layer on it makes quad layers
+                            _section_warning(r, s, b, name, why)
             if not whole:
                 continue
             if three and b.Name in swept and (faces := _selected_sections(swept_items, b, sections)):
@@ -513,7 +515,8 @@ def _skin_layers(study, included, bodies, r, sections=None):
             _deeper_than_half(r, s, b, name, shape, three, layer)
             if ring and s.QuadLayers and b.Name not in recombined and owners[b.Name] is s:  # its rows: the first's
                 profiles = [x.face for x in sweeps.recognise_body(shape)]  # once per shape while Validate runs
-                found = [section_ring(study, b, shape, bodies, f, layer, depth / s.ElementsPerDepth) for f in profiles]
+                height = depth / s.ElementsPerDepth
+                found = [section_ring(study, b, shape, bodies, f, layer, height, swept_known) for f in profiles]
                 for why in dict.fromkeys(x for x in found if x):
                     _section_warning(r, s, b, name, why)
             if not quads or b.Name in recombined:
@@ -656,15 +659,18 @@ def _section_warning(r, s, b, name, reason):
     )
 
 
-def _swept_real(study, body, shape, bodies, solid):
+def _swept_real(study, body, shape, bodies, solid, known):
     """The faces of solid (one of shape's, the global shape of a swept body) that are real surface as
     meshsweep.apply_swept reads them: in a Study with no Air Region and no Symmetric Groups (the mesher's bare model)
     every face; else those _surface_3d finds real, a face on another body with a Skin Layer of its own counted too, as
-    the mesher's real_boundary counts every face shared with another body."""
+    the mesher's real_boundary counts every face shared with another body. known: section_ring's, which keeps
+    _surface_3d's result per body."""
     if not objects.air_regions(study) and not objects.is_grouped(study):
         return list(solid.Faces)
-    k = next(k for k, s in enumerate(shape.Solids) if s.isSame(solid))
-    return _surface_3d(study, body, shape, bodies, terminal_cuts=False)[k][1]
+    surface = known.setdefault("surface", {})
+    if body.Name not in surface:
+        surface[body.Name] = _surface_3d(study, body, shape, bodies, terminal_cuts=False)
+    return next(real for s, real, _ in surface[body.Name] if s.isSame(solid))
 
 
 def _straight_as_lines(face):
@@ -682,19 +688,27 @@ def _straight_as_lines(face):
     return Part.Face([Part.Wire([line(e) for e in w.OrderedEdges]) for w in wires])
 
 
-def section_ring(study, body, shape, bodies, face, depth, first):
-    """Why the section of a swept body gets no quad-layer ring at its corners, as meshsweep._free decides it, when its
-    skin asks for quad rows (the caller's: Prism layers ticked, not recombined, not structured): a key of
-    SECTION_REASONS, or None when it gets the ring or its layer curves are smooth (_rows_too_deep's case). face: the
-    section, the start face in shape (the body's global shape) or a closed ring's profile; depth: the layer depth,
-    LayerDepth * SkinDepth; first: the first layer height. An edge of face is a layer curve when the side face of the
-    solid on it is real surface (_swept_real). In the mesher's order: "cell" for a cell object of a Symmetric Group,
-    "steps", then skinring.build's RingError. Not foreseen here: "faces" (picks that split the section) and "fit",
-    which only the mesher finds; a wire that is not one loop is "fit", as in the mesher."""
+def section_ring(study, body, shape, bodies, face, depth, first, known=None):
+    """What the section of a swept body gets at its corners, as meshsweep._free decides it, when its skin asks for quad
+    rows (the caller's: Prism layers ticked, not recombined, not structured):
+    - "" when its outline has no corner: no turn over 15° between its layer curves, or no layer curve. The quad rows
+      of gmsh, which _rows_too_deep checks;
+    - None when it has corners and gets the quad-layer ring;
+    - else why it gets graded triangles: a key of SECTION_REASONS. In the mesher's order: "cell" for a cell object of
+      a Symmetric Group, "steps", then skinring.build's RingError. Not foreseen here: "faces" (picks that split the
+      section) and "fit", which only the mesher finds; a wire that is not one loop is "fit", as in the mesher.
+    face: the section, the start face in shape (the body's global shape) or a closed ring's profile; depth: the layer
+    depth, LayerDepth * SkinDepth; first: the first layer height. An edge of face is a layer curve when the side face
+    of the solid on it is real surface (_swept_real). known: a dict the caller keeps for every section of one Validate
+    run, holding what is the same for all of them."""
+    if not _sharp(study, body, shape, bodies, 0.0, [(e, True) for e in face.Edges]):
+        return ""  # no corner even with every edge a layer curve, so none with fewer: nothing more to work out
+    known = {} if known is None else known
     tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
     inside = Part.Vertex(_face_points(face)[0])
-    solid = next(s for s in shape.Solids if s.distToShape(inside)[0] < tol)
-    real = _swept_real(study, body, shape, bodies, solid)
+    solid = next((s for s in shape.Solids if any(f.isSame(face) for f in s.Faces)), None)
+    solid = solid or next(s for s in shape.Solids if s.distToShape(inside)[0] < tol)  # a closed ring's profile
+    real = _swept_real(study, body, shape, bodies, solid, known)
 
     def is_layer(e):
         middle = Part.Vertex(e.valueAt((e.FirstParameter + e.LastParameter) / 2))
@@ -702,9 +716,11 @@ def section_ring(study, body, shape, bodies, face, depth, first):
         return any(f.isSame(g) for f in sides for g in real)
 
     edges = [(e, is_layer(e)) for e in face.Edges]
-    if not any(layer for _, layer in edges) or not _sharp(study, body, shape, bodies, 0.0, edges):
-        return None
-    if body.Name in {c.Name for c in objects.cell_bodies(study)}:
+    if not _sharp(study, body, shape, bodies, 0.0, edges):  # also with no layer curve
+        return ""
+    if "cells" not in known:
+        known["cells"] = {c.Name for c in objects.cell_bodies(study)}
+    if body.Name in known["cells"]:
         return "cell"
     if next(skinring.layer_heights(first, depth, 1.0), None) is None:  # no step fits (the ratio does not matter)
         return "steps"
