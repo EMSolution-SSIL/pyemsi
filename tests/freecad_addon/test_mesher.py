@@ -1467,6 +1467,55 @@ class MesherTest(unittest.TestCase):
         self.assertEqual([round(x, 6) for x in z], [4.0] * 10)
         self.assertEqual(inner_free_faces(self.AIR_BOX), [])
 
+    CORNER_SKIN = {"depth": 1.0, "per_depth": 2.0, "layer": 3.0, "quads": True}  # layers 3 mm deep
+
+    def swept_wide_bar(self, x0, box):
+        """A bar 10 x 40 x 40 (x x0..x0 + 10, y -20..20, z -20..20; MAT_ID 1), its section face with CORNER_SKIN, free
+        (no Recombine), in the air box (MAT_ID 2, size 6). Returns the mesher's result; the mesh is open."""
+        write_box(self.geo("vol_1.brep"), x0, -20, -20, 10, 40, 40)
+        write_rect(self.geo("sweep_1_1.brep"), x0, -20, -20, 10, 40)
+        write_box(self.geo("air.brep"), *box)
+        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 6.0}
+        section = {"sizes": [], "refine": [], "transfinite": {"structured": False, "corner_files": [], "edges": []}}
+        section.update(recombine=False, skin=self.CORNER_SKIN)
+        bar = swept("sweep_1_1.brep", recombine=False, section=section)
+        r = self.run_job([self.vol(1, "Bar", "vol_1.brep", size=2.0)], air=air, extra={"swept": [bar]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("so prisms", r.stderr)
+        self.open_msh()
+        return r
+
+    def test_swept_bar_with_corner_layers(self):
+        # the quad-layer ring at the section's corners: hexahedra in the layers, prisms inside, no tetrahedra
+        self.swept_wide_bar(-5, self.AIR_BOX)
+        counts = self.element_counts(1)
+        self.assertEqual(set(counts), {"Hexahedron 8", "Prism 6"}, counts)
+        self.assertEqual(inner_free_faces(self.AIR_BOX), [])
+
+    def test_swept_bar_with_corner_layers_on_a_symmetry_plane(self):
+        # the bar's long side x = 0 on the air box's boundary is a cut: the ring's pieces end on it, so the hexahedra
+        # touch it only within the 3 mm layer depth of its ends y = -20 and y = 20, no layers along it
+        box = (0, -30, -50, 30, 60, 100)
+        self.swept_wide_bar(0, box)
+        counts = self.element_counts(1)
+        self.assertGreater(counts.get("Hexahedron 8", 0), 0, counts)
+        self.assertNotIn("Tetrahedron 4", counts)
+        tags, coords = gmsh.model.mesh.getNodes()[:2]
+        at = {int(t): coords[3 * k : 3 * k + 3] for k, t in enumerate(tags)}
+        on_cut = []  # the y of the middle of each hexahedron's face on x = 0
+        for e in gmsh.model.getEntitiesForPhysicalGroup(3, 1):
+            for typ, nodes in zip(*gmsh.model.mesh.getElements(3, e)[::2]):
+                if typ != 5:
+                    continue
+                for k in range(0, len(nodes), 8):
+                    for f in FACES_3D[5][1]:
+                        q = [at[int(nodes[k + i])] for i in f]
+                        if all(abs(p[0]) < 1e-9 for p in q):
+                            on_cut.append(sum(p[1] for p in q) / 4)
+        self.assertTrue(on_cut)
+        self.assertGreaterEqual(min(abs(y) for y in on_cut), 20 - 3 - 1e-6)
+        self.assertEqual(inner_free_faces(box), [])
+
     def test_swept_path_is_not_graded_by_a_skin(self):
         # a bar in the air, both ends real surface, a skin in its entry: equal steps along z
         self.swept_bar(swept("sweep_1_1.brep", skin={"depth": 0.2, "per_depth": 2.0, "layer": 2.0, "quads": False}))
@@ -1687,6 +1736,16 @@ class MesherTest(unittest.TestCase):
         steps = [math.radians(b - a) * 25 for a, b in zip(angles, angles[1:] + [angles[0] + 360])]
         for s in steps:  # rc 25
             self.assertAlmostEqual(s, 4.0, delta=1.0)
+
+    def test_swept_closed_ring_with_corner_layers(self):
+        # the closed ring of test_swept_closed_ring_is_conformal with a section 12 x 10 (room for 3 mm layers), free,
+        # with the whole-body skin asking for quad rows: the ring at its corners, hexahedra in its layers
+        write_revolved_rect(self.geo("vol_1.brep"), self.geo("sweep_1_1.brep"), 20, 32, -5, 5, 360)
+        r = self.swept_turn_job(swept_turn("sweep_1_1.brep", 360, skin=self.CORNER_SKIN))
+        self.assertNotIn("so prisms", r.stderr)
+        counts = self.element_counts(1)
+        self.assertEqual(set(counts), {"Hexahedron 8", "Prism 6"}, counts)
+        self.assertEqual(inner_free_faces(self.TURN_BOX), [])
 
     def test_swept_ring_with_two_seams(self):
         # corners at 0 and 180 degrees: 39 equal steps from the cut (rc 25, path size 4) would miss the ones at 180
