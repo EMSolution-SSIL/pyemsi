@@ -1745,6 +1745,16 @@ class MesherTest(unittest.TestCase):
         self.assertNotIn("so prisms", r.stderr)
         counts = self.element_counts(1)
         self.assertEqual(set(counts), {"Hexahedron 8", "Prism 6"}, counts)
+        # the layers go all round: hexahedra within 3 mm of each side of the section, away from its corners
+        tags, xyz = gmsh.model.mesh.getNodes()[:2]
+        at = dict(zip(tags.tolist(), xyz.reshape(-1, 3)))
+        _, nodes = gmsh.model.mesh.getElementsByType(5)
+        centres = np.array([np.mean([at[t] for t in hexa], axis=0) for hexa in nodes.reshape(-1, 8).tolist()])
+        rho, z = np.hypot(centres[:, 0], centres[:, 1]), centres[:, 2]
+        middle_z, middle_rho = abs(z) < 2, abs(rho - 26) < 3
+        for side, beside in (("inner", rho < 23), ("outer", rho > 29), ("bottom", z < -2), ("top", z > 2)):
+            self.assertTrue((beside & (middle_rho if side in ("bottom", "top") else middle_z)).any(), side)
+        self.assertFalse((middle_z & middle_rho).any())  # the core inside the layers: prisms
         self.assertEqual(inner_free_faces(self.TURN_BOX), [])
 
     def test_swept_ring_with_two_seams(self):

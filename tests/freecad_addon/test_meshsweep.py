@@ -2047,6 +2047,26 @@ def test_cornered_section_error_after_the_split(tmp_path, monkeypatch, capsys, n
     assert ring_note("fit") in err and err.count("NOTE") == 1
 
 
+def test_cornered_section_error_before_the_split(tmp_path, monkeypatch, capsys):
+    """skinring.build raises an error that is no RingError: the section is not split yet, so graded triangles on the
+    spot with the one note "fit"; the job goes on. An interrupt still stops it."""
+    meshcommon._noted.clear()
+    write_wide(tmp_path / "wide.brep")
+    error = ZeroDivisionError
+
+    def failing(*args):
+        raise error("boom")
+
+    monkeypatch.setattr(meshsweep.skinring, "build", failing)
+    s = section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+    err = capsys.readouterr().err
+    assert len(s.quad) == 0 and len(s.tri) > 0
+    assert ring_note("fit") in err and err.count("NOTE") == 1
+    error = KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        section("wide.brep", [0, 1, 2, 3], tmp_path, skin=RING)
+
+
 def test_error_in_a_section_without_the_ring_is_raised(tmp_path, monkeypatch):
     """The same error in a section that gets no ring (no quad rows asked for) fails as before."""
     write_wide(tmp_path / "wide.brep")

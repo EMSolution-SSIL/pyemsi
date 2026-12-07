@@ -631,7 +631,7 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
     ring, already in the section's geometry, gets no clean quads: RingAlongFailed with the size along the surface,
     else RingRefused, as when the ring does not fit or anything fails from the split to the mesh. A ring refused before
     that (a cell object's section, picks that split it, the first layer higher than the layer depth, a
-    skinring.RingError) is noted (_ring_note), and so graded triangles."""
+    skinring.RingError, any other error: "fit") is noted (_ring_note), and so graded triangles."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
     faces, real, picks, found = fragmented
     # quad rows only when asked for ("quads": the Skin Layer's Prism layers checkbox, of the section face's Skin Layer
@@ -652,12 +652,15 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
         else:
             try:
                 built = skinring.build(_outline(faces[0], real), skin["layer"] * skin["depth"])
+                if along:  # the skin has "quads", which along_sizes asks for
+                    long = along_sizes([{"name": name, "mat_ids": [m], **skin}], {m: size}, {m})
             except skinring.RingError as exc:
                 reason = exc.reason
+            except Exception:  # nothing of the ring is in the section yet: graded triangles on the spot
+                reason = "fit"
         if reason:
+            built, long = None, {}
             _ring_note(entry, reason)
-        elif along:  # the skin has "quads", which along_sizes asks for
-            long = along_sizes([{"name": name, "mat_ids": [m], **skin}], {m: size}, {m})
     try:  # once the ring split the section, any error until it is meshed refuses the ring: rebuilt without it
         if built is not None:
             faces, real, found, ringed = _ringed(entry, faces[0], real, found, built, long)
