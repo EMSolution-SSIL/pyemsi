@@ -1680,8 +1680,8 @@ class StudyTest(unittest.TestCase):
     def test_cornered_section_too_thin(self):
         self.assert_section_says(polygon_face(THIN), "deep")
 
-    def test_cornered_section_too_sharp(self):
-        self.assert_section_says(polygon_face(WEDGE), "sharp")
+    def test_sharp_cornered_section_gets_no_warning(self):
+        self.assert_section_says(polygon_face(WEDGE), None)  # a corner of 20°: mitred, the layers kept
 
     def test_cornered_section_with_a_spline(self):
         self.assert_section_says(spline_face(), "curve")
@@ -1795,7 +1795,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(self.meshed_agree(self.section_skin(polygon_face(THIN))[1]), "deep")
 
     def test_sharp_section_validate_and_mesher_agree(self):
-        self.assertEqual(self.meshed_agree(self.section_skin(polygon_face(WEDGE))[1]), "sharp")
+        self.assertIsNone(self.meshed_agree(self.section_skin(polygon_face(WEDGE))[1]))  # neither refuses 20°
 
     def test_spline_section_validate_and_mesher_agree(self):
         self.assertEqual(self.meshed_agree(self.section_skin(spline_face())[1]), "curve")
@@ -3429,7 +3429,6 @@ class StudyTest(unittest.TestCase):
         ]
         slant = math.radians(20)
         cases = {
-            "sharp": lambda: self.polygon("Body", (0, 0), (40, 0), (40, 40 * math.tan(math.radians(13)))),
             "deep": lambda: self.shape_body("Body", Part.makePlane(40, 4)),
             "radius": lambda: self.shape_body("Body", Part.Face(Part.Wire(rounded))),
             "curve": lambda: self.shape_body("Body", Part.Face(Part.Wire(curved))),
@@ -3451,6 +3450,24 @@ class StudyTest(unittest.TestCase):
                 self.doc.removeObject(item.Name)
                 self.doc.removeObject(body.Name)
                 self.doc.recompute()
+
+    def test_validate_sharp_corner_keeps_the_ring(self):
+        """A wedge with a corner of 13°: no warning, the ring is in the job, and the mesher makes its quads with none
+        turned over and no note."""
+        self.make_2d_study()
+        body = self.polygon("Body", (0, 0), (40, 0), (40, 40 * math.tan(math.radians(13))))
+        self.air_around(100, 100)
+        item = self.quad_skin(body)
+        self.assertFalse(self.skin_texts(item))
+        ring, reason, _ = self.ring_of(body)
+        self.assertIsNone(reason)
+        self.assertEqual(len(ring.pieces), 3)
+        (entry,) = self.read_job()["skin"][0]["ring"]
+        r, msh = self.run_mesher2d(self.study)
+        self.assertNotIn("NOTE", r.stderr)
+        quads, worst, _ = self.body_quads(msh, entry["mat_id"])
+        self.assertGreater(quads, 0)
+        self.assertGreater(worst, 0)
 
     def test_validate_ring_refused_on_a_periodic_boundary(self):
         """A bar from the left end of a Box Air Region with a Linear interface to its middle: its left end lies on a

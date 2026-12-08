@@ -637,7 +637,7 @@ def _rows_too_deep(r, s, b, name, face, layer):
 # <body> ": the mesher's meshsweep.RING_REASONS, which a test keeps equal
 SECTION_REASONS = {
     "curve": "has a spline or an ellipse in its outline",
-    "sharp": "has a corner sharper than 30°",
+    "sharp": "has corners that meet in one point",
     "radius": "has a rounded corner smaller than the layer depth",
     "deep": "is too thin for the layer depth",
     "cut": "is cut at less than 30° to its surface",
@@ -1186,7 +1186,7 @@ def _swept_clear_of_sliding(study, found, r):
 RING_REASONS = {  # why a 2D body with corners gets no quad-layer ring (skin_ring), the text after "<body> "
     "curve": "has a spline or an ellipse in its outline; quad layers at corners need lines and circular arcs, so it"
     " gets graded triangles.",
-    "sharp": "has a corner sharper than 30°; quad layers are not made there, so it gets graded triangles.",
+    "sharp": "has corners that meet in one point; quad layers are not made there, so it gets graded triangles.",
     "radius": "has a rounded corner smaller than the layer depth; quad layers are not made there, so it gets graded"
     " triangles.",
     "deep": "is too thin for the layer depth: the layers from two sides would meet, so it gets graded triangles.",

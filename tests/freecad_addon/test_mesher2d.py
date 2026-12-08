@@ -1797,6 +1797,21 @@ class Mesher2DTest(unittest.TestCase):
                 self.assertEqual((stats["pieces"], stats["mixed"]), (len(ring.pieces), 0), stats)
                 self.assert_clean(stats)
 
+    def test_ring_sharp_corners_keep_their_quads(self):
+        # wedges with a corner sharper than 30 degrees: the quads at the mitre are skewed (their least angle half the
+        # corner's: minSICN 0.015 at 20 degrees, 0.001 at 5, spike of 2026-12-08), none turned over
+        for angle, length in ((20, 40), (5, 150)):
+            with self.subTest(angle):
+                top = (length, length * math.tan(math.radians(angle)))
+                box = (-length / 2, -length / 2, 2 * length, 2 * length)
+                r, ring = self.ring_job([polygon([(0, 0), (length, 0), top])], box)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("graded triangles", r.stderr)
+                self.assertEqual(clockwise(os.path.join(self.dir, "pre_geom2D.msh"), (0, 0, 1)), 0)
+                stats = self.ring_stats()
+                self.assertEqual((stats["pieces"], stats["mixed"]), (3, 0), stats)
+                self.assertGreater(min(stats["worst"].values()), 0, stats)
+
     def test_ring_that_does_not_fit_falls_back(self):
         wider = polygon([(-21, -6), (21, -6), (21, 6), (-21, 6)])
         r, _ = self.ring_job([self.BAR_40], (-40, -25, 80, 50), ring_loops=[wider], patch=self.SEE_FIELDS)

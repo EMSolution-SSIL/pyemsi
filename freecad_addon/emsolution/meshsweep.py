@@ -41,7 +41,7 @@ SNAP = 1e-7  # mm: end points of the section's curves closer than this are one p
 # why a cornered free section gets no quad-layer ring, by the reason of _ring_note (skinring.RingError's and _free's)
 RING_REASONS = {
     "curve": "has a spline or an ellipse in its outline",
-    "sharp": "has a corner sharper than 30°",
+    "sharp": "has corners that meet in one point",
     "radius": "has a rounded corner smaller than the layer depth",
     "deep": "is too thin for the layer depth",
     "cut": "is cut at less than 30° to its surface",

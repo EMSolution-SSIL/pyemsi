@@ -168,17 +168,27 @@ def test_hole_gets_its_own_ring():
     )
 
 
-def test_refuses_sharp_corner():
-    assert reason([poly([(0, 0), (30, 0), (5, 12)])], 1.0) == "sharp"
+def test_sharp_corner_keeps_its_layers():
+    ring = skinring.build([poly([(0, 0), (30, 0), (5, 12)])], 1.0)  # about 26 degrees at (30, 0)
+    assert len(ring.pieces) == 3 and all(convex(p.corners) for p in ring.pieces)
 
 
-def test_accepts_30_degrees_refuses_29():
-    def wedge(apex):
-        h = math.radians(apex / 2)
-        return [poly([(0, 0), (100 * math.cos(h), -100 * math.sin(h)), (100 * math.cos(h), 100 * math.sin(h))])]
+@pytest.mark.parametrize("apex", [30, 29, 20, 10, 5, 3])
+def test_corner_is_mitred_however_sharp(apex):
+    h = math.radians(apex / 2)
+    ring = skinring.build(
+        [poly([(0, 0), (100 * math.cos(h), -100 * math.sin(h)), (100 * math.cos(h), 100 * math.sin(h))])], 1.0
+    )
+    assert len(ring.pieces) == 3 and all(convex(p.corners) for p in ring.pieces)
+    tip, inset = ring.ends[0]  # the mitre at the apex: along the bisector, 1 / sin(apex / 2) long
+    assert tip == (0, 0) and flat(inset) == approx([1 / math.sin(h), 0], abs=1e-9)
 
-    assert len(skinring.build(wedge(30), 1.0).pieces) == 3
-    assert reason(wedge(29), 1.0) == "sharp"
+
+def test_sharp_wedge_too_slender_for_the_mitre_is_deep():
+    h = math.radians(5 / 2)  # 5 degrees, 100 long: the largest circle in it has a radius of 4.2
+    wedge = [poly([(0, 0), (100 * math.cos(h), -100 * math.sin(h)), (100 * math.cos(h), 100 * math.sin(h))])]
+    assert len(skinring.build(wedge, 4.0).pieces) == 3
+    assert reason(wedge, 4.5) == "deep"
 
 
 def test_refuses_deep_bar():

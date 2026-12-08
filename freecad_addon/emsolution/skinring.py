@@ -16,7 +16,6 @@ SAGITTA = 1 / 20  # times the layer depth: the most a sampled arc strays from it
 TANGENT = 1e-6  # rad: two directions closer than this make a smooth joint
 ANGLE_TOL = 1e-9  # deg: so that exactly 30 degrees passes
 CLEAR = 1e-6  # times the outline's largest extent: curves closer than this are touching (as gmsh/OCC see them)
-SHARP_TURN = 150.0  # deg: the most the outline may turn at a corner between two layer curves
 CUT_ANGLE = 30.0  # deg: the least angle at which a cut may meet the surface
 LAYER_TOL = 1e-9  # relative: a sum of layer steps this much above the layer depth still fits (meshcommon.LAYER_TOL)
 
@@ -273,9 +272,11 @@ def _inset(seg, qs, qe, clear):
 
 def build(loops, depth):
     """The ring of the outline loops (each closed, the body on its left, consecutive segments sharing end points)
-    moved inward by depth. Raises RingError for a corner sharper than 30 degrees, three layer curves in a point or a
-    line of no length ("sharp"), an inward arc no larger than depth ("radius"), a cut meeting the surface at less than
-    30 degrees ("cut"), and an inset that crosses itself, another inset or the outline ("deep")."""
+    moved inward by depth. Raises RingError for three layer curves in a point or a line of no length ("sharp"), an
+    inward arc no larger than depth ("radius"), a cut meeting the surface at less than 30 degrees ("cut"), and an
+    inset that crosses itself, another inset or the outline ("deep"). A corner between two layer curves is mitred
+    however sharp it is: its cells are skewed (their least angle half the corner's) but not folded, down to 3 degrees
+    on gmsh 4.15 (spike of 2026-12-08), and a body too slender for the mitre is "deep"."""
     loops = [[part for seg in loop for part in _split(seg)] for loop in loops]
     xs = [p[0] for loop in loops for seg in loop for p in (seg.start, seg.end)]
     ys = [p[1] for loop in loops for seg in loop for p in (seg.start, seg.end)]
@@ -292,12 +293,8 @@ def build(loops, depth):
             row.append(_turn(_tangents(a)[1], _tangents(b)[0]))
         turns.append(row)
 
-    # Rule 4: corners between two layer curves, and no three layer curves in a point.
+    # Rule 4: no three layer curves in a point.
     joints = [loop[i].start for loop in loops for i in range(len(loop)) if loop[i].layer or loop[i - 1].layer]
-    for loop, row in zip(loops, turns):
-        for i, turn in enumerate(row):
-            if loop[i].layer and loop[i - 1].layer and abs(turn) > SHARP_TURN + ANGLE_TOL:
-                raise RingError("sharp", f"a corner at {loop[i].start} is sharper than 30 degrees")
     for k, p in enumerate(joints):
         if any(math.dist(p, q) <= clear for q in joints[k + 1 :]):
             raise RingError("sharp", f"more than two curves meet at {p}")

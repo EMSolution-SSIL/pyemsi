@@ -1111,7 +1111,7 @@ def test_entry_skin_follows_its_checkbox(tmp_path, capsys):
 # the texts of the notes of a cornered section that gets no quad-layer ring, by reason (meshsweep.RING_REASONS)
 REASONS = {
     "curve": "has a spline or an ellipse in its outline",
-    "sharp": "has a corner sharper than 30°",
+    "sharp": "has corners that meet in one point",
     "radius": "has a rounded corner smaller than the layer depth",
     "deep": "is too thin for the layer depth",
     "cut": "is cut at less than 30° to its surface",
@@ -1887,7 +1887,6 @@ def test_cornered_section_with_arcs(tmp_path, capsys):
     [
         ([((-5, -2), (5, -2)), ((5, -2), (5, 2)), ((5, 2), (-5, 2)), ((-5, 2), (-5, -2))], "deep"),  # THIN: 10 x 4
         (SPLINE, "curve"),
-        ([((0, 0), (40, 0)), ((40, 0), WEDGE_TOP), (WEDGE_TOP, (0, 0))], "sharp"),
     ],
 )
 def test_cornered_section_refusals(tmp_path, capsys, outline, reason):
@@ -1896,6 +1895,27 @@ def test_cornered_section_refusals(tmp_path, capsys, outline, reason):
     s = section("profile.brep", list(range(len(outline))), tmp_path, skin=RING)
     assert len(s.quad) == 0 and len(s.tri) > 0
     assert ring_note(reason) in capsys.readouterr().err
+
+
+def test_sharp_cornered_section_gets_the_ring(tmp_path, capsys):
+    """WEDGE: a corner of 20° keeps its quad layers, mitred as any corner; skewed there, but no element turned over."""
+    meshcommon._noted.clear()
+    outline = [((0, 0), (40, 0)), ((40, 0), WEDGE_TOP), (WEDGE_TOP, (0, 0))]
+    write_outline(tmp_path / "wedge.brep", outline)
+    s = section("wedge.brep", [0, 1, 2], tmp_path, skin=RING)
+    assert len(s.quad) > 0 and len(s.tri) > 0
+    tip = s.xyz[np.unique(s.quad)][:, :2]
+    assert np.isclose(np.hypot(tip[:, 0] - 3 / math.tan(math.radians(10)), tip[:, 1] - 3), 0, atol=1e-6).any()  # mitre
+    tidy(s)
+
+    def area(cells):  # signed, in the plane z = 0
+        p = s.xyz[cells][:, :, :2]
+        q = np.roll(p, -1, axis=1)
+        return 0.5 * (p[:, :, 0] * q[:, :, 1] - q[:, :, 0] * p[:, :, 1]).sum(axis=1)
+
+    areas = np.concatenate([area(s.quad), area(s.tri)])
+    assert (areas * np.sign(areas[0]) > 0).all()
+    assert "NOTE" not in capsys.readouterr().err
 
 
 def test_every_ring_reason_has_a_note():
