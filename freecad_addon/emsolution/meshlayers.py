@@ -939,12 +939,12 @@ def _layer_add(job, entry, m, vol, faces, hidden, size_out):
             gmsh.model.setVisibility(hidden, 1)
             if failed.kind in layerrules.REASONS:  # refused as apply_layers refuses
                 what = layerrules.REASONS[failed.kind]
-                _note(f"Skin Layer {entry['name']}: MAT_ID {m} {what}; graded tetrahedra instead of prism layers")
+                _note(f"Skin Layer {entry['name']}: MAT_ID {m} {what}; graded tetrahedra instead of parallel layers")
                 return
             if failed.kind == "fold":
-                why = "the prism layers would fold (the layer is too deep for its curves)"
+                why = "the parallel layers would fold (the layer is too deep for its shape)"
             else:
-                why = f"gmsh could not fill the core inside the prism layers ({failed.detail})"
+                why = f"gmsh could not fill the core inside the parallel layers ({failed.detail})"
             _note(f"Skin Layer {entry['name']}: MAT_ID {m}: {why}; graded tetrahedra instead")
             return
         _write(vol, tags, X, layered)
@@ -1032,7 +1032,7 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
     periodic = _periodic_faces() if any(e.get("quads") for e in entries) else set()
     for e, m, vols in _layer_mats(job, body_vols, skin_faces):
         if vols is None:
-            _note(f"Skin Layer {e['name']}: MAT_ID {m} is structured or recombined; no prism layers")
+            _note(f"Skin Layer {e['name']}: MAT_ID {m} is structured or recombined; no parallel layers")
             continue
         noted = set()
         for vol, faces, why, _ in vols:
@@ -1042,7 +1042,7 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
                 if why not in noted:
                     noted.add(why)
                     what = layerrules.REASONS[why]
-                    _note(f"Skin Layer {e['name']}: MAT_ID {m} {what}; graded tetrahedra instead of prism layers")
+                    _note(f"Skin Layer {e['name']}: MAT_ID {m} {what}; graded tetrahedra instead of parallel layers")
                 continue
             hidden = [(3, vol)] + [(2, c) for c in faces[1]]
             job["layer_tags"].append(vol)

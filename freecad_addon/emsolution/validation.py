@@ -498,7 +498,7 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 continue
             # a swept closed ring's skin is quad rows in its section (Prism layers ticked), never prism layers
             quads = s.QuadLayers and not (three and b.Name in swept)
-            kind, fill = ("prism", "tetrahedra") if three else ("quad", "triangles")
+            kind, fill = ("parallel", "tetrahedra") if three else ("quad", "triangles")
             if quads and b.Name in recombined:
                 r.warning(
                     f"Skin Layer {s.Label}: {name} is recombined; it gets the graded layer but no {kind} layers.",
@@ -537,19 +537,21 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 if why:
                     where = "there yet" if why == "shared" else "on it"
                     what = layerrules.REASONS[why]
-                    text = f"{name} {what}; prism layers are not made {where}, so it gets graded tetrahedra."
+                    text = f"{name} {what}; parallel layers are not made {where}, so it gets graded tetrahedra."
                 elif _cut_on_period(study, b, shape, bodies):
                     text = (
-                        f"{name} is cut by a periodic boundary; prism layers are not made there yet, so it gets graded"
-                        " tetrahedra."
+                        f"{name} is cut by a periodic boundary; parallel layers are not made there yet, so it gets"
+                        " graded tetrahedra."
                     )
                 elif _cut_on_copy(study, b, shape, bodies):
                     text = (
-                        f"{name} meets a copy of another cell object on a cut; prism layers need its cuts to be seams"
+                        f"{name} meets a copy of another cell object on a cut; parallel layers need its cuts to be seams"
                         " with its own copies, so it gets graded tetrahedra."
                     )
                 elif not isinstance(sweeps.recognise_body(shape), str):
-                    text = f"{name} is a sweep; a Swept Body on it gives fewer and better elements than prism layers."
+                    text = (
+                        f"{name} is a sweep; a Swept Body on it gives fewer and better elements than parallel layers."
+                    )
                 else:
                     continue
                 r.warning(f"Skin Layer {s.Label}: {text}", s, [(b, "")])
@@ -1108,8 +1110,8 @@ def _swept_neighbours(study, body, box, others):
 def _touch_text(w, name, other, what):
     if what == "layered":
         return (
-            f"Swept Body {w.Label}: {name} touches {other}, which has prism layers; a swept body may touch only the air"
-            " and unstructured bodies without prism layers."
+            f"Swept Body {w.Label}: {name} touches {other}, which has parallel layers; a swept body may touch only the"
+            " air and unstructured bodies without parallel layers."
         )
     return (
         f"Swept Body {w.Label}: {name} touches {other}, which is {what}; a swept body may touch only the air and"

@@ -1,4 +1,4 @@
-"""Prism layers grown inward from a body's surface mesh, and the tetrahedral core inside them (meshlayers.py, a mesher
+"""Parallel layers grown inward from a body's surface mesh, and the tetrahedral core inside them (meshlayers.py, a mesher
 module). Run from the repo root: pixi run -e addon pytest tests/freecad_addon/test_meshlayers.py"""
 
 import json
@@ -311,11 +311,11 @@ def test_note_printed_once_per_job(capsys):
     import meshcommon
 
     meshcommon._noted.clear()
-    text = "Skin Layer Skin: MAT_ID 1 has a sharp edge on its surface; graded tetrahedra instead of prism layers"
+    text = "Skin Layer Skin: MAT_ID 1 has a sharp edge on its surface; graded tetrahedra instead of parallel layers"
     for _ in range(3):  # a retried job builds again, and one MAT_ID may have several solids
         meshcommon._note(text)
     meshcommon._note(
-        "Skin Layer Skin: MAT_ID 2 has a sharp edge on its surface; graded tetrahedra instead of prism layers"
+        "Skin Layer Skin: MAT_ID 2 has a sharp edge on its surface; graded tetrahedra instead of parallel layers"
     )
     err = capsys.readouterr().err
     assert err.count(f"NOTE: {text}") == 1
@@ -326,7 +326,7 @@ def test_note_printed_once_per_job(capsys):
 
 
 def sphere_job(folder):
-    """A job of the sphere r 5 (MAT_ID 1) with prism layers in an air box, for meshcommon.run in-process."""
+    """A job of the sphere r 5 (MAT_ID 1) with parallel layers in an air box, for meshcommon.run in-process."""
     from .test_mesher import layer_skin, write_box, write_occ
 
     os.makedirs(os.path.join(folder, "geometry"))
@@ -372,7 +372,7 @@ def test_wrong_sign_grows_no_layers_outward(tmp_path, monkeypatch, capsys):
     meshcommon.run(path, mesher.build, 3)
     err = capsys.readouterr().err
     assert (
-        "NOTE: Skin Layer Skin: MAT_ID 1: the prism layers would fold (the layer is too deep for its curves); graded"
+        "NOTE: Skin Layer Skin: MAT_ID 1: the parallel layers would fold (the layer is too deep for its shape); graded"
         " tetrahedra instead" in err
     )
     assert element_types(str(tmp_path / "pre_geom.msh"), 1) == {"Tetrahedron 4"}
@@ -431,7 +431,7 @@ def test_seams_that_do_not_match_say_so(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert (
         "NOTE: Skin Layer Skin: MAT_ID 1: its seams with its own copies do not match; graded tetrahedra instead of"
-        " prism layers" in err
+        " parallel layers" in err
     )
     assert "meets a copy of another cell" not in err
     for c in range(4):

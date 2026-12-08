@@ -599,17 +599,17 @@ def test_failures_around_prism_layers_alone_name_no_swept_body(monkeypatch):
         with pytest.raises(meshcommon.AirFailed) as err:
             meshcommon._swept_stages({"swept_add": [], "layer_tags": [1]}, 3)
         assert str(err.value) == (
-            "gmsh could not mesh around the prism layers (boom); give the air more room or use a finer size there"
+            "gmsh could not mesh around the parallel layers (boom); give the air more room or use a finer size there"
         )
         with pytest.raises(meshcommon.AirFailed, match=r"\(boom\); make the cell objects' Mesh Size or the Swept"):
             meshcommon._swept_stages({"swept_add": [], "layer_tags": [1], "swept_tags": [2], "swept_group": "R"}, 3)
     finally:
         gmsh.finalize()
     assert meshcommon.retry_note("air", True) == (
-        "Skin Layer: gmsh could not mesh the air around the prism layers; meshing once more from the start"
+        "Skin Layer: gmsh could not mesh the air around the parallel layers; meshing once more from the start"
     )
     assert meshcommon.retry_note("pyramids", True) == (
-        "Skin Layer: gmsh could not optimise the pyramids on the prism layers' quad faces; meshed without"
+        "Skin Layer: gmsh could not optimise the pyramids on the parallel layers' quad faces; meshed without"
     )
     assert meshcommon.retry_note("pyramids", False) == (
         "Swept Body: gmsh could not optimise the pyramids on the swept bodies' quad faces; meshed without"
@@ -631,7 +631,7 @@ def test_empty_volume_around_prism_layers_alone():
         with pytest.raises(meshcommon.AirFailed) as err:
             meshcommon._check_filled([], ["Error: PLC Error"], layers=True)
         assert str(err.value) == (
-            "gmsh could not mesh Bar (MAT_ID 1) around the prism layers (PLC Error); give the air more room or use a"
+            "gmsh could not mesh Bar (MAT_ID 1) around the parallel layers (PLC Error); give the air more room or use a"
             " finer size there"
         )
     finally:
@@ -639,7 +639,7 @@ def test_empty_volume_around_prism_layers_alone():
 
 
 def test_symmetric_layer_only_retry_note(tmp_path, monkeypatch, capsys):
-    # a group job with prism layers and no swept cell: the retry after a failed air mesh says "prism layers"
+    # a group job with parallel layers and no swept cell: the retry after a failed air mesh says "parallel layers"
     import mesher
     import meshgroups
 
@@ -648,7 +648,7 @@ def test_symmetric_layer_only_retry_note(tmp_path, monkeypatch, capsys):
     def mesh(job, folder, build, dim):
         calls.append(1)
         if len(calls) == 1:
-            raise meshcommon.AirFailed("gmsh could not mesh Air around the prism layers (overlapping facets)")
+            raise meshcommon.AirFailed("gmsh could not mesh Air around the parallel layers (overlapping facets)")
         return real(job, folder, build, dim)
 
     monkeypatch.setattr(meshgroups, "mesh", mesh)
@@ -662,7 +662,7 @@ def test_symmetric_layer_only_retry_note(tmp_path, monkeypatch, capsys):
         json.dump(job, fh)
     meshgroups.run(path, mesher.build, 3)
     err = capsys.readouterr().err
-    assert "Skin Layer: gmsh could not mesh the air around the prism layers; meshing once more from the start" in err
+    assert "Skin Layer: gmsh could not mesh the air around the parallel layers; meshing once more from the start" in err
     assert "Swept Body" not in err
 
 

@@ -385,7 +385,7 @@ class SkinLayer(_Proxy):
             "QuadLayers",
             "EMSolution",
             "Quad layers (2D) along the surface, also around its corners where the outline is lines and circular arcs,"
-            " or prism layers (3D) along smooth surfaces; on the section face of a swept body, or on a swept closed"
+            " or parallel layers (3D) along its surface; on the section face of a swept body, or on a swept closed"
             " ring, quad rows along the smooth outline of the section",
         )
         obj.addProperty("App::PropertyFloat", "Frequency", "EMSolution", "Calculator: frequency in Hz")
@@ -402,7 +402,7 @@ class SkinLayer(_Proxy):
                 "App::PropertyFloatConstraint",
                 "GrowthRatio",
                 "EMSolution",
-                "Each layer is this many times as high as the one before it (quad, prism and swept layers; not the"
+                "Each layer is this many times as high as the one before it (quad, parallel and swept layers; not the"
                 " graded triangles)",
             )
             obj.GrowthRatio = (1.2, 1.0, 5.0, 0.05)
@@ -414,7 +414,7 @@ class SkinLayer(_Proxy):
                 "App::PropertyLength",
                 "SurfaceSize",
                 "EMSolution",
-                "Element length along the surface where quad or prism layers are built; 0 = the first layer height",
+                "Element length along the surface where quad or parallel layers are built; 0 = the first layer height",
             )
             obj.SurfaceSize = 0
 

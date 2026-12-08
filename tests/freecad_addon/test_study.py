@@ -1319,7 +1319,7 @@ class StudyTest(unittest.TestCase):
 
     def test_skin_readout_dimension(self):
         """The 2D rule (gmsh's quad rows) for a 2D Study, a sub-element pick (a swept body's section face) and a
-        whole-body pick of a swept body (a closed ring, quad rows in its section); the 3D rule (prism layers) else."""
+        whole-body pick of a swept body (a closed ring, quad rows in its section); the 3D rule (parallel layers) else."""
         box = self.box("A")
         ring = self.shape_body("Ring", Part.makeBox(10, 4, 40))
         cases.swept(self.study, [(ring, "")])
@@ -1651,7 +1651,7 @@ class StudyTest(unittest.TestCase):
 
     def section_skin(self, face):
         """(bar, Skin Layer): the plane face (in z = 0) swept 40 mm along z, no Air Region, its section face with a
-        Skin Layer of skin depth 1 mm and Prism layers ticked: 3 mm of layers."""
+        Skin Layer of skin depth 1 mm and Parallel layers ticked: 3 mm of layers."""
         bar, item = self.swept_job(face.extrude(App.Vector(0, 0, 40)))
         shape = geometry.global_shape(bar)
         start = next(f"Face{k}" for k, f in enumerate(shape.Faces, 1) if abs(f.CenterOfMass.z) < 1e-9)
@@ -3747,10 +3747,10 @@ class StudyTest(unittest.TestCase):
         self.assertFalse([t for t in self.skin_texts(item) if "2D Studies only" in t])
 
     def layer_text(self, item, name, why):
-        """Validate's warning that the 3D body name gets no prism layers, for the mesher's reason why."""
+        """Validate's warning that the 3D body name gets no parallel layers, for the mesher's reason why."""
         where = "there yet" if why == "shared" else "on it"
         return (
-            f"Skin Layer {item.Label}: {name} {layerrules.REASONS[why]}; prism layers are not made {where}, so it gets"
+            f"Skin Layer {item.Label}: {name} {layerrules.REASONS[why]}; parallel layers are not made {where}, so it gets"
             " graded tetrahedra."
         )
 
@@ -3829,7 +3829,7 @@ class StudyTest(unittest.TestCase):
         ]
 
     def test_validate_and_mesher_agree_3d(self):
-        """Validate's reason for a body without prism layers is the mesher's: the same in its note, or neither says
+        """Validate's reason for a body without parallel layers is the mesher's: the same in its note, or neither says
         one and the body's MAT_ID has prisms (layers 1 deep: δ 0.5, LayerDepth 2, as LayerTest's)."""
         for n, (label, shape, air, terminal, expect) in enumerate(self.layer_cases()):
             with self.subTest(label):
@@ -3897,7 +3897,7 @@ class StudyTest(unittest.TestCase):
             self.skin_texts(item),
             [
                 f"Skin Layer {item.Label}: Wire is a sweep; a Swept Body on it gives fewer and better elements than"
-                " prism layers."
+                " parallel layers."
             ],
         )
         swept = cases.swept(self.study, [(body, "")])
@@ -3910,7 +3910,7 @@ class StudyTest(unittest.TestCase):
 
     def test_prism_layers_cut_by_a_periodic_boundary(self):
         """A wire along X from one end of a Box Air Region with a Linear interface to the other: its ends lie on the
-        two periodic boundaries, where the mesher makes no prism layers yet."""
+        two periodic boundaries, where the mesher makes no parallel layers yet."""
         body = self.shape_body("Wire", Part.makeCylinder(5, 100, App.Vector(-50, 0, 0), App.Vector(1, 0, 0)))
         objects.make_air_region(self.study, Center=App.Vector(0, 0, 0), Length=100, Width=60, Height=60)
         objects.make_sliding_interface(self.study)
@@ -3921,7 +3921,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(
             self.skin_texts(item),
             [
-                f"Skin Layer {item.Label}: Wire is cut by a periodic boundary; prism layers are not made there yet, so"
+                f"Skin Layer {item.Label}: Wire is cut by a periodic boundary; parallel layers are not made there yet, so"
                 " it gets graded tetrahedra."
             ],
         )
@@ -3937,7 +3937,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(
             self.skin_texts(item),
             [
-                f"Skin Layer {item.Label}: prism layers are not made on free objects of a Study with Symmetric Groups;"
+                f"Skin Layer {item.Label}: parallel layers are not made on free objects of a Study with Symmetric Groups;"
                 " Ball gets graded tetrahedra."
             ],
         )
@@ -3957,7 +3957,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(
             self.skin_texts(item),
             [
-                f"Skin Layer {item.Label}: Strand meets a copy of another cell object on a cut; prism layers need its"
+                f"Skin Layer {item.Label}: Strand meets a copy of another cell object on a cut; parallel layers need its"
                 " cuts to be seams with its own copies, so it gets graded tetrahedra."
             ],
         )
@@ -3977,7 +3977,7 @@ class StudyTest(unittest.TestCase):
             self.skin_texts(item),
             [
                 f"Skin Layer {item.Label}: Strand is a sweep; a Swept Body on it gives fewer and better elements than"
-                " prism layers."
+                " parallel layers."
             ],
         )
 
@@ -4160,7 +4160,7 @@ class StudyTest(unittest.TestCase):
         self.assertIn(text.replace("structured", "recombined", 1), self.problems("error"))
 
     def test_swept_body_touching_a_body_with_prism_layers_is_refused(self):
-        """A swept rod inside a tube with prism layers, both from the bottom of the air to its top: the tube's inner
+        """A swept rod inside a tube with parallel layers, both from the bottom of the air to its top: the tube's inner
         face lies on the rod, and its layers would grow on the rod's quads. Without QuadLayers the tube is fine."""
         rod = self.shape_body("Rod", Part.makeCylinder(3, 100, App.Vector(0, 0, -50)))
         outer = Part.makeCylinder(5, 100, App.Vector(0, 0, -50))
@@ -4170,8 +4170,8 @@ class StudyTest(unittest.TestCase):
         item = cases.swept(self.study, [(rod, "")])
         skin = self.prism_skin(tube)
         text = (
-            f"Swept Body {item.Label}: Rod touches Tube, which has prism layers; a swept body may touch only the air"
-            " and unstructured bodies without prism layers."
+            f"Swept Body {item.Label}: Rod touches Tube, which has parallel layers; a swept body may touch only the air"
+            " and unstructured bodies without parallel layers."
         )
         self.assertEqual([t for t in self.swept_texts(item, "error") if "touches" in t], [text])
         skin.QuadLayers = False

@@ -2292,7 +2292,7 @@ class MesherTest(unittest.TestCase):
 
     def ring_cell(self, angle=90, **skin_):
         """The round ring R 20, r 3 about Z from 0 to angle degrees (MAT_ID 1, size 1) and its Skin Layer at 10 kHz
-        in copper with prism layers (skin_: other values), its face toward the free side the round one, not the cuts."""
+        in copper with parallel layers (skin_: other values), its face toward the free side the round one, not the cuts."""
         write_round_ring(self.geo("cell_1.brep"), 20, 3, angle)
         entry = self.cell_skin("skin_free_1", lambda c: math.hypot(c[0], c[1]) < 19.9, quads=True, **skin_)
         return {"volume": self.vol(1, "Ring", "cell_1.brep", size=1.0)}, entry
@@ -2315,7 +2315,7 @@ class MesherTest(unittest.TestCase):
     def test_layered_ring_cells(self):
         cell, entry = self.ring_cell()
         r = self.run_ring(cell, entry, [turn_z(90 * k) for k in range(4)])
-        self.assertNotIn("instead of prism layers", r.stderr)
+        self.assertNotIn("instead of parallel layers", r.stderr)
         self.assertNotIn("graded tetrahedra instead", r.stderr)
         counts = [self.element_counts(5 + c) for c in range(4)]
         self.assertEqual(set(counts[0]), {"Prism 6", "Tetrahedron 4"})
@@ -2348,7 +2348,7 @@ class MesherTest(unittest.TestCase):
         r = self.group_job(cell, [turn_z(90 * k) for k in range(4)], box, per_copy=True, skins=[entry])
         self.assertEqual(r.returncode, 0, r.stderr)
         what = mesher_module("layerrules").REASONS["shared"]
-        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of prism layers", r.stderr)
+        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of parallel layers", r.stderr)
         self.open_msh()
         self.assertEqual(inner_free_faces(box), [])
         for c in range(4):
@@ -2358,7 +2358,7 @@ class MesherTest(unittest.TestCase):
         # a layer 6 δ deep, deeper than the ring's radius 3: no folded prisms, the cuts meshed by gmsh as copies
         cell, entry = self.ring_cell(layer=6.0)
         r = self.run_ring(cell, entry, [turn_z(90 * k) for k in range(4)])
-        self.assertIn("Skin Layer Skin: MAT_ID 1: the prism layers would fold", r.stderr)
+        self.assertIn("Skin Layer Skin: MAT_ID 1: the parallel layers would fold", r.stderr)
         for c in range(4):
             self.assertEqual(set(self.element_counts(5 + c)), {"Tetrahedron 4"})
 
@@ -2371,7 +2371,7 @@ class MesherTest(unittest.TestCase):
         tooth = self.vol(2, "Tooth", "cell_2.brep", size=1.0)
         r = self.run_ring(cell, entry, [turn_z(120 * k) for k in range(3)], cells=[tooth])
         self.assertIn(
-            "NOTE: Skin Layer Skin: MAT_ID 1 meets a copy of another cell on a cut; graded tetrahedra instead of prism"
+            "NOTE: Skin Layer Skin: MAT_ID 1 meets a copy of another cell on a cut; graded tetrahedra instead of parallel"
             " layers",
             r.stderr,
         )
@@ -2752,7 +2752,7 @@ def write_slanted(path, make, c):
 
 
 def layer_skin(name="Skin", mat_ids=(1,), depth=1.0, per_depth=2.0, layer=2.0, quads=True, along=None):
-    """An entry of job["skin"] with prism layers (quads), and its size along the surface unless along is None."""
+    """An entry of job["skin"] with parallel layers (quads), and its size along the surface unless along is None."""
     entry = dict(skin(name, mat_ids, depth, per_depth, layer), quads=quads)
     if along is not None:
         entry["along"] = along
@@ -2816,7 +2816,7 @@ def min_sicn(group):
 
 
 class LayerTest(unittest.TestCase):
-    """3D prism layers in ordinary Studies: a Skin Layer with "quads" in 3D (meshlayers.apply_layers). The helpers are
+    """3D parallel layers in ordinary Studies: a Skin Layer with "quads" in 3D (meshlayers.apply_layers). The helpers are
     MesherTest's."""
 
     setUp, tearDown, geo, run_job, open_msh, vol = (
@@ -2906,7 +2906,7 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(self.built(r), [(counts["Prism 6"], counts["Tetrahedron 4"])])
         self.assertEqual(inner_free_faces(self.BOX), [])
         self.assertGreater(self.air_min_sicn(), 0.9 * graded)
-        self.assertIn("Prism layers    Sphere", r.stdout)
+        self.assertIn("Parallel layers Sphere", r.stdout)
 
     def test_layered_sphere_grows_by_the_skin_ratio(self):
         # δ 1, 2 per depth, LayerDepth 2: equal steps (ratio 1) make 4 rows of prisms, 1.2 makes 3 (sums 0.5, 1.1,
@@ -2927,7 +2927,7 @@ class LayerTest(unittest.TestCase):
         r = self.run_job([self.vol(1, "Sphere", "vol_1.brep", size=2.0)], extra={"skin": [layer_skin()]})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("has no face shared", r.stderr)
-        self.assertIn("Prism layers    Sphere", r.stdout)
+        self.assertIn("Parallel layers Sphere", r.stdout)
         self.open_msh()
         self.assertEqual(set(self.element_counts(1)), {"Prism 6", "Tetrahedron 4"})
 
@@ -2940,9 +2940,9 @@ class LayerTest(unittest.TestCase):
         r = self.run_job([self.vol(1, "Ball", "vol_1.brep", size=2.0)], options=options, air=air, extra=extra)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(
-            "NOTE: Skin Layer: the 3D algorithm is set to Delaunay so the mesh can meet the prism layers", r.stderr
+            "NOTE: Skin Layer: the 3D algorithm is set to Delaunay so the mesh can meet the parallel layers", r.stderr
         )
-        self.assertIn("Prism layers    Ball", r.stdout)
+        self.assertIn("Parallel layers Ball", r.stdout)
 
     def test_layered_disc_gets_layers(self):
         def disc(occ):
@@ -2957,11 +2957,11 @@ class LayerTest(unittest.TestCase):
         r = self.layered(
             lambda occ: occ.importShapes(self.geo("strip.brep")), name="Strip", skins=[layer_skin(layer=3.0)]
         )
-        fold = "Skin Layer Skin: MAT_ID 1: the prism layers would fold (the layer is too deep for its curves); graded"
-        core = "Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the prism layers ("
+        fold = "Skin Layer Skin: MAT_ID 1: the parallel layers would fold (the layer is too deep for its shape); graded"
+        core = "Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the parallel layers ("
         self.assertTrue(fold in r.stderr or core in r.stderr, r.stderr)
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
-        self.assertNotIn("Prism layers", r.stdout)
+        self.assertNotIn("Parallel layers", r.stdout)
 
     # meshlayers' directions raises an error that is no LayerFailed once (a gmsh error, a failed solve)
     DIRECTIONS_FAIL_ONCE = "import meshlayers; exec(%r)" % (
@@ -2975,7 +2975,7 @@ class LayerTest(unittest.TestCase):
     def test_layered_directions_error_falls_back(self):
         r = self.layered(lambda occ: occ.addSphere(0, 0, 0, 5), name="Sphere", patch=self.DIRECTIONS_FAIL_ONCE)
         self.assertIn(
-            "NOTE: Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the prism layers (test); graded"
+            "NOTE: Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the parallel layers (test); graded"
             " tetrahedra instead",
             r.stderr,
         )
@@ -3007,12 +3007,12 @@ class LayerTest(unittest.TestCase):
         r = self.run_job([self.vol(1, "Wire", "vol_1.brep", size=0.5)], air=air, extra=extra)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(
-            "NOTE: Skin Layer Skin: MAT_ID 1 is cut by a periodic boundary; graded tetrahedra instead of prism layers",
+            "NOTE: Skin Layer Skin: MAT_ID 1 is cut by a periodic boundary; graded tetrahedra instead of parallel layers",
             r.stderr,
         )
         self.open_msh()
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
-        self.assertNotIn("Prism layers", r.stdout)
+        self.assertNotIn("Parallel layers", r.stdout)
 
     def test_layered_wire_across_period_restarts_with_along(self):
         # test_layered_wire_across_period_falls_back with a size along the surface: the volume passes the checks before
@@ -3055,10 +3055,10 @@ class LayerTest(unittest.TestCase):
         # a 2 δ layer deeper than the wire's radius: no folded prisms, the cut ends shown again and meshed by gmsh
         skins = [layer_skin(depth=0.6, per_depth=2.0, layer=2.0)]
         r = self.layered(lambda occ: occ.addCylinder(-5, 0, 0, 10, 0, 0, 1), "Wire", 0.5, self.WIRE_BOX, 1.5, skins)
-        self.assertIn("Skin Layer Skin: MAT_ID 1: the prism layers would fold", r.stderr)
+        self.assertIn("Skin Layer Skin: MAT_ID 1: the parallel layers would fold", r.stderr)
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
         self.assertEqual(inner_free_faces(self.WIRE_BOX), [])
-        self.assertNotIn("Prism layers", r.stdout)
+        self.assertNotIn("Parallel layers", r.stdout)
 
     def test_layered_wire_end_against_terminal(self):
         # the wire's end at x = 3 against a copper block (a conductor with a graded skin of its own): a cut
@@ -3081,7 +3081,7 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(set(counts), {"Prism 6", "Tetrahedron 4"})
         self.assertEqual(counts["Prism 6"], 3 * len(self.shared_triangles()))
         self.assertEqual(len(self.built(r)), 2)
-        self.assertEqual(r.stdout.count("Prism layers"), 1)
+        self.assertEqual(r.stdout.count("Parallel layers"), 1)
 
     def test_layered_slanted_cut(self):
         # the wire's end on the air box's face cut at 45 degrees: the lateral face meets it 45 degrees off square, and
@@ -3094,7 +3094,7 @@ class LayerTest(unittest.TestCase):
         r = self.run_job([self.vol(1, "Wire", "vol_1.brep", size=0.5)], air=air, extra=extra)
         self.assertEqual(r.returncode, 0, r.stderr)
         what = mesher_module("layerrules").REASONS["cut"]
-        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of prism layers", r.stderr)
+        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of parallel layers", r.stderr)
         self.open_msh()
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
 
@@ -3103,8 +3103,8 @@ class LayerTest(unittest.TestCase):
 
     CORNERED_SKIN = {"depth": 0.5}
     FOLD_OR_CORE = (
-        "Skin Layer Skin: MAT_ID 1: the prism layers would fold",
-        "Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the prism layers (",
+        "Skin Layer Skin: MAT_ID 1: the parallel layers would fold",
+        "Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the parallel layers (",
     )
 
     def assert_layered(self, r, box=BOX):
@@ -3199,7 +3199,7 @@ class LayerTest(unittest.TestCase):
         skins = [layer_skin(depth=0.5), skin("Terminal", (3,), 1.0, 2.0, 2.0)]
         r = self.layered(lambda occ: occ.addBox(-10, 0, -3, 20, 5, 6), "Bar", 1.0, box, skins=skins, volumes=[block])
         what = mesher_module("layerrules").REASONS["shared"]
-        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of prism layers", r.stderr)
+        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of parallel layers", r.stderr)
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
         self.assertEqual(inner_free_faces(box), [])
 
@@ -3225,7 +3225,7 @@ class LayerTest(unittest.TestCase):
         self.assertTrue(any(text in r.stderr for text in self.FOLD_OR_CORE), r.stderr)
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
 
-    # ---- the size along the surface ("along" on a Skin Layer with prism layers): long, flat prisms (3D)
+    # ---- the size along the surface ("along" on a Skin Layer with parallel layers): long, flat prisms (3D)
 
     ALONG_NOTE = (
         "NOTE: Skin Layer Skin: MAT_ID 1 got no clean layers with the size along the surface; meshed again without it"
@@ -3240,7 +3240,7 @@ class LayerTest(unittest.TestCase):
     )
 
     def along_layered(self, make, along, skin_=None, patch=None, **kw):
-        """layered(make, **kw) with one Skin Layer with prism layers (layer_skin(**skin_)) given along, the mesh closed
+        """layered(make, **kw) with one Skin Layer with parallel layers (layer_skin(**skin_)) given along, the mesh closed
         again. Returns (the run, MAT_ID 1's element counts, their lowest minSICN, the prism rows: its prisms per
         triangle shared with the air, 0 without prisms)."""
         r = self.layered(make, skins=[layer_skin(along=along, **(skin_ or {}))], open_=False, patch=patch, **kw)
@@ -3263,7 +3263,7 @@ class LayerTest(unittest.TestCase):
         r, counts, worst, along_rows = self.along_layered(sphere, 2.0, {"layer": 3.0}, name="Sphere", size=4.0)
         numbers = (today, today_worst, counts, worst)
         self.assertNotIn("meshed again", r.stderr)
-        self.assertIn("Prism layers    Sphere", r.stdout)
+        self.assertIn("Parallel layers Sphere", r.stdout)
         self.assertGreater(rows, 0)
         self.assertEqual(along_rows, rows, numbers)  # the same number of layers
         self.assertLess(counts["Prism 6"], today["Prism 6"], numbers)  # fewer prisms in each
@@ -3336,7 +3336,7 @@ class LayerTest(unittest.TestCase):
         _, today, _, _ = self.along_layered(sphere, 0, name="Sphere")
         _, long, _, _ = self.along_layered(sphere, 2.0, name="Sphere")
         r, counts, worst, _ = self.along_layered(sphere, 2.0, name="Sphere", patch=self.FOLD_ONCE)
-        self.assertIn("Skin Layer Skin: MAT_ID 1: the prism layers would fold", r.stderr)
+        self.assertIn("Skin Layer Skin: MAT_ID 1: the parallel layers would fold", r.stderr)
         self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
         self.assertGreater(counts.get("Prism 6", 0), 0)
         assert_like_today(counts, today, long)

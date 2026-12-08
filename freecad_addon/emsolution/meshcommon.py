@@ -1576,7 +1576,7 @@ def _mesh_swept(job, dim):
         if job.get("swept_tags"):
             _note("Swept Body: the 3D algorithm is set to Delaunay so the air can meet the swept bodies' quad faces")
         else:
-            _note("Skin Layer: the 3D algorithm is set to Delaunay so the mesh can meet the prism layers")
+            _note("Skin Layer: the 3D algorithm is set to Delaunay so the mesh can meet the parallel layers")
     for name, value in (
         ("Mesh.Algorithm3D", 1),
         # the apex pushed out: the best transition quality in the spike; 0 when run meshes again (PyramidsFailed)
@@ -1658,7 +1658,7 @@ def _around(layers):
     """(the cell, the bodies, the advice in a cell model) of a failure around the hand-made mesh: in the prism layers'
     words when layers (layers_only), else the swept bodies'."""
     if layers:
-        return "layered cell", "prism layers", "make the cell objects' Mesh Size smaller"
+        return "layered cell", "parallel layers", "make the cell objects' Mesh Size smaller"
     return "swept cell", "swept bodies", CELL_ADVICE
 
 
@@ -1696,7 +1696,7 @@ def publish(outputs):
 def retry_note(kind, layers):
     """The note of a retry after PyramidsFailed (kind "pyramids") or AirFailed ("air"): in the prism layers' words when
     layers (the hand-made mesh is prism layers alone), else the swept bodies'."""
-    who, what = ("Skin Layer", "prism layers") if layers else ("Swept Body", "swept bodies")
+    who, what = ("Skin Layer", "parallel layers") if layers else ("Swept Body", "swept bodies")
     if kind == "pyramids":
         return f"{who}: gmsh could not optimise the pyramids on the {what}' quad faces; meshed without"
     return f"{who}: gmsh could not mesh the air around the {what}; meshing once more from the start"

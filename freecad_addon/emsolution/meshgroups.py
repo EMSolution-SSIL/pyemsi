@@ -667,12 +667,12 @@ def _layer_seams(group, contacts, dim):
             if other:
                 _note(
                     f"Skin Layer {entry}: MAT_ID {m} meets a copy of another cell on a cut; graded tetrahedra instead"
-                    " of prism layers"
+                    " of parallel layers"
                 )
             else:
                 _note(
                     f"Skin Layer {entry}: MAT_ID {m}: its seams with its own copies do not match; graded tetrahedra"
-                    " instead of prism layers"
+                    " instead of parallel layers"
                 )
         job["layer_tags"].remove(vol)
         drop = {(dim, vol)} | {(dim - 1, c) for c in cuts}

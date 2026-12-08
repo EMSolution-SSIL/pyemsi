@@ -253,7 +253,7 @@ def main():
     assert len(opened) == 1, (warned[-1:], commands.COMMANDS["EMS_SkinLayer"].IsActive())
     panel = opened.pop()
     assert panel.new and Gui.Control.activeDialog() and panel.current == [(doc.B, "")], panel.current
-    assert panel.quads is not None and panel.quads.text() == "Prism layers", "no prism layers in a 3D Study"
+    assert panel.quads is not None and panel.quads.text() == "Parallel layers", "no parallel layers in a 3D Study"
     assert panel.ratio.value() == 1.2, panel.ratio.value()
     assert panel.ratio.toolTip() == panel.obj.getDocumentationOfProperty("GrowthRatio"), panel.ratio.toolTip()
     assert panel.ratio.toolTip().startswith("Each layer is this many times as high"), panel.ratio.toolTip()

@@ -1470,13 +1470,13 @@ class ItemPanel:
         self.layers = QtWidgets.QLabel()
         self.layers.setWordWrap(True)
         layout.addRow(self.layers)
-        self.quads = QtWidgets.QCheckBox("Quad layers" if study.Dimension == "2D" else "Prism layers")
+        self.quads = QtWidgets.QCheckBox("Quad layers" if study.Dimension == "2D" else "Parallel layers")
         self.quads.setChecked(obj.QuadLayers)
         if study.Dimension != "2D":
             self.quads.setToolTip(
-                "On a whole body: prism layers along its smooth surfaces. On the section face of a swept body, or on a"
-                " swept closed ring: quad rows along the smooth outline of the section (without it, graded"
-                " triangles)."
+                "On a whole body: parallel layers along its surface, around edges and corners too. On the section face of"
+                " a swept body, or on a swept closed ring: quad rows along the smooth outline of the section (without"
+                " it, graded triangles)."
             )
         layout.addRow(self.quads)
         self.study = study
