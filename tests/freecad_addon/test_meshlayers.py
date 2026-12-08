@@ -171,6 +171,22 @@ def test_thin_strip_folds(session):
     assert failed.value.kind in ("fold", "core")
 
 
+def assert_closed(layered, tris):
+    """The faces of the prisms and tets used once are the surface triangles tris, the cut faces' side quads and their
+    caps' triangles: the layers and the core close up."""
+    count = {}
+    for elements, shapes in ((layered.prisms, PRISM_FACES), (layered.tets, TET_FACES)):
+        for e in elements:
+            for f in shapes:
+                key = frozenset(e[list(f)].tolist())
+                count[key] = count.get(key, 0) + 1
+    once = {key for key, n in count.items() if n == 1}
+    expected = {frozenset(t.tolist()) for t in tris}
+    for quads, triangles in layered.faces.values():
+        expected |= {frozenset(q.tolist()) for q in quads} | {frozenset(t.tolist()) for t in triangles}
+    assert once == expected
+
+
 def test_wire_with_cut_ends(session):
     def make():
         return gmsh.model.occ.addCylinder(-5, 0, 0, 10, 0, 0, 1.0)
@@ -187,17 +203,7 @@ def test_wire_with_cut_ends(session):
         quads, triangles = layered.faces[face]
         assert len(quads) == len(rim.edges) * 3
         assert len(triangles) > 0
-    count = {}
-    for elements, shapes in ((layered.prisms, PRISM_FACES), (layered.tets, TET_FACES)):
-        for e in elements:
-            for f in shapes:
-                key = frozenset(e[list(f)].tolist())
-                count[key] = count.get(key, 0) + 1
-    once = {key for key, n in count.items() if n == 1}
-    expected = {frozenset(t.tolist()) for t in tris}
-    for quads, triangles in layered.faces.values():
-        expected |= {frozenset(q.tolist()) for q in quads} | {frozenset(t.tolist()) for t in triangles}
-    assert once == expected
+    assert_closed(layered, tris)
     P = all_nodes(X, layered)
     assert (signed_volumes(P, layered.tets) > 0).all()
     for face in rims:
@@ -509,12 +515,13 @@ def cone_rod(full_angle):
     return make
 
 
-def pyramid_rod(tip, apex=(0.0, 0.0)):
-    """A square rod (corners at radius R) with a pyramid tip tip high, its apex at apex (x, y)."""
+def pyramid_rod(tip, apex=(0.0, 0.0), sides=4, turn=math.pi / 4):
+    """A rod with a regular section of sides corners (at radius R, the first at the angle turn) with a pyramid tip tip
+    high, its apex at apex (x, y); by default a square rod."""
 
     def make():
         occ = gmsh.model.occ
-        ang = [math.pi / 4 + math.pi * k / 2 for k in range(4)]
+        ang = [turn + 2 * math.pi * k / sides for k in range(sides)]
         corners = [(R * math.cos(a), R * math.sin(a)) for a in ang]
         pts = [(x, y, 0.0) for x, y in corners] + [(x, y, LEN) for x, y in corners] + [(*apex, LEN + tip)]
         p = [occ.addPoint(*xyz) for xyz in pts]
@@ -526,17 +533,19 @@ def pyramid_rod(tip, apex=(0.0, 0.0)):
                 lines[key] = occ.addLine(p[key[0]], p[key[1]])
             return lines[key]
 
-        faces = [[0, 1, 2, 3]] + [[k, (k + 1) % 4, 4 + (k + 1) % 4, 4 + k] for k in range(4)]
-        faces += [[4 + k, 4 + (k + 1) % 4, 8] for k in range(4)]
+        n = sides
+        faces = [list(range(n))] + [[k, (k + 1) % n, n + (k + 1) % n, n + k] for k in range(n)]
+        faces += [[n + k, n + (k + 1) % n, 2 * n] for k in range(n)]
         loops = [occ.addCurveLoop([line(f[k], f[(k + 1) % len(f)]) for k in range(len(f))]) for f in faces]
         return occ.addVolume([occ.addSurfaceLoop([occ.addPlaneSurface([lp]) for lp in loops])])
 
-    make.__name__ = f"pyramid_rod({tip})"
+    make.__name__ = f"pyramid_rod({tip})" if sides == 4 else f"pyramid_rod({tip}, {sides} sides)"
     return make
 
 
 square_pyramid_rod = pyramid_rod(3.0)
 sharp_pyramid_rod = pyramid_rod(8.0)
+hex_pyramid_rod = pyramid_rod(3.0, sides=6, turn=0.0)
 
 
 def box_patch():
@@ -550,15 +559,42 @@ def is_patch(face):
     return abs(gmsh.model.occ.getMass(2, face) - 16.0) < 1e-6
 
 
-def build_on(make, size, cut=lambda face: False):
+def on_plane(axis, value):
+    """A test of a face: True when it lies in the plane where coordinate axis is value."""
+
+    def test(face):
+        box = gmsh.model.getBoundingBox(2, face)
+        return abs(box[axis] - value) < 1e-6 and abs(box[axis + 3] - value) < 1e-6
+
+    return test
+
+
+def cut_to(make, planes):
+    """make's body cut to the half spaces where coordinate axis >= value, for each (axis, value) of planes."""
+
+    def make_cut():
+        lo = [-50.0] * 3
+        for axis, value in planes:
+            lo[axis] = value
+        box = gmsh.model.occ.addBox(*lo, *(50 - x for x in lo))
+        return gmsh.model.occ.intersect([(3, make())], [(3, box)])[0][0][1]
+
+    return make_cut
+
+
+def build_on(make, size, cut=lambda face: False, planes=()):
     """make's body as apply_layers sees it, at surface size size: _check, then, unless it refuses, the layers of
-    HEIGHTS and the core. Returns (why, layered or None, X, tris, vol)."""
+    HEIGHTS and the core. planes: ((axis, value), ...), the body cut to the half spaces where coordinate axis >= value,
+    its faces in those planes the cuts. Returns (why, layered or None, X, tris, vol)."""
+    if planes:
+        make, cut = cut_to(make, planes), lambda face: any(on_plane(*plane)(face) for plane in planes)
     tags, X, tris, real, cuts, signs, vol = layer_input(make, size, cut)
     why = meshlayers._check(real, cuts, signs)[0]
     if why:
         return why, None, X, tris, vol
     D, _ = meshlayers.directions(tags, X, real, cuts, signs, HEIGHTS[-1])
-    return None, meshlayers.build(X, tris, D, meshlayers._rims(cuts, tags), HEIGHTS, None, 2.0), X, tris, vol
+    rims, meets = meshlayers._rims(cuts, tags), meshlayers._meets(cuts, tags)
+    return None, meshlayers.build(X, tris, D, rims, HEIGHTS, None, 2.0, meets=meets), X, tris, vol
 
 
 def prism_volumes(P, prisms):
@@ -589,6 +625,33 @@ def test_cornered_bodies_get_layers(session, make):
     assert (signed_volumes(P, layered.tets) > 0).all()
     total = prism_volumes(P, layered.prisms).sum() + signed_volumes(P, layered.tets).sum()
     assert total == pytest.approx(gmsh.model.occ.getMass(3, vol), rel=0.015)
+
+
+@pytest.mark.parametrize(
+    "make, planes",
+    [
+        (flat_rod, ((1, 0),)),
+        (flat_rod, ((0, 0), (1, 0))),
+        (flat_rod, ((0, 0), (1, 0), (2, 0))),
+        (sphere_rod, ((0, 0), (1, 0))),
+        (cone_rod(120), ((0, 0), (1, 0))),
+        (hex_pyramid_rod, ((0, 0), (1, 0))),
+        (box, ((0, 0), (1, 0), (2, 0))),
+    ],
+    ids=lambda v: v.__name__ if callable(v) else "".join("xyz"[a] for a, _ in v),
+)
+def test_bodies_on_meeting_cuts_get_layers(session, make, planes):
+    # the body cut to x, y, z >= 0 as the planes say: two cuts meet on an edge (a quarter rod's axis), three at a
+    # corner where only cuts meet (an eighth of a box)
+    why, layered, X, tris, vol = build_on(make, SIZE, planes=planes)
+    assert why is None
+    P = all_nodes(X, layered)
+    assert (signed_volumes(P, layered.tets) > 0).all()
+    total = prism_volumes(P, layered.prisms).sum() + signed_volumes(P, layered.tets).sum()
+    assert total == pytest.approx(gmsh.model.occ.getMass(3, vol), rel=0.015)
+    assert_closed(layered, tris)
+    on_edge = [w for w in layered.where if w[0] == 1]
+    assert (len(planes) >= 2) == bool(on_edge)
 
 
 @pytest.mark.parametrize(

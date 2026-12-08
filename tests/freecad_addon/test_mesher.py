@@ -574,6 +574,12 @@ def inner_free_faces(box):
     return [f for f, c in count.items() if c == 1 and not on_box(f)]
 
 
+def unused_nodes():
+    """The tags of the open model's nodes that no element uses: none in a clean mesh."""
+    used = {int(t) for nodes in gmsh.model.mesh.getElements()[2] for t in nodes}
+    return sorted({int(t) for t in gmsh.model.mesh.getNodes()[0]} - used)
+
+
 def group_cells(path, group):
     """The 3D elements of a physical group of a mesh file as sorted tuples of their node coordinates."""
     gmsh.initialize()
@@ -2327,6 +2333,27 @@ class MesherTest(unittest.TestCase):
             self.assertGreater(len(on[0]), 0, k)
             self.assertEqual(on[0], on[1], k)  # every node on the seam is shared by both copies
 
+    def test_layered_cell_with_a_seam_and_a_cut_is_refused(self):
+        # the ring cell cut to z >= 0 on the air box's face z = 0: its seams at 0 and 90 degrees each meet that cut on
+        # an edge, which this stage refuses ("shared", known once the seams are)
+        write_round_ring(self.geo("cell_1.brep"), 20, 3, 90)
+
+        def upper(occ):
+            occ.intersect(occ.importShapes(self.geo("cell_1.brep")), [(3, occ.addBox(-30, -30, 0, 60, 60, 10))])
+
+        write_occ(self.geo("cell_1.brep"), upper)
+        entry = self.cell_skin("skin_free_1", lambda c: math.hypot(c[0], c[1]) < 19.9 and c[2] > 1e-6, quads=True)
+        box = (-29, -29, 0, 58, 58, 9)
+        cell = {"volume": self.vol(1, "Ring", "cell_1.brep", size=1.0)}
+        r = self.group_job(cell, [turn_z(90 * k) for k in range(4)], box, per_copy=True, skins=[entry])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        what = mesher_module("layerrules").REASONS["shared"]
+        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of prism layers", r.stderr)
+        self.open_msh()
+        self.assertEqual(inner_free_faces(box), [])
+        for c in range(4):
+            self.assertEqual(set(self.element_counts(5 + c)), {"Tetrahedron 4"})
+
     def test_layered_ring_cell_fold_falls_back(self):
         # a layer 6 δ deep, deeper than the ring's radius 3: no folded prisms, the cuts meshed by gmsh as copies
         cell, entry = self.ring_cell(layer=6.0)
@@ -3132,6 +3159,49 @@ class LayerTest(unittest.TestCase):
         quads, tris = faces_of(1, lambda p: abs(p[0] + 10) < 1e-9)
         self.assertGreater(len(quads), 0)
         self.assertGreater(len(tris), 0)
+
+    def assert_layered_on_cuts(self, r, box, planes):
+        """MAT_ID 1 has prisms and tetrahedra, as built; the mesh is conformal with no node left unused (gmsh's nodes on
+        the edges between two cuts replaced by the layers'); each cut (axis, value) of planes has quads and triangles."""
+        self.assertEqual(set(self.element_counts(1)), {"Prism 6", "Tetrahedron 4"})
+        self.assertEqual(len(self.built(r)), 1)
+        self.assertEqual(inner_free_faces(box), [])
+        self.assertEqual(unused_nodes(), [])
+        for axis, value in planes:
+            quads, tris = faces_of(1, lambda p: abs(p[axis] - value) < 1e-9)
+            self.assertGreater(len(quads), 0, axis)
+            self.assertGreater(len(tris), 0, axis)
+
+    def test_layered_quarter_rod_on_two_boundaries(self):
+        # a rod R 3 cut to x, y >= 0 on the air box's faces x = 0 and y = 0: its two cuts meet on the axis
+        def quarter(occ):
+            rod = occ.addCylinder(0, 0, -6, 0, 0, 12, 3)
+            occ.intersect([(3, rod)], [(3, occ.addBox(0, 0, -10, 10, 10, 20))])
+
+        box = (0, 0, -10, 10, 10, 20)
+        r = self.layered(quarter, "Rod", 1.0, box, skins=[layer_skin(depth=0.5)])
+        self.assertNotIn("graded tetrahedra instead", r.stderr)
+        self.assert_layered_on_cuts(r, box, ((0, 0), (1, 0)))
+
+    def test_layered_eighth_box(self):
+        # a box in the corner of the air box: its three cuts x, y, z = 0 meet at the origin, where no real face is
+        box = (0, 0, 0, 20, 15, 13)
+        r = self.layered(lambda occ: occ.addBox(0, 0, 0, 10, 5, 3), "Bar", 1.0, box, skins=[layer_skin(depth=0.5)])
+        self.assertNotIn("graded tetrahedra instead", r.stderr)
+        self.assert_layered_on_cuts(r, box, ((0, 0), (1, 0), (2, 0)))
+
+    def test_layered_half_bar_with_terminal_is_refused(self):
+        # a half bar on the air box's face y = 0 with a terminal block at its end x = 10, also on y = 0: the edge where
+        # its two cuts meet is the terminal's too
+        box = (-20, 0, -20, 40, 20, 40)
+        write_box(self.geo("vol_3.brep"), 10, 0, -4, 4, 7, 8)
+        block = self.vol(3, "Terminal", "vol_3.brep", size=1.0)
+        skins = [layer_skin(depth=0.5), skin("Terminal", (3,), 1.0, 2.0, 2.0)]
+        r = self.layered(lambda occ: occ.addBox(-10, 0, -3, 20, 5, 6), "Bar", 1.0, box, skins=skins, volumes=[block])
+        what = mesher_module("layerrules").REASONS["shared"]
+        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of prism layers", r.stderr)
+        self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+        self.assertEqual(inner_free_faces(box), [])
 
     def test_layered_thin_plate_falls_back(self):
         # a plate 2 thick under layers 3 deep (δ 1.5, LayerDepth 2): they fold, or the core cannot be filled

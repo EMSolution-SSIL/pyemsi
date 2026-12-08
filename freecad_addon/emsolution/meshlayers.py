@@ -2,8 +2,8 @@
 with tetrahedra. Each surface node moves inward along its direction (directions: the mitre of its faces' CAD normals,
 its sideways part spread along the curves and over the faces); on a planar cut face (a face on the model boundary or a
 seam) the layer ends in the face's plane, and the face gets the prisms' side quads and a triangulated cap inside the
-inner rim. The caps and the core are meshed in gmsh sub-models. Runs in the mesher process; never import FreeCAD
-here."""
+inner rim; where two cuts meet, the layers run along their edge, whose nodes both caps share. The caps and the core are
+meshed in gmsh sub-models. Runs in the mesher process; never import FreeCAD here."""
 
 import math
 import os
@@ -27,6 +27,11 @@ RATIO = 1.2  # the growth of the layers away from the surface
 # A cut face's rim: plane_normal, the unit (3,) normal of its plane; edges, (k, 2) node indexes into X of the rim's
 # segments (one or more closed loops, the outer one and the holes')
 Rim = namedtuple("Rim", "plane_normal edges")
+
+# An edge between two cut faces (a quarter rod's axis): faces, the two cut face tags; ends, its two ends, each an index
+# into X (a node of the real surface, whose layers run along the edge) or (CAD point, (3,) xyz) (a corner where only
+# cuts meet, whose node is kept)
+Meet = namedtuple("Meet", "faces ends")
 
 # The options every sub-model sets: gmsh options are global, so they are put back after it
 CAP_OPTIONS = {
@@ -56,8 +61,8 @@ CORE_OPTIONS = {
 
 
 class LayerFailed(Exception):
-    """The layers could not be built: kind "fold" (a prism is inside out) or "core" (gmsh could not fill the core;
-    detail is its message)."""
+    """The layers could not be built: kind "fold" (a prism is inside out), "core" (gmsh could not fill the core;
+    detail is its message) or a key of layerrules.REASONS (_check refused the body once its seams were known)."""
 
     def __init__(self, kind, detail=""):
         super().__init__(f"{kind}: {detail}")
@@ -67,15 +72,18 @@ class LayerFailed(Exception):
 
 @dataclass
 class Layered:
-    """The layers and the core of one body. coords (N, 3): the new nodes; where (N,): (3, 0) for a node in the volume
-    or (2, face tag) for one on a cut face; prisms (p, 6) and tets (t, 4): node indexes counting X then coords;
-    faces: {cut face tag: (quads (a, 4), triangles (b, 3))} indexed the same way."""
+    """The layers and the core of one body. coords (N, 3): the new nodes; where (N,): (3, 0) for a node in the volume,
+    (2, face tag) for one on a cut face, (1, curve tag) for one on an edge between two cuts or (0, point tag) for a
+    corner where only cuts meet (the model's node there, kept); prisms (p, 6) and tets (t, 4): node indexes counting X
+    then coords; faces: {cut face tag: (quads (a, 4), triangles (b, 3))} and lines: {curve tag of an edge between two
+    cuts: its segments (k, 2) end to end}, indexed the same way."""
 
     coords: np.ndarray
     where: list
     prisms: np.ndarray
     tets: np.ndarray
     faces: dict = field(default_factory=dict)
+    lines: dict = field(default_factory=dict)
 
 
 def heights(depth, per_depth, layer, ratio=RATIO):
@@ -258,16 +266,46 @@ def _transform(matrix, points):
     return points @ M[:3, :3].T + M[:3, 3]
 
 
-def build(X, tris, D, rims, heights, size_in, size_out, seams=()):
+def _edge_nodes(meets, X, inner, size):
+    """The nodes of the edges between two cuts (meets: {curve: Meet}) past the layers, for build: each corner where
+    only cuts meet once, where (0, point), and between an edge's two ends (the innermost layer node of a surface node
+    (X, inner (n, 3)) or a corner) new nodes about size apart, where (1, curve). Returns (coords (e, 3), where (e,),
+    {curve: its nodes end to end}), the nodes counting inner, then coords. LayerFailed("fold") when the layers of an
+    edge's two ends meet or pass each other."""
+    n, coords, where, corner, chains = len(X), [], [], {}, {}
+
+    def end(e):
+        if isinstance(e, (int, np.integer)):
+            return int(e), X[e], inner[e]
+        point, xyz = e
+        if point not in corner:
+            corner[point] = n + len(coords)
+            coords.append(np.asarray(xyz, dtype=float))
+            where.append((0, point))
+        return corner[point], coords[corner[point] - n], coords[corner[point] - n]
+
+    for curve, meet in meets.items():
+        (a, xa, pa), (b, xb, pb) = (end(e) for e in meet.ends)
+        if (pb - pa) @ (xb - xa) <= 0:
+            raise LayerFailed("fold", f"the layers of the two ends of curve {curve} meet")
+        k = max(1, round(float(np.linalg.norm(pb - pa)) / size))
+        chains[curve] = [a] + list(range(n + len(coords), n + len(coords) + k - 1)) + [b]
+        coords += [pa + (pb - pa) * j / k for j in range(1, k)]
+        where += [(1, curve)] * (k - 1)
+    return np.reshape(coords, (-1, 3)), where, chains
+
+
+def build(X, tris, D, rims, heights, size_in, size_out, seams=(), meets=None):
     """Grow prism layers inward from the surface X (n, 3), tris (m, 3) oriented outward (every node of X a node of
     tris), and fill the core with tetrahedra. D (n, 3): each node's direction (from directions()), layer k is
     X - heights[k] * D. rims: {cut face tag: Rim}; heights: the cumulative layer heights (from heights()). size_in
     None: the median edge of the inner surface. seams: (slave face, master face, 4x4 row-major matrix) triples; the
-    slave's cap is the master's cap moved by the matrix, its nodes matched to the slave's rim by nearest point. Raises
-    LayerFailed("fold") when a prism is inside out, LayerFailed("core") when the core cannot be filled. Returns a
-    Layered."""
+    slave's cap is the master's cap moved by the matrix, its nodes matched to the slave's rim by nearest point. meets:
+    {curve: Meet}, the edges between two cuts: the layers of an end on the surface run along the edge, and the rest of
+    it gets nodes size_out apart that the caps of both cuts take (_edge_nodes). Raises LayerFailed("fold") when a prism
+    is inside out, LayerFailed("core") when the core cannot be filled. Returns a Layered."""
     X, tris, n, L = np.asarray(X, dtype=float), np.asarray(tris, dtype=np.int64), len(X), len(heights)
-    D, face_of = np.asarray(D, dtype=float), {}
+    D, face_of, meets = np.asarray(D, dtype=float), {}, meets or {}
     for face, rim in rims.items():
         for node in np.unique(rim.edges).tolist():
             face_of.setdefault(node, face)
@@ -280,15 +318,24 @@ def build(X, tris, D, rims, heights, size_in, size_out, seams=()):
         [np.column_stack([k * n + tris[:, [0, 2, 1]], (k + 1) * n + tris[:, [0, 2, 1]]]) for k in range(L)]
     )
     coords = list(layers[1:])
-    where = [face_of.get(i) for i in range(n)]
-    where = [(3, 0) if f is None else (2, f) for f in where] * L
+    where = [(3, 0) if face_of.get(i) is None else (2, face_of[i]) for i in range(n)]
+    for curve, meet in meets.items():  # the layers of a surface node at an edge's end lie on the edge
+        for e in meet.ends:
+            if isinstance(e, (int, np.integer)):
+                where[e] = (1, curve)
+    where = where * L
     inner = layers[L]
     if size_in is None:
         size_in = float(np.median(np.linalg.norm(inner[tris[:, [1, 2, 0]]] - inner[tris], axis=2)))
     size = np.ptp(X, axis=0).max()
+    # the edges' nodes follow the inner surface in the core's numbering (and the layers in ours: node L * n + i)
+    e_coords, e_where, chains = _edge_nodes(meets, X, inner, size_out)
+    coords.append(e_coords)
+    where += e_where
+    inner = np.vstack([inner, e_coords])
     # the caps in the core's numbering: inner first, then each cap's interior nodes; a seam's master before its slave
     moved = {slave: (master, matrix) for slave, master, matrix in seams}
-    caps, starts, first = {}, {}, n
+    caps, starts, first = {}, {}, len(inner)
     for face in [f for f in rims if f not in moved] + [f for f in rims if f in moved]:
         rim = rims[face]
         plane = _unit(np.asarray(rim.plane_normal, dtype=float))
@@ -310,8 +357,10 @@ def build(X, tris, D, rims, heights, size_in, size_out, seams=()):
             c_tris[on] = rim_nodes[nearest[np.searchsorted(m_rim, c_tris[on])]]
             c_tris[~on] += first - starts[master]
             c_coords = _transform(matrix, m_coords)
-        else:
-            loops = sorted(_loops(rim.edges), key=lambda lp: -_area(inner[lp], plane))
+        else:  # the loop: the rim's inner nodes and the edges between this cut and another, on both caps the same
+            mine = [chains[c] for c, meet in meets.items() if face in meet.faces]
+            edges = np.vstack([rim.edges] + [np.column_stack([ch[:-1], ch[1:]]) for ch in mine])
+            loops = sorted(_loops(edges), key=lambda lp: -_area(inner[lp], plane))
             ring = np.concatenate(loops)
             c_coords, local = cap(inner[loops[0]], [inner[lp] for lp in loops[1:]], size_out)
             c_tris = np.where(local < len(ring), ring[np.minimum(local, len(ring) - 1)], local - len(ring) + first)
@@ -325,7 +374,8 @@ def build(X, tris, D, rims, heights, size_in, size_out, seams=()):
         caps[face], starts[face] = (c_coords, c_tris), first
         first += len(c_coords)
     c_new, tets = core(inner, tris, list(caps.values()), size_in, size_out)
-    # the core's numbering is ours less the first L layers: inner node i is L * n + i, the cap and core nodes follow
+    # the core's numbering is ours less the first L layers: inner node i is L * n + i, the edge, cap and core nodes
+    # follow
     faces = {}
     for face, (c_coords, c_tris) in caps.items():
         e = np.asarray(rims[face].edges, dtype=np.int64)
@@ -335,7 +385,15 @@ def build(X, tris, D, rims, heights, size_in, size_out, seams=()):
         where += [(2, face)] * len(c_coords)
     coords.append(c_new)
     where += [(3, 0)] * len(c_new)
-    return Layered(np.vstack(coords), where, prisms, tets + L * n, faces)
+
+    def column(i):  # an edge's end from the surface to the inner layer, or a corner's one node
+        return [i + k * n for k in range(L + 1)] if i < n else [L * n + i]
+
+    lines = {}
+    for curve, ch in chains.items():
+        run = column(ch[0]) + [L * n + i for i in ch[1:-1]] + column(ch[-1])[::-1]
+        lines[curve] = np.column_stack([run[:-1], run[1:]])
+    return Layered(np.vstack(coords), where, prisms, tets + L * n, faces, lines)
 
 
 SAMPLES = 7  # the points along a curve where the normals are compared
@@ -445,33 +503,39 @@ def _tip(face, sign):
     return 2 * math.degrees(math.atan2(np.linalg.norm(g[a] - g[b]), np.linalg.norm(n[a] - n[b])))
 
 
-def _check(real, cuts, signs):
+def _check(real, cuts, signs, seam_faces=()):
     """(why, rim_face): why None when the layers can be made (spec 6), else the first reason found, in this order:
-    "cut" (a cut face not flat, meeting a real face more than CUT_DEG off square, with a curve no real face is beside,
-    or a rim node on two cut faces), "sharp" (two real faces with less than SHARP_DEG of material at an edge), "tip"
-    (a cone's apex under TIP_DEG), "corner" (a vertex whose mitre has a residual above RESIDUAL); the limits are
-    layerrules'. rim_face: {curve of a cut face: the real face beside it}."""
+    "cut" (a cut face not flat, or meeting a real face more than CUT_DEG off square, or two cuts meeting on a curve that
+    is no straight edge between two planes), "shared" (two cuts meeting on an edge that a face of another body also
+    has, or one of them a seam: seam_faces, the faces of job["layer_seams"]), "sharp" (two real faces with less than
+    SHARP_DEG of material at an edge), "tip" (a cone's apex under TIP_DEG), "corner" (a vertex whose mitre has a
+    residual above RESIDUAL); the limits are layerrules'. rim_face: {curve of a cut face: the real face beside it}."""
     rim_face, faces_of = {}, {}
     for f in real + cuts:
         for c in _curves(f):
             faces_of.setdefault(c, []).append(f)
-    corners = {}
     for cut in cuts:
         if not _planar(cut):
             return "cut", rim_face
         for c in _curves(cut):
             beside = [f for f in faces_of[c] if f in real]
-            if not beside:  # every curve of a cut face is shared with a real face
-                return "cut", rim_face
+            if not beside:  # an edge between two cuts (_meets)
+                pair = set(faces_of[c])
+                if len(pair) != 2 or gmsh.model.getType(1, c) != "Line":
+                    return "cut", rim_face
+                mid = _along(c)[[SAMPLES // 2]]
+                a, b = (_normals_at(f, 1, mid)[0] for f in pair)
+                if abs(a @ b) > 1 - 1e-6:  # one plane split in two: the layers would not run along the curve
+                    return "cut", rim_face
+                if {int(f) for f in gmsh.model.getAdjacencies(1, c)[0]} != pair or pair & set(seam_faces):
+                    return "shared", rim_face
+                continue
             xyz = _along(c)
             cos = np.abs(np.einsum("ij,ij->i", _normals_at(beside[0], signs[beside[0]], xyz), _normals_at(cut, 1, xyz)))
             # within CUT_DEG of square: a cut 45 degrees off square folded its layers (test_layered_slanted_cut)
             if (np.degrees(np.arccos(np.clip(cos, 0, 1))) < 90 - layerrules.CUT_DEG).any():
                 return "cut", rim_face
             rim_face[c] = beside[0]
-        for _, p in gmsh.model.getBoundary([(2, cut)], combined=False, oriented=False, recursive=True):
-            if corners.setdefault(p, cut) != cut:  # a rim node on two cut faces
-                return "cut", rim_face
     for c, faces in faces_of.items():
         mine = [f for f in dict.fromkeys(faces) if f in real]
         if len(mine) == 2:  # an edge between two real faces
@@ -738,14 +802,26 @@ def directions(tags, X, real, cuts, signs, depth):
     return D, residual
 
 
+def _between(cuts):
+    """{curve: the two cut faces it lies between}, for the curves that two of cuts share."""
+    out = {}
+    for cut in cuts:
+        for c in _curves(cut):
+            out.setdefault(c, []).append(cut)
+    return {c: tuple(faces) for c, faces in out.items() if len(faces) == 2}
+
+
 def _rims(cuts, tags):
-    """{cut face: Rim} from the mesh of its curves, as indexes into the surface's node tags (from _surface)."""
-    rims = {}
+    """{cut face: Rim} from the mesh of its curves on the real surface (not those between two cuts, _meets), as indexes
+    into the surface's node tags (from _surface)."""
+    rims, between = {}, _between(cuts)
     for cut in cuts:
         lo, hi = gmsh.model.getParametrizationBounds(2, cut)
         plane = _unit(np.array(gmsh.model.getNormal(cut, [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2])))
-        edges = []
+        edges = [np.zeros((0, 2), dtype=np.int64)]
         for c in _curves(cut):
+            if c in between:
+                continue
             _, nodes = gmsh.model.mesh.getElementsByType(1, c)
             e = np.asarray(nodes, dtype=np.int64).reshape(-1, 2)
             i = np.minimum(np.searchsorted(tags, e), len(tags) - 1)
@@ -754,6 +830,21 @@ def _rims(cuts, tags):
             edges.append(i)
         rims[cut] = Rim(plane, np.vstack(edges))
     return rims
+
+
+def _meets(cuts, tags):
+    """{curve: Meet} of the edges between two of cuts: each end the index into the surface's node tags (from _surface)
+    of its point's node, or (the point, its xyz) for a corner where only cuts meet."""
+    out = {}
+    for c, faces in _between(cuts).items():
+        ends = []
+        for _, p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=False):
+            t = gmsh.model.mesh.getNodes(0, p)[0]
+            j = int(np.searchsorted(tags, int(t[0]))) if len(t) else len(tags)
+            on = j < len(tags) and tags[j] == int(t[0])
+            ends.append(j if on else (p, np.array(gmsh.model.getValue(0, p, []), dtype=float)))
+        out[c] = Meet(faces, ends)
+    return out
 
 
 def _oriented(face, conn, P):
@@ -771,19 +862,28 @@ def _oriented(face, conn, P):
 
 def _write(vol, tags, X, layered):
     """Put layered (built on the surface nodes tags, X) into the model: tags from the largest ones on (Mesh.Renumber
-    is off: gmsh numbers on from the max), the nodes on the cut faces with their parameters."""
+    is off: gmsh numbers on from the max), the nodes on the cut faces and on the edges between two cuts with their
+    parameters. gmsh's own mesh of such an edge is cleared first (only the two hidden, empty cuts have it, _check's
+    "shared"), and a corner where only cuts meet keeps the node gmsh made there."""
     start = int(gmsh.model.mesh.getMaxNodeTag()) + 1
     node = np.concatenate([tags, start + np.arange(len(layered.coords))])
+    if layered.lines:  # clear([]) would clear the whole mesh
+        gmsh.model.mesh.clear([(1, c) for c in layered.lines])
     groups = {}
     for i, w in enumerate(layered.where):
         groups.setdefault(w, []).append(i)
     for (d, t), idx in groups.items():
         xyz = layered.coords[idx].ravel().tolist()
-        par = list(gmsh.model.getParametrization(2, t, xyz)) if d == 2 else []
-        gmsh.model.mesh.addNodes(d, t if d == 2 else vol, node[len(X) + np.asarray(idx)].tolist(), xyz, par)
+        kept = gmsh.model.mesh.getNodes(0, t)[0] if d == 0 else []
+        if len(kept):
+            node[len(X) + idx[0]] = int(kept[0])
+            continue
+        par = list(gmsh.model.getParametrization(d, t, xyz)) if d in (1, 2) else []
+        gmsh.model.mesh.addNodes(d, vol if d == 3 else t, node[len(X) + np.asarray(idx)].tolist(), xyz, par)
     element = int(gmsh.model.mesh.getMaxElementTag()) + 1
     P = np.vstack([X, layered.coords])
-    blocks = [(f, 3, _oriented(f, q, P)) for f, (q, _) in layered.faces.items()]
+    blocks = [(c, 1, segments) for c, segments in layered.lines.items()]
+    blocks += [(f, 3, _oriented(f, q, P)) for f, (q, _) in layered.faces.items()]
     blocks += [(f, 2, _oriented(f, t, P)) for f, (_, t) in layered.faces.items()]
     for t, etype, conn in blocks + [(vol, 6, layered.prisms), (vol, 4, layered.tets)]:
         if len(conn):
@@ -810,9 +910,10 @@ def _inward(vol, layered, n, L):
 
 def _layer_add(job, entry, m, vol, faces, hidden, size_out):
     """add(d) for meshcommon._swept_stages: at d == 3, the prism layers and the core of vol on the mesh gmsh made on
-    its real faces (faces: _layer_faces), a seam's cap (job["layer_seams"], a cell's) moved from its master's. On
-    LayerFailed nothing is written, hidden is shown again so gmsh meshes the body, each seam's slave as a copy of its
-    master (their rims are copies already, meshgroups._pair_rims), and a note says why."""
+    its real faces (faces: _layer_faces), a seam's cap (job["layer_seams"], a cell's) moved from its master's, a seam
+    that meets another cut on an edge refused ("shared"). On LayerFailed nothing is written, hidden is shown again so
+    gmsh meshes the body, each seam's slave as a copy of its master (their rims are copies already,
+    meshgroups._pair_rims), and a note says why."""
     real, cuts, signs = faces
 
     def add(d):
@@ -820,19 +921,26 @@ def _layer_add(job, entry, m, vol, faces, hidden, size_out):
             return
         seams = [s for s in job["layer_seams"] if s[0] in cuts]
         try:
+            if seams:  # known only now (meshgroups._layer_seams): a seam may not meet another cut on an edge
+                refused = _check(real, cuts, signs, [f for s in seams for f in s[:2]])[0]
+                if refused:
+                    raise LayerFailed(refused)
             tags, X, tris = _surface(real, signs)
             hs = heights(entry["depth"], entry["per_depth"], entry["layer"], entry.get("ratio", RATIO))
             try:
                 D, _ = directions(tags, X, real, cuts, signs, hs[-1])
             except Exception as exc:  # a gmsh error or a failed solve: graded tetrahedra, as when the core fails
                 raise LayerFailed("core", str(exc)) from exc
-            rims = _rims(cuts, tags)
-            layered = build(X, tris, D, rims, hs, None, size_out, seams)
+            layered = build(X, tris, D, _rims(cuts, tags), hs, None, size_out, seams, _meets(cuts, tags))
             _inward(vol, layered, len(X), len(hs))
         except LayerFailed as failed:
             for slave, master, matrix in seams:
                 gmsh.model.mesh.setPeriodic(2, [slave], [master], matrix)
             gmsh.model.setVisibility(hidden, 1)
+            if failed.kind in layerrules.REASONS:  # refused as apply_layers refuses
+                what = layerrules.REASONS[failed.kind]
+                _note(f"Skin Layer {entry['name']}: MAT_ID {m} {what}; graded tetrahedra instead of prism layers")
+                return
             if failed.kind == "fold":
                 why = "the prism layers would fold (the layer is too deep for its curves)"
             else:
