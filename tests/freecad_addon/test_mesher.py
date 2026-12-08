@@ -3270,6 +3270,25 @@ class LayerTest(unittest.TestCase):
         self.assertLess(sum(counts.values()), 0.2 * sum(today.values()), numbers)
         self.assertGreater(worst, 0, numbers)
 
+    def test_along_box_fewer_elements_same_layers(self):
+        # test_layered_box_in_air's box at 3 x the first layer height along the surface (δ 0.5, 2 per depth: 0.25)
+        def box(occ):
+            occ.addBox(-10, -5, -3, 20, 10, 6)
+
+        skin_ = {"depth": 0.5}
+        _, today, _, rows = self.along_layered(box, 0, skin_, name="Bar", size=1.0)
+        r, counts, worst, along_rows = self.along_layered(box, 0.75, skin_, name="Bar", size=1.0)
+        numbers = (today, counts, worst, r.stderr.count(self.ALONG_NOTE))
+        self.assertGreater(rows, 0)
+        self.assertGreater(counts.get("Prism 6", 0), 0, numbers)
+        if self.ALONG_NOTE in r.stderr:  # restarted without the size along the surface: today's layers
+            self.assertEqual(r.stderr.count(self.ALONG_NOTE), 1, r.stderr)
+            assert_like_today(counts, today)
+        else:
+            self.assertEqual(along_rows, rows, numbers)  # the same number of layers
+            self.assertLess(sum(counts.values()), sum(today.values()), numbers)
+            self.assertGreater(worst, 0, numbers)
+
     def test_along_missing_is_today_3d(self):
         # no "along", and one not above the first layer height 0.5: the cells of today's mesh
         def sphere(occ):

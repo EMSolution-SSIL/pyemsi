@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import FreeCAD as App
 import Part
 
-from . import airshapes, geometry, objects, sides, skinring, symmetry, sweeps
+from . import airshapes, geometry, layerrules, objects, sides, skinring, symmetry, sweeps
 
 ERROR, WARNING = "error", "warning"
 
@@ -534,16 +534,10 @@ def _skin_layers(study, included, bodies, r, sections=None):
                 )
             elif three:
                 why = _sharp_3d(study, b, shape, bodies, layer)
-                if why == "edge":
-                    text = (
-                        f"{name} has sharp edges on its surface; prism layers need a smooth surface, so it gets graded"
-                        " tetrahedra."
-                    )
-                elif why == "cut":
-                    text = (
-                        f"{name} is cut by a curved face or at a slant; prism layers need flat cuts square to its"
-                        " surface, so it gets graded tetrahedra."
-                    )
+                if why:
+                    where = "there yet" if why == "shared" else "on it"
+                    what = layerrules.REASONS[why]
+                    text = f"{name} {what}; prism layers are not made {where}, so it gets graded tetrahedra."
                 elif _cut_on_period(study, b, shape, bodies):
                     text = (
                         f"{name} is cut by a periodic boundary; prism layers are not made there yet, so it gets graded"
@@ -1624,54 +1618,163 @@ def _normal(face, point):
 
 
 def _sharp_3d(study, body, shape, bodies, layer):
-    """Why a 3D body gets no prism layers (spec 6), as meshlayers decides it: "edge" when two of its real faces meet
-    with the normals turning by more than 15°; "cut" when a cut face is not planar, meets a real face more than 30° off
-    square, has an edge on no real face or a corner on another cut; None when it is smooth or has no real surface.
-    The normals are compared at the quarter points of each shared edge. layer: the layer's depth, for the 2D call's
-    shape (a fold shows only in the mesh)."""
-    smooth, square = math.cos(math.radians(15)), 0.5
+    """Why a 3D body gets no prism layers (spec 6), a key of layerrules.REASONS, as meshlayers._check decides it, rule
+    for rule and in its order, with layerrules' limits: "cut" when a cut face is not flat, meets a real face more than
+    CUT_DEG off square at one of 7 points along their edge (ends included), or meets another cut on an edge that is no
+    straight line, or between two parallel planes; "shared" when two cuts meet on an edge that lies on another meshed
+    body (no air: its shape is not cut around the bodies) or another solid of body, or one of them is a seam with a
+    copy of the cell object itself (_seam_cuts); "sharp" when two real faces have less than SHARP_DEG of material
+    between them at a quarter point of their edge (layerrules.material_angle), or the side one of them lies on cannot be
+    told; "tip" when a real face is a cone with its apex on the body and a full angle under TIP_DEG; "corner" when the
+    mitre (layerrules.mitre) of the faces at a vertex of a real face has a residual above RESIDUAL. None when none of
+    these holds or the body has no real surface. A gap too narrow or a layer too deep for the body's curves shows only
+    in the mesh (the mesher's fold note), so layer is not used here."""
     for solid, real, cuts in _surface_3d(study, body, shape, bodies):
         if not real:
             continue  # no real surface: no layers, and nothing to say here
+        size = max(1.0, solid.BoundBox.DiagonalLength)
+        tol = 1e-6 * size
+        faces = solid.Faces
+        signs = [_outward(solid, f, 1e-4 * size, tol) for f in faces]
 
-        def faces_at(edge):
-            found = []
-            for f in solid.ancestorsOfType(edge, Part.Face):
-                if not any(f.isSame(g) for g in found):
-                    found.append(f)
-            return found
+        def index(f):
+            return next(k for k, g in enumerate(faces) if f.isSame(g))
 
-        def quarters(edge):
-            u0, u1 = edge.FirstParameter, edge.LastParameter
-            return [edge.valueAt(u0 + k * (u1 - u0) / 4) for k in (1, 2, 3)]
+        def normal(k, p):  # the outward unit normal of face k at the point p, None where it has none (an apex)
+            n = _normal_or_none(faces[k], p)
+            return None if n is None else n * signs[k]
 
-        def is_real(f):
-            return any(f.isSame(g) for g in real)
+        def faces_at(element):
+            return list(dict.fromkeys(index(f) for f in solid.ancestorsOfType(element, Part.Face)))
 
-        tol = 1e-6 * max(1.0, solid.BoundBox.DiagonalLength)
-        for e in solid.Edges:
-            faces = faces_at(e)
-            if e.Length > tol and len(faces) == 2 and all(is_real(f) for f in faces):
-                a, b = faces
-                if any(_normal(a, p).dot(_normal(b, p)) < smooth for p in quarters(e)):
-                    return "edge"
-        corners = []
-        for cut in cuts:
-            normals = [cut.normalAt(*cut.Surface.parameter(p)) for p in _face_points(cut)]
-            if any(n.normalize().dot(normals[0]) < 1 - 1e-9 for n in normals):
+        mine = {index(f) for f in real}
+        edges = [(e, faces_at(e)) for e in solid.Edges if e.Length > tol]
+        seams = None
+        for k in (index(f) for f in cuts):
+            ns = [normal(k, p) for p in _face_points(faces[k])]
+            if any(n is None or n.dot(ns[0]) < 1 - 1e-9 for n in ns):
                 return "cut"
-            for e in cut.Edges:
-                if e.Length <= tol:
+            for e, at in edges:
+                if k not in at:
                     continue
-                beside = [f for f in faces_at(e) if is_real(f)]
-                if not beside:
-                    return "cut"
-                if any(abs(_normal(beside[0], p).dot(_normal(cut, p))) > square for p in quarters(e)):
-                    return "cut"
-            if any(v.isSame(w) for v in cut.Vertexes for w in corners):
-                return "cut"
-            corners += cut.Vertexes
+                beside = [j for j in at if j in mine]
+                if not beside:  # an edge between two cuts
+                    if len(at) != 2 or not isinstance(e.Curve, Part.Line):
+                        return "cut"
+                    a, b = (normal(j, e.valueAt((e.FirstParameter + e.LastParameter) / 2)) for j in at)
+                    if a is not None and b is not None and abs(a.dot(b)) > 1 - 1e-6:  # one plane split in two
+                        return "cut"
+                    if seams is None:
+                        seams = {index(f) for f in _seam_cuts(study, body, shape, cuts, tol)}
+                    if seams.intersection(at) or _edge_shared(e, body, shape, solid, bodies, tol):
+                        return "shared"
+                    continue
+                for u in _params(e, 7):  # meshlayers.SAMPLES, the ends included
+                    a, b = normal(beside[0], e.valueAt(u)), normal(k, e.valueAt(u))
+                    if a is not None and b is not None:
+                        off = math.degrees(math.acos(min(1.0, abs(a.dot(b)))))
+                        if off < 90 - layerrules.CUT_DEG:
+                            return "cut"
+        for e, at in edges:
+            pair = [j for j in at if j in mine]
+            if len(pair) != 2:
+                continue
+            into = _into(faces[pair[0]], e, normal(pair[0], e.valueAt(_params(e, 3)[1])), 1e-4 * size)
+            if into is None:  # the side face a lies on is unknown: a wrong one reads 360 - the angle, so refuse
+                return "sharp"
+            for u in _params(e, 3):
+                a, b = normal(pair[0], e.valueAt(u)), normal(pair[1], e.valueAt(u))
+                if a is not None and b is not None:
+                    side = e.tangentAt(u).cross(a).normalize() * into
+                    if layerrules.material_angle(tuple(a), tuple(b), tuple(side)) < layerrules.SHARP_DEG:
+                        return "sharp"
+        for k in sorted(mine):
+            cone = faces[k].Surface
+            if isinstance(cone, Part.Cone) and any(v.Point.distanceToPoint(cone.Apex) < tol for v in faces[k].Vertexes):
+                if 2 * math.degrees(abs(cone.SemiAngle)) < layerrules.TIP_DEG:
+                    return "tip"
+        for v in solid.Vertexes:
+            at = faces_at(v)
+            if not mine.intersection(at):
+                continue
+            rows = [(normal(j, v.Point), 1.0 if j in mine else 0.0) for j in at]
+            rows = [(tuple(n), r) for n, r in rows if n is not None]
+            if rows and layerrules.mitre([n for n, _ in rows], [r for _, r in rows])[1] > layerrules.RESIDUAL:
+                return "corner"
     return None
+
+
+def _params(edge, n):
+    """n parameters along edge: 3 its quarter points, more spread end to end."""
+    u0, u1 = edge.FirstParameter, edge.LastParameter
+    return [u0 + k * (u1 - u0) / 4 for k in (1, 2, 3)] if n == 3 else [u0 + k * (u1 - u0) / (n - 1) for k in range(n)]
+
+
+def _normal_or_none(face, point):
+    """face's unit normal (as its normalAt gives it) at point, None where it has none (a cone's apex)."""
+    try:
+        n = face.normalAt(*face.Surface.parameter(point))
+    except Part.OCCError:
+        return None
+    return n.normalize() if n.Length > 1e-12 else None
+
+
+def _outward(solid, face, step, tol):
+    """+1 when face's normal (normalAt) points out of solid, -1 when it points in, as meshlayers._signs finds it: by
+    stepping off points inside the face along it. +1 when no point tells."""
+    for p in _face_points(face):
+        n = _normal_or_none(face, p)
+        if n is None:
+            continue
+        ahead, behind = (solid.isInside(p + n * (s * step), tol, False) for s in (1, -1))
+        if ahead != behind:
+            return 1 if behind else -1
+    return 1
+
+
+def _into(face, edge, n, step):
+    """+1 or -1: the side of edge that face lies on, as meshlayers._into finds it: the sign that turns the edge's
+    tangent crossed with face's outward normal n (at edge's middle quarter point) into face; None when a step either
+    way from that point is not on face."""
+    if n is None:
+        return None
+    u = _params(edge, 3)[1]
+    p, into = edge.valueAt(u), edge.tangentAt(u).cross(n).normalize()
+    for s in (1, -1):
+        if face.distToShape(Part.Vertex(p + into * (s * step)))[0] < 0.1 * step:  # beside face, not across its edge
+            return s
+    return None
+
+
+def _edge_shared(edge, body, shape, solid, bodies, tol):
+    """True when the edge (of solid, a solid of body's global shape) lies on another meshed body that is no air, or on
+    another solid of shape: in the mesh a face of it meets the edge too (meshlayers._check's "shared"). The air is
+    left out as its shape is not cut around the bodies."""
+    box = edge.BoundBox
+    box.enlarge(tol)
+    others = [geometry.global_shape(o) for o in bodies if o.Name != body.Name and not objects.is_air(o)]
+    others += [s for s in shape.Solids if not s.isSame(solid)]
+    on = [edge.valueAt(u) for u in _params(edge, 3)]
+    return any(box.intersect(o.BoundBox) and _on(on, o, tol) for o in others)
+
+
+def _seam_cuts(study, body, shape, cuts, tol):
+    """The cuts of a solid of a cell object that are seams, as meshgroups._layer_seams pairs them: a transform between
+    the cell object's own copies moves another of its cuts onto it. A cut moved onto itself (on a mirror) is none. []
+    for a body that is no cell object."""
+    groups = [g for g in objects.symmetric_groups(study) if body in g.Cells]
+    if not groups:
+        return []
+    own = [m for c, _, m in _cell_copies(groups, shape) if c.Name == body.Name]
+    out = []
+    for f in cuts:
+        for d in cuts:
+            if d.isSame(f) or abs(d.Area - f.Area) > 1e-6 * f.Area:
+                continue
+            if any(d.transformed(m).CenterOfMass.distanceToPoint(f.CenterOfMass) < tol for m in own):
+                out.append(f)
+                break
+    return out
 
 
 def _cut_on_copy(study, body, shape, bodies):
@@ -1728,8 +1831,8 @@ def _period_planes(study, tol):
 
 def _gets_prisms(study, body, bodies):
     """True when body gets prism layers in a 3D Study, as _skin_layers tells: a whole-body pick of a Skin Layer with
-    QuadLayers, not swept, structured or recombined, not a free object of a Study with Symmetric Groups, smooth with
-    flat square cuts, none on a periodic boundary or a copy of another cell object."""
+    QuadLayers, not swept, structured or recombined, not a free object of a Study with Symmetric Groups, refused by
+    none of the mesher's rules (_sharp_3d), no cut on a periodic boundary or a copy of another cell object."""
     if study.Dimension != "3D" or not any(
         s.QuadLayers and any(b.Name == body.Name and not any(subs) for b, subs in objects.subs_by_body(s))
         for s in objects.skin_layers(study)

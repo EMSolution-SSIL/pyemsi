@@ -15,7 +15,7 @@ import Part
 import gmsh
 from BOPTools import SplitAPI
 
-from emsolution import geometry, jobwriter, objects, sweeps, validation
+from emsolution import geometry, jobwriter, layerrules, objects, sweeps, validation
 
 from . import cases
 from .materialdata import STEEL, record
@@ -3746,20 +3746,138 @@ class StudyTest(unittest.TestCase):
         item = self.prism_skin(ball)
         self.assertFalse([t for t in self.skin_texts(item) if "2D Studies only" in t])
 
-    def test_prism_layers_sharp_edges(self):
+    def layer_text(self, item, name, why):
+        """Validate's warning that the 3D body name gets no prism layers, for the mesher's reason why."""
+        where = "there yet" if why == "shared" else "on it"
+        return (
+            f"Skin Layer {item.Label}: {name} {layerrules.REASONS[why]}; prism layers are not made {where}, so it gets"
+            " graded tetrahedra."
+        )
+
+    def test_layers_on_a_box_no_warning(self):
         a = self.box("A")
         objects.make_air_region(self.study)
         self.doc.recompute()
         item = self.prism_skin(a)
-        self.assertEqual(
-            self.skin_texts(item),
-            [
-                f"Skin Layer {item.Label}: A has sharp edges on its surface; prism layers need a smooth surface, so it"
-                " gets graded tetrahedra."
-            ],
-        )
+        self.assertFalse([t for t in self.skin_texts(item) if "graded tetrahedra" in t])
+
+    def wedge(self, angle):
+        """A body: a wedge with angle degrees of material at its edge on the z axis, sides 10, 6 high."""
+        a = math.radians(angle)
+        points = [App.Vector(0, 0, 0), App.Vector(10, 0, 0), App.Vector(10 * math.cos(a), 10 * math.sin(a), 0)]
+        return self.shape_body("Wedge", Part.Face(Part.makePolygon(points + points[:1])).extrude(App.Vector(0, 0, 6)))
+
+    def test_layers_wedge_too_sharp(self):
+        body = self.wedge(layerrules.SHARP_DEG - 5)
+        objects.make_air_region(self.study)
+        self.doc.recompute()
+        item = self.prism_skin(body)
+        self.assertEqual(self.skin_texts(item), [self.layer_text(item, "Wedge", "sharp")])
         (problem,) = [p for p in validation.validate(self.study) if p.text.startswith(f"Skin Layer {item.Label}")]
-        self.assertEqual(problem.refs, [(a, "")])
+        self.assertEqual(problem.refs, [(body, "")])
+
+    def cone_rod(self, angle):
+        """A body: a rod R 3 from z = -8 to 4 with a cone tip of full angle degrees on its top."""
+        tip = Part.makeCone(3, 0, 3 / math.tan(math.radians(angle / 2)), App.Vector(0, 0, 4))
+        return self.shape_body("Rod", Part.makeCylinder(3, 12, App.Vector(0, 0, -8)).fuse(tip).removeSplitter())
+
+    def test_layers_cone_tip_too_sharp(self):
+        body = self.cone_rod(layerrules.TIP_DEG - 10)
+        objects.make_air_region(self.study)
+        self.doc.recompute()
+        item = self.prism_skin(body)
+        self.assertIn(self.layer_text(item, "Rod", "tip"), self.skin_texts(item))
+
+    def test_layers_cone_tip_blunt_no_warning(self):
+        body = self.cone_rod(120)
+        objects.make_air_region(self.study)
+        self.doc.recompute()
+        item = self.prism_skin(body)
+        self.assertFalse([t for t in self.skin_texts(item) if "graded tetrahedra" in t])
+
+    def layer_cases(self):
+        """[(label, shape, air box (x, y, z, length, width, height), terminal, expect)]: test_mesher's LayerTest bodies
+        the mesher layers (expect None) or refuses (the reason), terminal a box beside the body with a Skin Layer of
+        its own (or None)."""
+        air = (-20, -20, -20, 40, 40, 40)
+        lblock = Part.makeBox(20, 20, 6, App.Vector(-10, -10, -3)).cut(Part.makeBox(20, 20, 8, App.Vector(-2, -2, -4)))
+        rod = Part.makeCylinder(3, 12, App.Vector(0, 0, -6)).common(Part.makeBox(10, 10, 20, App.Vector(0, 0, -10)))
+
+        def cone(angle):
+            tip = Part.makeCone(3, 0, 3 / math.tan(math.radians(angle / 2)), App.Vector(0, 0, 4))
+            return Part.makeCylinder(3, 12, App.Vector(0, 0, -8)).fuse(tip).removeSplitter()
+
+        a = math.radians(layerrules.SHARP_DEG - 5)
+        corners = [App.Vector(0, 0, 0), App.Vector(10, 0, 0), App.Vector(10 * math.cos(a), 10 * math.sin(a), 0)]
+        wedge = Part.Face(Part.makePolygon(corners + corners[:1])).extrude(App.Vector(0, 0, 6))
+        bar = Part.makeBox(20, 10, 6, App.Vector(-10, -5, -3))
+        return [
+            ("box", bar, air, None, None),
+            ("L-block", lblock.removeSplitter(), air, None, None),
+            ("120° cone rod", cone(120), air, None, None),
+            ("quarter rod on two boundaries", rod, (0, 0, -10, 10, 10, 20), None, None),
+            ("1/8 box", Part.makeBox(10, 5, 3), (0, 0, 0, 20, 15, 13), None, None),
+            ("wedge", wedge, air, None, "sharp"),
+            ("cone tip", cone(layerrules.TIP_DEG - 10), air, None, "tip"),
+            (
+                "half bar with a terminal",
+                Part.makeBox(20, 5, 6, App.Vector(-10, 0, -3)),
+                (-20, 0, -20, 40, 20, 40),
+                Part.makeBox(4, 7, 8, App.Vector(10, 0, -4)),
+                "shared",
+            ),
+        ]
+
+    def test_validate_and_mesher_agree_3d(self):
+        """Validate's reason for a body without prism layers is the mesher's: the same in its note, or neither says
+        one and the body's MAT_ID has prisms (layers 1 deep: δ 0.5, LayerDepth 2, as LayerTest's)."""
+        for n, (label, shape, air, terminal, expect) in enumerate(self.layer_cases()):
+            with self.subTest(label):
+                if n:  # a new document for each body
+                    self.tearDown()
+                    self.setUp()
+                body = self.shape_body("Copper", shape)
+                x, y, z, length, width, height = air
+                center = App.Vector(x + length / 2, y + width / 2, z + height / 2)
+                region = objects.make_air_region(self.study, Center=center, Length=length, Width=width, Height=height)
+                objects.make_mesh_size(self.study, 1.0, [(body, "")])
+                objects.make_mesh_size(self.study, 4.0, [(region, "")])
+                if terminal is not None:
+                    block = self.shape_body("Terminal", terminal)
+                    objects.make_mesh_size(self.study, 1.0, [(block, "")])
+                    objects.make_skin_layer(self.study, [(block, "")], 1.0)
+                item = self.prism_skin(body)
+                item.SkinDepth, item.LayerDepth = 0.5, 2.0
+                self.doc.recompute()
+                texts = [t for t in self.skin_texts(item) if "graded tetrahedra" in t]
+                warned = [k for k in layerrules.REASONS if texts == [self.layer_text(item, "Copper", k)]]
+                self.assertEqual(warned, [expect] if expect else [], texts)
+                r = subprocess.run(
+                    [sys.executable, MESHER, jobwriter.write_job(self.study)],
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+                notes = [line for line in r.stderr.splitlines() if "graded tetrahedra instead" in line]
+                said = [k for k, text in layerrules.REASONS.items() if any(f" {text};" in line for line in notes)]
+                self.assertEqual(said, [expect] if expect else [], notes)
+                if expect is None:
+                    self.assertEqual(notes, [])
+                    self.assertIn("Prism 6", self.mat_id_kinds(int(self.study.MatIds["Copper"])))
+
+    def mat_id_kinds(self, mat_id):
+        """The element kinds of a MAT_ID's volumes in the Study's mesh."""
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.open(jobwriter.mesh_file(self.study))
+            kinds = set()
+            for e in gmsh.model.getEntitiesForPhysicalGroup(3, mat_id):
+                kinds |= {gmsh.model.mesh.getElementProperties(t)[0] for t in gmsh.model.mesh.getElements(3, e)[0]}
+            return kinds
+        finally:
+            gmsh.finalize()
 
     def test_prism_layers_slanted_cut(self):
         """A wire at 45° through the air, ending on its top and bottom: its cuts are 45° off square."""
@@ -3768,13 +3886,7 @@ class StudyTest(unittest.TestCase):
         wire.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 45)
         body = self.shape_body("Wire", wire.common(Part.makeBox(100, 300, 100, App.Vector(-50, -150, -50))))
         item = self.prism_skin(body)
-        self.assertEqual(
-            self.skin_texts(item),
-            [
-                f"Skin Layer {item.Label}: Wire is cut by a curved face or at a slant; prism layers need flat cuts"
-                " square to its surface, so it gets graded tetrahedra."
-            ],
-        )
+        self.assertEqual(self.skin_texts(item), [self.layer_text(item, "Wire", "cut")])
 
     def test_prism_layers_sweep_hint(self):
         """A straight wire from the bottom of the air to its top: smooth, its cuts square, and a sweep."""
