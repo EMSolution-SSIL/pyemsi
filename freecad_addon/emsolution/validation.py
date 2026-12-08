@@ -1624,7 +1624,8 @@ def _sharp_3d(study, body, shape, bodies, layer):
     straight line, or between two parallel planes; "shared" when two cuts meet on an edge that lies on another meshed
     body (no air: its shape is not cut around the bodies) or another solid of body, or one of them is a seam with a
     copy of the cell object itself (_seam_cuts); "sharp" when two real faces have less than SHARP_DEG of material
-    between them at a quarter point of their edge (layerrules.material_angle), or the side one of them lies on cannot be
+    between them at one of 7 points along their edge, ends included (layerrules.material_angle; a point where a normal
+    is missing, as at an apex, says nothing, as the mesher's nan does), or the side one of them lies on cannot be
     told; "tip" when a real face is a cone with its apex on the body and a full angle under TIP_DEG; "corner" when the
     mitre (layerrules.mitre) of the faces at a vertex of a real face has a residual above RESIDUAL. None when none of
     these holds or the body has no real surface. A gap too narrow or a layer too deep for the body's curves shows only
@@ -1682,7 +1683,7 @@ def _sharp_3d(study, body, shape, bodies, layer):
             into = _into(faces[pair[0]], e, normal(pair[0], e.valueAt(_params(e, 3)[1])), 1e-4 * size)
             if into is None:  # the side face a lies on is unknown: a wrong one reads 360 - the angle, so refuse
                 return "sharp"
-            for u in _params(e, 3):
+            for u in _params(e, 7):  # meshlayers.SAMPLES, the ends included; no normal (an apex): no verdict there
                 a, b = normal(pair[0], e.valueAt(u)), normal(pair[1], e.valueAt(u))
                 if a is not None and b is not None:
                     side = e.tangentAt(u).cross(a).normalize() * into

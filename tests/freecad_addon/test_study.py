@@ -3849,9 +3849,8 @@ class StudyTest(unittest.TestCase):
                 item = self.prism_skin(body)
                 item.SkinDepth, item.LayerDepth = 0.5, 2.0
                 self.doc.recompute()
-                texts = [t for t in self.skin_texts(item) if "graded tetrahedra" in t]
-                warned = [k for k in layerrules.REASONS if texts == [self.layer_text(item, "Copper", k)]]
-                self.assertEqual(warned, [expect] if expect else [], texts)
+                texts = [t for t in self.skin_texts(item) if "graded tetrahedra" in t]  # any wording
+                self.assertEqual(texts, [self.layer_text(item, "Copper", expect)] if expect else [])
                 r = subprocess.run(
                     [sys.executable, MESHER, jobwriter.write_job(self.study)],
                     capture_output=True,
@@ -3981,6 +3980,21 @@ class StudyTest(unittest.TestCase):
                 " prism layers."
             ],
         )
+
+    def test_layers_cell_seam_meets_a_cut(self):
+        """test_mesher's test_layered_cell_with_a_seam_and_a_cut_is_refused: a round ring (R 20, r 3) of 90°, cut to z
+        >= 0 on the Air Region's face z = 0, 4 rotations by 90°: its seams at 0° and 90° each meet that cut on an
+        edge."""
+        disk = Part.Face(Part.Wire(Part.makeCircle(3, App.Vector(20, 0, 0), App.Vector(0, 1, 0))))
+        ring = disk.revolve(App.Vector(0, 0, 0), App.Vector(0, 0, 1), 90)
+        cell = self.shape_body("Ring", ring.common(Part.makeBox(60, 60, 10, App.Vector(-30, -30, 0))))
+        rotate = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 90, "count": 4}
+        objects.make_symmetric_group(self.study, [cell], rules=[rotate], name="Ring")
+        objects.make_air_region(self.study, Center=App.Vector(0, 0, 4.5), Length=58, Width=58, Height=9)
+        self.doc.recompute()
+        item = self.prism_skin(cell)
+        item.SkinDepth = 0.5
+        self.assertEqual(self.skin_texts(item), [self.layer_text(item, "Ring", "shared")])
 
     # --- Swept Body validation ---------------------------------------------------
 
