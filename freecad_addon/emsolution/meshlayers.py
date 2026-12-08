@@ -221,6 +221,9 @@ def core(inner, tris, caps, size_in, size_out):
                 fields.setNumber(threshold, name, value)
             fields.setAsBackgroundMesh(threshold)
             gmsh.model.mesh.generate(3)
+            # the Delaunay tetrahedra come out flat here and there by chance, mostly next to a narrow strip of the
+            # inner surface; Netgen's optimizer removes them and leaves the boundary's triangles as they are
+            gmsh.model.mesh.optimize("Netgen")
         except Exception as exc:
             raise LayerFailed("core", str(exc)) from exc
         tags, xyz, _ = gmsh.model.mesh.getNodes(3, volume)

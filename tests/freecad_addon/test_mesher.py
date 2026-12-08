@@ -3156,6 +3156,17 @@ class LayerTest(unittest.TestCase):
         )
         self.assert_layered(r)
 
+    def test_layered_core_has_no_flat_tetrahedra(self):
+        # a 19 x 10 x 6 bar at size 2.5 with 2 mm of layers: its core's Delaunay tetrahedra had one of minSICN 0.035
+        # against the inner image of a side face, by chance (a 20 long bar had none). With Netgen's optimizer on the
+        # core the worst element of the bar is a prism (0.141), and the worst tetrahedron 0.219.
+        box = (-30, -30, -30, 80, 70, 66)
+        r = self.layered(lambda occ: occ.addBox(0, 0, 0, 19, 10, 6), name="Bar", size=2.5, box=box, air_size=8.0)
+        counts = self.element_counts(1)
+        self.assertEqual(self.built(r), [(counts["Prism 6"], counts["Tetrahedron 4"])])
+        self.assertEqual(inner_free_faces(box), [])
+        self.assertGreater(min_sicn(1), 0.1)
+
     def test_layered_lblock_in_air(self):
         def lblock(occ):
             occ.cut([(3, occ.addBox(-10, -10, -3, 20, 20, 6))], [(3, occ.addBox(-2, -2, -4, 20, 20, 8))])
