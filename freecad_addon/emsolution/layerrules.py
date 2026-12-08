@@ -16,7 +16,7 @@ REASONS = {
     "sharp": f"has an edge sharper than {SHARP_DEG}°",
     "tip": f"has a cone tip sharper than {TIP_DEG}°",
     "corner": "has a corner where the layers cannot keep their depth",
-    "cut": f"is cut by a curved face or at less than {CUT_DEG}° to its surface",
+    "cut": f"is cut by a curved face or more than {CUT_DEG}° off square",
     "shared": "has two cuts meeting on an edge it shares with another body",
     "periodic": "is cut by a periodic boundary",
 }

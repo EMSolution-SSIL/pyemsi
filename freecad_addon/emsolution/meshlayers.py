@@ -410,7 +410,7 @@ def _layer_faces(vol, cut_against, images, extra, bare=False):
 
 def _into(face, sign, curve, xyz):
     """Unit vectors (k, 3) in face's plane at the points xyz (k, 3) of its curve, square to the curve and pointing into
-    the face (sign from _signs)."""
+    the face (sign from _signs); None when a step either way from the curve's middle point is not on the face."""
     lo, hi = (b[0] for b in gmsh.model.getParametrizationBounds(1, curve))
     along = _unit(np.reshape(gmsh.model.getDerivative(1, curve, np.linspace(lo, hi, len(xyz)).tolist()), (-1, 3)))
     into = _unit(np.cross(along, _normals_at(face, sign, xyz)))
@@ -421,7 +421,7 @@ def _into(face, sign, curve, xyz):
         p = xyz[k] + s * 1e-4 * size * into[k]
         if gmsh.model.isInside(2, face, list(gmsh.model.getParametrization(2, face, p.tolist())), parametric=True):
             return s * into
-    return into
+    return None
 
 
 def _tip(face, sign):
@@ -478,6 +478,8 @@ def _check(real, cuts, signs):
             xyz = _along(c)
             a, b = (_normals_at(f, signs[f], xyz) for f in mine)
             into = _into(mine[0], signs[mine[0]], c, xyz)
+            if into is None:  # the side face a lies on is unknown: a wrong one reads 360 - the angle, so refuse
+                return "sharp", rim_face
             if any(layerrules.material_angle(*row) < layerrules.SHARP_DEG for row in zip(a, b, into)):
                 return "sharp", rim_face
     for f in real:
