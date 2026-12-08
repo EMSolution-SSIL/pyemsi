@@ -2917,14 +2917,34 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(group_cells(os.path.join(self.dir, "pre_geom.msh"), 1), layered)
 
     def test_layered_fold_falls_back(self):
-        # Task 1's thin strip: the fillets r 2.4 leave 0.2 mm flat strips, and a 2 δ layer folds there
+        # Task 1's thin strip, 5 thick: a 3 δ layer is deeper than half of it and folds (2 δ is valid: r 2.4 > 2)
         write_fillet_box(self.geo("strip.brep"), 20, 8, 5, 2.4)
-        r = self.layered(lambda occ: occ.importShapes(self.geo("strip.brep")), name="Strip")
+        r = self.layered(
+            lambda occ: occ.importShapes(self.geo("strip.brep")), name="Strip", skins=[layer_skin(layer=3.0)]
+        )
         fold = "Skin Layer Skin: MAT_ID 1: the prism layers would fold (the layer is too deep for its curves); graded"
         core = "Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the prism layers ("
         self.assertTrue(fold in r.stderr or core in r.stderr, r.stderr)
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
         self.assertNotIn("Prism layers", r.stdout)
+
+    # meshlayers' directions raises an error that is no LayerFailed once (a gmsh error, a failed solve)
+    DIRECTIONS_FAIL_ONCE = "import meshlayers; exec(%r)" % (
+        "real = meshlayers.directions\n"
+        "def directions(*args):\n"
+        "    meshlayers.directions = real\n"
+        "    raise RuntimeError('test')\n"
+        "meshlayers.directions = directions\n"
+    )
+
+    def test_layered_directions_error_falls_back(self):
+        r = self.layered(lambda occ: occ.addSphere(0, 0, 0, 5), name="Sphere", patch=self.DIRECTIONS_FAIL_ONCE)
+        self.assertIn(
+            "NOTE: Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the prism layers (test); graded"
+            " tetrahedra instead",
+            r.stderr,
+        )
+        self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
 
     WIRE_BOX = (-5, -5, -5, 10, 10, 10)
     WIRE_SKIN = {"depth": 0.3, "per_depth": 2.0, "layer": 2.0}

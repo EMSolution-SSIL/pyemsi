@@ -29,44 +29,17 @@ def session():
         gmsh.finalize()
 
 
-def surface(make, size, cut=lambda face: False):
-    """Mesh the surface of the OCC body make() at size. Returns X (n, 3), the outward tris (m, 3) of the faces that
-    are not cut, the volume tag, and {cut face tag: (k, 2) rim edges} (the edges of the curves around each cut face),
-    all as indexes into X."""
-    body = make()
+def layer_input(make, size, cut=lambda face: False):
+    """The body make() meshed at size, as meshlayers reads it: tags, X, tris, real, cuts, signs, vol."""
+    vol = make()
     gmsh.model.occ.synchronize()
     gmsh.option.setNumber("Mesh.MeshSizeMin", size)
     gmsh.option.setNumber("Mesh.MeshSizeMax", size)
     gmsh.model.mesh.generate(2)
-    tags, coords, _ = gmsh.model.mesh.getNodes()
-    xyz = dict(zip(tags.tolist(), np.array(coords).reshape(-1, 3)))
-    faces = [abs(t) for _, t in gmsh.model.getBoundary([(3, body)], combined=False)]
-    tris, cuts = [], {}
-    for face in faces:
-        if cut(face):
-            edges = []
-            for _, curve in gmsh.model.getBoundary([(2, face)], combined=False, oriented=False):
-                _, en = gmsh.model.mesh.getElementsByType(1, abs(curve))
-                edges.append(np.array(en, dtype=np.int64).reshape(-1, 2))
-            cuts[face] = np.vstack(edges)
-            continue
-        _, en = gmsh.model.mesh.getElementsByType(2, face)
-        T = np.array(en, dtype=np.int64).reshape(-1, 3)
-        P = np.array([[xyz[n] for n in t] for t in T])
-        normal = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
-        centre = P.mean(axis=1)
-        uv = gmsh.model.getParametrization(2, face, centre.ravel().tolist())
-        cad = np.array(gmsh.model.getNormal(face, uv)).reshape(-1, 3)  # outward on an OCC solid's face
-        flip = np.einsum("ij,ij->i", normal, cad) < 0
-        T[flip] = T[flip][:, ::-1]
-        tris.append(T)
-    T = np.vstack(tris)
-    nodes = np.unique(T)
-    index = {n: i for i, n in enumerate(nodes.tolist())}
-    X = np.array([xyz[n] for n in nodes.tolist()])
-    tris = np.vectorize(index.get)(T)
-    cuts = {face: np.vectorize(index.get)(edges) for face, edges in cuts.items()}
-    return X, tris, body, cuts
+    signs = meshlayers._signs(vol)
+    cuts = [f for f in signs if cut(f)]
+    real = [f for f in signs if f not in cuts]
+    return (*meshlayers._surface(real, signs), real, cuts, signs, vol)
 
 
 def fillet_box(dx, dy, dz, r):
@@ -113,9 +86,58 @@ def test_the_readout_is_what_the_prism_layers_are(per_depth, layer, ratio):
     )
 
 
+def test_directions_on_a_sphere_are_the_normals(session):
+    tags, X, tris, real, cuts, signs, _ = layer_input(lambda: gmsh.model.occ.addSphere(0, 0, 0, 5), 1.0)
+    D, resid = meshlayers.directions(tags, X, real, cuts, signs)
+    assert np.allclose(D, X / 5, atol=1e-6) and resid.max() < 1e-9
+
+
+def test_directions_on_a_box(session):
+    tags, X, tris, real, cuts, signs, _ = layer_input(lambda: gmsh.model.occ.addBox(0, 0, 0, 20, 10, 6), 1.0)
+    D, resid = meshlayers.directions(tags, X, real, cuts, signs)
+    corner = np.flatnonzero(np.all(np.isclose(X, 0), axis=1))[0]
+    assert D[corner] == pytest.approx([-1, -1, -1]) and resid.max() < 1e-9
+    centre = np.argmin(np.linalg.norm(X - [10, 5, 6], axis=1))  # the middle of the top face
+    assert D[centre, 2] == pytest.approx(1) and np.linalg.norm(D[centre, :2]) < 0.2
+    for f in real:  # depth 1 under every face: the normal part of D is 1 at each of the face's nodes
+        t = gmsh.model.mesh.getNodes(2, f, includeBoundary=True)[0].astype(np.int64)
+        i = np.searchsorted(tags, t)
+        assert np.einsum("ij,ij->i", D[i], meshlayers._normals_at(f, signs[f], X[i])) == pytest.approx(1)
+
+
+def test_coplanar_split_face_is_smooth(session):
+    def make():
+        occ = gmsh.model.occ
+        box, half = occ.addBox(0, 0, 0, 20, 10, 6), occ.addRectangle(10, 0, 6, 10, 10)
+        out = occ.fragment([(3, box)], [(2, half)])[0]  # the top face split in two at x = 10 (fuse merges them)
+        return [t for d, t in out if d == 3][0]
+
+    tags, X, tris, real, cuts, signs, _ = layer_input(make, 1.0)
+    D, resid = meshlayers.directions(tags, X, real, cuts, signs)
+    seam = np.flatnonzero(np.isclose(X[:, 0], 10) & np.isclose(X[:, 2], 6) & (X[:, 1] > 3) & (X[:, 1] < 7))
+    assert len(seam) and np.allclose(D[seam][:, 2], 1) and np.abs(D[seam][:, 0]).max() < 0.2
+
+
+def test_spreading_is_cheap_on_a_fine_face(session):
+    import time
+
+    tags, X, tris, real, cuts, signs, _ = layer_input(lambda: gmsh.model.occ.addBox(0, 0, 0, 100, 100, 5), 0.7)
+    assert len(X) > 40000
+    start = time.perf_counter()
+    meshlayers.directions(tags, X, real, cuts, signs)
+    assert time.perf_counter() - start < 20
+
+
+def layer_directions(make, size, cut=lambda face: False):
+    """layer_input(make, size, cut) less real and signs, with the directions D and the rims of the cuts: tags, X,
+    tris, D, rims (the {cut face: Rim} of build)."""
+    tags, X, tris, real, cuts, signs, _ = layer_input(make, size, cut)
+    return tags, X, tris, meshlayers.directions(tags, X, real, cuts, signs)[0], meshlayers._rims(cuts, tags)
+
+
 def test_sphere_layers(session):
-    X, tris, _, _ = surface(lambda: gmsh.model.occ.addSphere(0, 0, 0, 5), 1.0)
-    layered = meshlayers.build(X, tris, {}, meshlayers.heights(1, 2, 2), 1.0, 3.0)
+    _, X, tris, D, _ = layer_directions(lambda: gmsh.model.occ.addSphere(0, 0, 0, 5), 1.0)
+    layered = meshlayers.build(X, tris, D, {}, meshlayers.heights(1, 2, 2), 1.0, 3.0)
     assert len(layered.prisms) == 3 * len(tris)
     P = all_nodes(X, layered)
     assert len(layered.tets) > 0
@@ -134,28 +156,17 @@ def test_folded_counts_inside_out_prisms():
 
 
 def test_rounded_busbar_layers(session):
-    X, tris, _, _ = surface(fillet_box(20, 10, 8, 3), 1.0)
-    layered = meshlayers.build(X, tris, {}, meshlayers.heights(1, 2, 2), 1.0, 3.0)
+    _, X, tris, D, _ = layer_directions(fillet_box(20, 10, 8, 3), 1.0)
+    layered = meshlayers.build(X, tris, D, {}, meshlayers.heights(1, 2, 2), 1.0, 3.0)
     assert len(layered.prisms) == 3 * len(tris)
     assert len(layered.tets) > 0
 
 
 def test_thin_strip_folds(session):
-    X, tris, _, _ = surface(fillet_box(20, 8, 5, 2.4), 1.0)
-    with pytest.raises(meshlayers.LayerFailed) as failed:
-        meshlayers.build(X, tris, {}, meshlayers.heights(1, 2, 2), 1.0, 3.0)
+    _, X, tris, D, _ = layer_directions(fillet_box(20, 8, 5, 2.4), 1.0)
+    with pytest.raises(meshlayers.LayerFailed) as failed:  # 3 deep in a strip 5 thick (at 2 it is valid: r 2.4 > 2)
+        meshlayers.build(X, tris, D, {}, meshlayers.heights(1, 2, 3), 1.0, 3.0)
     assert failed.value.kind in ("fold", "core")
-
-
-def cylinder_rims(X, cuts):
-    rims = {}
-    for face, edges in cuts.items():
-        nodes = np.unique(edges)
-        radial = X[nodes] * [0, 1, 1]
-        normal = {int(i): v / np.linalg.norm(v) for i, v in zip(nodes, radial)}
-        plane = np.array([1.0 if X[nodes[0], 0] > 0 else -1.0, 0, 0])
-        rims[face] = meshlayers.Rim(plane, edges, normal)
-    return rims
 
 
 def test_wire_with_cut_ends(session):
@@ -166,14 +177,13 @@ def test_wire_with_cut_ends(session):
         com = gmsh.model.occ.getCenterOfMass(2, face)
         return abs(abs(com[0]) - 5) < 1e-9
 
-    X, tris, _, cuts = surface(make, 0.2, is_cut)
-    assert len(cuts) == 2
-    rims = cylinder_rims(X, cuts)
-    layered = meshlayers.build(X, tris, rims, meshlayers.heights(0.2, 2, 2), 0.2, 0.5)
+    _, X, tris, D, rims = layer_directions(make, 0.2, is_cut)
+    assert len(rims) == 2
+    layered = meshlayers.build(X, tris, D, rims, meshlayers.heights(0.2, 2, 2), 0.2, 0.5)
     assert len(layered.prisms) == 3 * len(tris)
-    for face, edges in cuts.items():
+    for face, rim in rims.items():
         quads, triangles = layered.faces[face]
-        assert len(quads) == len(edges) * 3
+        assert len(quads) == len(rim.edges) * 3
         assert len(triangles) > 0
     count = {}
     for elements, shapes in ((layered.prisms, PRISM_FACES), (layered.tets, TET_FACES)):
@@ -188,15 +198,9 @@ def test_wire_with_cut_ends(session):
     assert once == expected
     P = all_nodes(X, layered)
     assert (signed_volumes(P, layered.tets) > 0).all()
-    for face in cuts:
+    for face in rims:
         on = [i + len(X) for i, w in enumerate(layered.where) if w == (2, face)]
         assert on and np.allclose(abs(P[on, 0]), 5)
-
-
-def torus_normal(p):
-    centre = 4 * p * [1, 1, 0] / np.linalg.norm(p[:2])
-    n = p - centre
-    return n / np.linalg.norm(n)
 
 
 def test_seam_cap_moved(session):
@@ -209,18 +213,12 @@ def test_seam_cap_moved(session):
         com = gmsh.model.occ.getCenterOfMass(2, face)
         return abs(com[0]) < 1e-9 or abs(com[1]) < 1e-9
 
-    X, tris, _, cuts = surface(make, 0.3, is_cut)
-    assert len(cuts) == 2
-    rims, by_plane = {}, {}
-    for face, edges in cuts.items():
-        nodes = np.unique(edges)
-        on_x0 = abs(X[nodes[0], 0]) < 1e-9
-        plane = np.array([-1.0, 0, 0]) if on_x0 else np.array([0, -1.0, 0])
-        rims[face] = meshlayers.Rim(plane, edges, {int(i): torus_normal(X[i]) for i in nodes})
-        by_plane["x0" if on_x0 else "y0"] = face
+    _, X, tris, D, rims = layer_directions(make, 0.3, is_cut)
+    assert len(rims) == 2
+    by_plane = {"x0" if abs(X[rim.edges[0, 0], 0]) < 1e-9 else "y0": face for face, rim in rims.items()}
     master, slave = by_plane["y0"], by_plane["x0"]  # the y = 0 face turned by 90 degrees about z is the x = 0 face
     rotation = [0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
-    layered = meshlayers.build(X, tris, rims, meshlayers.heights(0.2, 2, 2), 0.3, 0.6, [(slave, master, rotation)])
+    layered = meshlayers.build(X, tris, D, rims, meshlayers.heights(0.2, 2, 2), 0.3, 0.6, [(slave, master, rotation)])
     P = all_nodes(X, layered)
     M = np.array(rotation, dtype=float).reshape(4, 4)
     moved = P[np.unique(layered.faces[master][1])] @ M[:3, :3].T + M[:3, 3]

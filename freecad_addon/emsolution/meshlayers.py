@@ -1,8 +1,9 @@
 """Prism layers for a 3D skin: grow layers of prisms inward from a body's surface mesh, and fill the core inside them
-with tetrahedra. Each surface node moves inward along the angle-weighted mean of its triangles' outward normals; on a
-planar cut face (a face on the model boundary or a seam) the layer ends in the face's plane, and the face gets the
-prisms' side quads and a triangulated cap inside the inner rim. The caps and the core are meshed in gmsh sub-models.
-Runs in the mesher process; never import FreeCAD here."""
+with tetrahedra. Each surface node moves inward along its direction (directions: the mitre of its faces' CAD normals,
+its sideways part spread along the curves and over the faces); on a planar cut face (a face on the model boundary or a
+seam) the layer ends in the face's plane, and the face gets the prisms' side quads and a triangulated cap inside the
+inner rim. The caps and the core are meshed in gmsh sub-models. Runs in the mesher process; never import FreeCAD
+here."""
 
 import math
 import os
@@ -16,12 +17,16 @@ import numpy as np
 from meshfrozen import _options
 from meshcommon import _note
 
+try:
+    import layerrules  # the mesher process finds its neighbours by bare name
+except ImportError:  # imported as emsolution.meshlayers
+    from . import layerrules
+
 RATIO = 1.2  # the growth of the layers away from the surface
 
 # A cut face's rim: plane_normal, the unit (3,) normal of its plane; edges, (k, 2) node indexes into X of the rim's
-# segments (one or more closed loops, the outer one and the holes'); normal, {node index: unit (3,) vector} the
-# outward normal at each rim node, in the face's plane
-Rim = namedtuple("Rim", "plane_normal edges normal")
+# segments (one or more closed loops, the outer one and the holes')
+Rim = namedtuple("Rim", "plane_normal edges")
 
 # The options every sub-model sets: gmsh options are global, so they are put back after it
 CAP_OPTIONS = {
@@ -87,21 +92,6 @@ def heights(depth, per_depth, layer, ratio=RATIO):
 
 def _unit(v):
     return v / np.linalg.norm(v, axis=-1, keepdims=True)
-
-
-def normals(X, tris, fixed):
-    """The unit normal of each node of X: the mean of its triangles' outward unit normals weighted by the triangles'
-    angles at the node. A node in fixed takes its given vector."""
-    P = X[tris]
-    n = _unit(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]))
-    N = np.zeros_like(X, dtype=float)
-    for i in range(3):
-        u, v = _unit(P[:, (i + 1) % 3] - P[:, i]), _unit(P[:, (i + 2) % 3] - P[:, i])
-        angle = np.arccos(np.clip(np.einsum("ij,ij->i", u, v), -1, 1))
-        np.add.at(N, tris[:, i], angle[:, None] * n)
-    for node, vector in fixed.items():
-        N[node] = vector
-    return _unit(N)
 
 
 def folded(layers, tris):
@@ -268,23 +258,20 @@ def _transform(matrix, points):
     return points @ M[:3, :3].T + M[:3, 3]
 
 
-def build(X, tris, rims, heights, size_in, size_out, seams=()):
+def build(X, tris, D, rims, heights, size_in, size_out, seams=()):
     """Grow prism layers inward from the surface X (n, 3), tris (m, 3) oriented outward (every node of X a node of
-    tris), and fill the core with tetrahedra. rims: {cut face tag: Rim}; heights: the cumulative layer heights (from
-    heights()). size_in None: the median edge of the inner surface. seams: (slave face, master face, 4x4 row-major
-    matrix) triples; the slave's cap is the master's cap moved by the matrix, its nodes matched to the slave's rim by
-    nearest point. Raises LayerFailed("fold") when a prism is inside out, LayerFailed("core") when the core cannot be
-    filled. Returns a Layered."""
+    tris), and fill the core with tetrahedra. D (n, 3): each node's direction (from directions()), layer k is
+    X - heights[k] * D. rims: {cut face tag: Rim}; heights: the cumulative layer heights (from heights()). size_in
+    None: the median edge of the inner surface. seams: (slave face, master face, 4x4 row-major matrix) triples; the
+    slave's cap is the master's cap moved by the matrix, its nodes matched to the slave's rim by nearest point. Raises
+    LayerFailed("fold") when a prism is inside out, LayerFailed("core") when the core cannot be filled. Returns a
+    Layered."""
     X, tris, n, L = np.asarray(X, dtype=float), np.asarray(tris, dtype=np.int64), len(X), len(heights)
-    fixed, face_of = {}, {}
+    D, face_of = np.asarray(D, dtype=float), {}
     for face, rim in rims.items():
-        plane = _unit(np.asarray(rim.plane_normal, dtype=float))
-        for node, vector in rim.normal.items():
-            v = fixed.get(node, np.asarray(vector, dtype=float))
-            fixed[node] = v - (v @ plane) * plane
+        for node in np.unique(rim.edges).tolist():
             face_of.setdefault(node, face)
-    N = normals(X, tris, fixed)
-    layers = [X] + [X - h * N for h in heights]
+    layers = [X] + [X - h * D for h in heights]
     bad = folded(layers, tris)
     if bad:
         raise LayerFailed("fold", f"{bad} prisms are inside out")
@@ -475,14 +462,159 @@ def _surface(real, signs):
     return tags, np.array([xyz[int(t)] for t in tags]), np.searchsorted(tags, T)
 
 
-def _rims(cuts, rim_face, signs, tags, X):
-    """{cut face: Rim} from the mesh of its curves; a rim node's normal is that of the real face beside its curve
-    (rim_face), projected into the cut's plane by build."""
+def _face_nodes(faces, signs, tags, X):
+    """{face: (i, normals, inside)}: i the face's nodes on the surface (tags, X from _surface) as sorted indexes into
+    tags, its curves' and points' included; normals (k, 3) the face's outward unit normals there (nan where it has
+    none, as at a cone's apex); inside (k,) True for a node inside the face, on none of its curves or points."""
+    out = {}
+    for f in faces:
+        t = np.unique(gmsh.model.mesh.getNodes(2, f, includeBoundary=True)[0].astype(np.int64))
+        i = np.minimum(np.searchsorted(tags, t), len(tags) - 1)
+        i = i[tags[i] == t]
+        own = gmsh.model.mesh.getNodes(2, f)[0].astype(np.int64)
+        normals = _normals_at(f, signs[f], X[i]) if len(i) else np.zeros((0, 3))
+        out[f] = (i, normals, np.isin(tags[i], own))
+    return out
+
+
+def _vertices(tags):
+    """{CAD point: index into tags of its node}, for the points with a node on the surface."""
+    out = {}
+    for _, p in gmsh.model.getEntities(0):
+        t = gmsh.model.mesh.getNodes(0, p)[0]
+        if len(t):
+            j = int(np.searchsorted(tags, int(t[0])))
+            if j < len(tags) and tags[j] == int(t[0]):
+                out[p] = j
+    return out
+
+
+def _rows(n, nodes, real):
+    """[(normals (k, 3), rhs (k,))] per surface node: a row per face at the node (nodes from _face_nodes), rhs 1.0 for
+    a real face and 0.0 for a cut."""
+    idx = np.concatenate([i for i, _, _ in nodes.values()])
+    A = np.vstack([normals for _, normals, _ in nodes.values()])
+    b = np.concatenate([np.full(len(i), 1.0 if f in real else 0.0) for f, (i, _, _) in nodes.items()])
+    order = np.argsort(idx, kind="stable")
+    split = np.cumsum(np.bincount(idx, minlength=n))[:-1]
+    return list(zip(np.split(A[order], split), np.split(b[order], split)))
+
+
+def _apex_rows(rows, tris, points):
+    """rows with those of each apex replaced: a CAD point's node (points: indexes) where a real face has no normal
+    (nan, a cone's apex) takes the real rows of the nodes two rings of triangles around it and keeps its own finite
+    cut rows."""
+    apex = [k for k in points if not np.isfinite(rows[k][0][rows[k][1] == 1.0]).all()]
+    for k in apex:
+        ring = np.unique(tris[(tris == k).any(axis=1)])
+        ring = np.setdiff1d(np.unique(tris[np.isin(tris, ring).any(axis=1)]), apex)
+        A = [rows[v][0][rows[v][1] == 1.0] for v in ring] + [rows[k][0][rows[k][1] == 0.0]]
+        b = [np.ones(len(a)) for a in A[:-1]] + [np.zeros(len(A[-1]))]
+        A, b = np.vstack(A), np.concatenate(b)
+        finite = np.isfinite(A).all(axis=1)
+        rows[k] = (A[finite], b[finite])
+    return rows
+
+
+def _spread_along_curves(D, tags, X, real, vertex):
+    """Add to D, at the nodes inside each curve of the real faces, the along-curve part of D at the curve's two end
+    points (vertex: _vertices), spread linearly by arc length."""
+    for c in sorted({c for f in real for c in _curves(f)}):
+        t, _, par = gmsh.model.mesh.getNodes(1, c)
+        ends = [p for _, p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=False)]
+        ends = ends * 2 if len(ends) == 1 else ends  # a closed curve
+        if not len(t) or len(ends) != 2 or any(p not in vertex for p in ends):
+            continue
+        lo, hi = (bound[0] for bound in gmsh.model.getParametrizationBounds(1, c))
+        first, last = vertex[ends[0]], vertex[ends[1]]
+        start = np.array(gmsh.model.getValue(1, c, [lo]))
+        if np.linalg.norm(X[first] - start) > np.linalg.norm(X[last] - start):
+            first, last = last, first
+        order = np.argsort(par)
+        i = np.searchsorted(tags, t.astype(np.int64))[order]
+        P = np.vstack([X[first], X[i], X[last]])
+        arc = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        if arc[-1] <= 0:
+            continue
+        params = np.concatenate([[lo], np.asarray(par)[order], [hi]])
+        tan = _unit(np.reshape(gmsh.model.getDerivative(1, c, params.tolist()), (-1, 3)))
+        w = arc[1:-1] / arc[-1]
+        D[i] += ((1 - w) * (D[first] @ tan[0]) + w * (D[last] @ tan[-1]))[:, None] * tan[1:-1]
+
+
+def _harmonic(edges, free, t):
+    """The values (j, 3) at the free rows of t (k, 3) that make each free row the mean of its neighbours (edges (e, 2)
+    of row indexes, each both ways round), the other rows fixed: matrix-free conjugate gradients to a relative 1e-6,
+    at most as many steps as free rows."""
+    a, b = edges[free[edges[:, 0]]].T
+    deg = np.bincount(a, minlength=len(t)).astype(float)[:, None]
+    rhs = np.zeros_like(t)
+    np.add.at(rhs, a[~free[b]], t[b[~free[b]]])
+    ai, bi = a[free[b]], b[free[b]]
+    x, r = np.zeros_like(t), rhs
+    p, rs = r.copy(), (r * r).sum(axis=0)
+    stop = 1e-12 * rs  # the residual's norm down by 1e-6
+    for _ in range(int(free.sum())):
+        if (rs <= stop).all():
+            break
+        Ap = deg * p
+        np.add.at(Ap, ai, -p[bi])
+        pAp = (p * Ap).sum(axis=0)
+        alpha = np.divide(rs, pAp, out=np.zeros(3), where=pAp > 0)
+        x, r = x + alpha * p, r - alpha * Ap
+        new = (r * r).sum(axis=0)
+        p, rs = r + np.divide(new, rs, out=np.zeros(3), where=rs > 0) * p, new
+    return x[free]
+
+
+def _spread_over_face(D, face, i, normals, inside, tags):
+    """Spread the sideways part t = D - normal of the face's boundary nodes over its inside nodes (i, normals, inside
+    from _face_nodes): t harmonic with uniform weights on the face's mesh, then less its part along the node's normal,
+    so the normal part of D stays 1."""
+    if not inside.any() or inside.all():
+        return
+    loc = np.full(len(tags), -1, dtype=np.int64)
+    loc[i] = np.arange(len(i))
+    T = loc[np.searchsorted(tags, np.asarray(gmsh.model.mesh.getElementsByType(2, face)[1], dtype=np.int64))]
+    T = T.reshape(-1, 3)
+    edges = np.unique(np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1), axis=0)
+    t = np.where(inside[:, None], 0.0, D[i] - normals)
+    s = _harmonic(np.vstack([edges, edges[:, ::-1]]), inside, t)
+    n = normals[inside]
+    D[i[inside]] = n + s - np.einsum("ij,ij->i", s, n)[:, None] * n
+
+
+def directions(tags, X, real, cuts, signs):
+    """(D, residual): per node of the real surface (tags, X from _surface) the direction D (n, 3), not a unit vector,
+    that moves it to depth 1 under each real face at it and keeps it in each cut face at it: the mitre of the faces'
+    outward CAD normals (layerrules.mitre, residual (n,) its residual), an apex's from the nodes around it; then the
+    sideways part spread, along each curve of the real faces from its end points and over each real face from its
+    boundary (spec 5.1, 5.2)."""
+    n = len(tags)
+    nodes = _face_nodes(real + cuts, signs, tags, X)
+    vertex = _vertices(tags)
+    tris = np.searchsorted(tags, np.concatenate([gmsh.model.mesh.getElementsByType(2, f)[1] for f in real]))
+    rows = _apex_rows(_rows(n, nodes, real), tris.astype(np.int64).reshape(-1, 3), vertex.values())
+    D, residual = np.zeros((n, 3)), np.zeros(n)
+    for k, (A, b) in enumerate(rows):
+        D[k], residual[k] = layerrules.mitre(A, b)
+    for f in real:  # an apex's normal for the spreading: its direction's
+        i, normals, _ = nodes[f]
+        nan = ~np.isfinite(normals).all(axis=1)
+        normals[nan] = _unit(D[i[nan]])
+    _spread_along_curves(D, tags, X, real, vertex)
+    for f in real:
+        _spread_over_face(D, f, *nodes[f], tags)
+    return D, residual
+
+
+def _rims(cuts, tags):
+    """{cut face: Rim} from the mesh of its curves, as indexes into the surface's node tags (from _surface)."""
     rims = {}
     for cut in cuts:
         lo, hi = gmsh.model.getParametrizationBounds(2, cut)
         plane = _unit(np.array(gmsh.model.getNormal(cut, [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2])))
-        edges, normal = [], {}
+        edges = []
         for c in _curves(cut):
             _, nodes = gmsh.model.mesh.getElementsByType(1, c)
             e = np.asarray(nodes, dtype=np.int64).reshape(-1, 2)
@@ -490,10 +622,7 @@ def _rims(cuts, rim_face, signs, tags, X):
             if (tags[i] != e).any():
                 raise LayerFailed("core", f"the rim of face {cut} is not on the real surface")
             edges.append(i)
-            at = np.unique(i)
-            f = rim_face[c]
-            normal.update(zip(at.tolist(), _normals_at(f, signs[f], X[at])))
-        rims[cut] = Rim(plane, np.vstack(edges), normal)
+        rims[cut] = Rim(plane, np.vstack(edges))
     return rims
 
 
@@ -549,7 +678,7 @@ def _inward(vol, layered, n, L):
         raise LayerFailed("fold", f"{len(pick) - inside} of {len(pick)} inner nodes are outside the body")
 
 
-def _layer_add(job, entry, m, vol, faces, rim_face, hidden, size_out):
+def _layer_add(job, entry, m, vol, faces, hidden, size_out):
     """add(d) for meshcommon._swept_stages: at d == 3, the prism layers and the core of vol on the mesh gmsh made on
     its real faces (faces: _layer_faces), a seam's cap (job["layer_seams"], a cell's) moved from its master's. On
     LayerFailed nothing is written, hidden is shown again so gmsh meshes the body, each seam's slave as a copy of its
@@ -562,9 +691,13 @@ def _layer_add(job, entry, m, vol, faces, rim_face, hidden, size_out):
         seams = [s for s in job["layer_seams"] if s[0] in cuts]
         try:
             tags, X, tris = _surface(real, signs)
-            rims = _rims(cuts, rim_face, signs, tags, X)
+            try:
+                D, _ = directions(tags, X, real, cuts, signs)
+            except Exception as exc:  # a gmsh error or a failed solve: graded tetrahedra, as when the core fails
+                raise LayerFailed("core", str(exc)) from exc
+            rims = _rims(cuts, tags)
             hs = heights(entry["depth"], entry["per_depth"], entry["layer"], entry.get("ratio", RATIO))
-            layered = build(X, tris, rims, hs, None, size_out, seams)
+            layered = build(X, tris, D, rims, hs, None, size_out, seams)
             _inward(vol, layered, len(X), len(hs))
         except LayerFailed as failed:
             for slave, master, matrix in seams:
@@ -664,7 +797,7 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
             _note(f"Skin Layer {e['name']}: MAT_ID {m} is structured or recombined; no prism layers")
             continue
         noted = set()
-        for vol, faces, why, rim_face in vols:
+        for vol, faces, why, _ in vols:
             if not why and periodic.intersection(faces[1]):  # each cut capped on its own: no periodic copy
                 why = "periodic"
             if why:
@@ -680,6 +813,6 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
             hidden = [(3, vol)] + [(2, c) for c in faces[1]]
             job["layer_tags"].append(vol)
             job["layer_hidden"] += hidden
-            adds.append(_layer_add(job, e, m, vol, faces, rim_face, hidden, sizes[m]))
+            adds.append(_layer_add(job, e, m, vol, faces, hidden, sizes[m]))
     job["swept_add"] = list(job.get("swept_add", [])) + adds
     return job["layer_tags"]
