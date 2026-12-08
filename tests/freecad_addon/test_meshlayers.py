@@ -108,16 +108,31 @@ def test_directions_on_a_box(session):
 
 
 def test_coplanar_split_face_is_smooth(session):
+    # the box's top face split in two at x = 3, off its middle: the split curve is no edge, so its nodes get the
+    # directions the whole top face gives there (fixed on the curve, they kept the mitre's 0 sideways part)
+    tags, X, tris, real, cuts, signs, _ = layer_input(box, 1.0)
+    D = meshlayers.directions(tags, X, real, cuts, signs, 1.0)[0]
+    top = tris[np.isclose(X[tris][:, :, 2], 6).all(axis=1)]
+    gmsh.clear()
+
     def make():
         occ = gmsh.model.occ
-        box, half = occ.addBox(0, 0, 0, 20, 10, 6), occ.addRectangle(10, 0, 6, 10, 10)
-        out = occ.fragment([(3, box)], [(2, half)])[0]  # the top face split in two at x = 10 (fuse merges them)
+        out = occ.fragment([(3, box())], [(2, occ.addRectangle(3, 0, 6, 17, 10))])[0]  # fuse would merge the two
         return [t for d, t in out if d == 3][0]
 
-    tags, X, tris, real, cuts, signs, _ = layer_input(make, 1.0)
-    D, resid = meshlayers.directions(tags, X, real, cuts, signs, 1.0)
-    seam = np.flatnonzero(np.isclose(X[:, 0], 10) & np.isclose(X[:, 2], 6) & (X[:, 1] > 3) & (X[:, 1] < 7))
-    assert len(seam) and np.allclose(D[seam][:, 2], 1) and np.abs(D[seam][:, 0]).max() < 0.2
+    tags, Xs, _, real, cuts, signs, _ = layer_input(make, 1.0)
+    Ds = meshlayers.directions(tags, Xs, real, cuts, signs, 1.0)[0]
+    split = np.flatnonzero(np.isclose(Xs[:, 0], 3) & np.isclose(Xs[:, 2], 6) & (Xs[:, 1] > 0) & (Xs[:, 1] < 10))
+    assert len(split) >= 5
+    for k in split:  # the whole top's D at the point, from the triangle of its mesh around it
+        a, b, c = X[top][:, :, :2].transpose(1, 0, 2)
+        p = Xs[k, :2]
+        det = (b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]
+        u = ((p - a)[:, 0] * (c - a)[:, 1] - (p - a)[:, 1] * (c - a)[:, 0]) / det
+        v = ((b - a)[:, 0] * (p - a)[:, 1] - (b - a)[:, 1] * (p - a)[:, 0]) / det
+        t = np.flatnonzero((u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9))[0]
+        expected = (1 - u[t] - v[t]) * D[top[t, 0]] + u[t] * D[top[t, 1]] + v[t] * D[top[t, 2]]
+        assert Ds[k] == pytest.approx(expected, abs=0.05), Xs[k]
 
 
 def test_spreading_is_cheap_on_a_fine_face(session):
@@ -555,6 +570,14 @@ def box_patch():
     return [t for d, t in out if d == 3][0]
 
 
+def plate_foot():
+    """A plate 30 x 30 x 6 whose top face carries a 10 x 10 foot (a bar's, standing on it) 2 inside two of its edges:
+    the foot is a real face in the plane of the top, so the curves around it are no edges."""
+    occ = gmsh.model.occ
+    out, _ = occ.fragment([(3, occ.addBox(0, 0, 0, 30, 30, 6))], [(2, occ.addRectangle(2, 2, 6, 10, 10))])
+    return [t for d, t in out if d == 3][0]
+
+
 def is_patch(face):
     return abs(gmsh.model.occ.getMass(2, face) - 16.0) < 1e-6
 
@@ -613,6 +636,7 @@ CORNERED = [
     cone_rod(120),
     square_pyramid_rod,
     sharp_pyramid_rod,
+    plate_foot,
 ]
 
 

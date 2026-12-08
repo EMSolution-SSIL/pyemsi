@@ -3149,6 +3149,19 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(inner_free_faces(self.BOX), [])
         self.assertEqual(len(self.built(r)), 2)
 
+    def test_layered_bar_standing_on_a_plate(self):
+        # a bar (MAT_ID 3) standing on a plate (MAT_ID 1), its foot 2 inside two edges of the plate's top, both with
+        # layers: the foot is real for both, and in the plane of the plate's top the curves around it are no edges
+        write_box(self.geo("vol_3.brep"), -13, -13, 0, 10, 10, 8)
+        bar = self.vol(3, "Bar", "vol_3.brep", size=1.0)
+        skins = [layer_skin(mat_ids=(1, 3), depth=0.5)]
+        r = self.layered(lambda occ: occ.addBox(-15, -15, -6, 30, 30, 6), "Plate", 1.0, skins=skins, volumes=[bar])
+        self.assertNotIn("graded tetrahedra instead", r.stderr)
+        for m in (1, 3):
+            self.assertEqual(set(self.element_counts(m)), {"Prism 6", "Tetrahedron 4"}, m)
+        self.assertEqual(inner_free_faces(self.BOX), [])
+        self.assertEqual(len(self.built(r)), 2)
+
     def test_layered_box_on_the_boundary(self):
         # test_layered_box_in_air's box with its face x = -10 on the air box's face: that face is a cut
         box = (-10, -20, -20, 30, 40, 40)

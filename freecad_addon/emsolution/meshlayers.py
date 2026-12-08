@@ -640,30 +640,97 @@ def _apex_rows(rows, tris, points):
     return rows
 
 
-def _spread_along_curves(D, tags, X, real, vertex):
-    """Add to D, at the nodes inside each curve of the real faces, the along-curve part of D at the curve's two end
-    points (vertex: _vertices), spread linearly by arc length."""
-    for c in sorted({c for f in real for c in _curves(f)}):
-        t, _, par = gmsh.model.mesh.getNodes(1, c)
-        ends = [p for _, p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=False)]
-        ends = ends * 2 if len(ends) == 1 else ends  # a closed curve
-        if not len(t) or len(ends) != 2 or any(p not in vertex for p in ends):
+SMOOTH = 1e-4  # 1 - cos of the angle (about 0.8 degrees) under which two real faces meet smoothly along a curve
+
+
+def _smooth_curves(real, cuts, signs):
+    """The curves of the real faces that are no edge: a seam (a cylinder's, a cone's: one face on both sides) or a
+    curve between two real faces of one kind of surface whose normals agree at its SAMPLES points (a face split in
+    two). Between two kinds (a fillet's rim, a half sphere on a rod) the curve stays an edge: spread over the union, the
+    sideways part of the rod's far edge would reach all over the rod and its smooth end."""
+    faces_of = {}
+    for f in real + cuts:
+        for c in _curves(f):
+            faces_of.setdefault(c, []).append(f)
+    out = set()
+    for c, faces in faces_of.items():
+        if not all(f in real for f in faces) or len(faces) > 2:
             continue
-        lo, hi = (bound[0] for bound in gmsh.model.getParametrizationBounds(1, c))
-        first, last = vertex[ends[0]], vertex[ends[1]]
-        start = np.array(gmsh.model.getValue(1, c, [lo]))
-        if np.linalg.norm(X[first] - start) > np.linalg.norm(X[last] - start):
-            first, last = last, first
-        order = np.argsort(par)
-        i = np.searchsorted(tags, t.astype(np.int64))[order]
-        P = np.vstack([X[first], X[i], X[last]])
+        if len(faces) == 2:
+            if gmsh.model.getType(2, faces[0]) != gmsh.model.getType(2, faces[1]):
+                continue
+            xyz = _along(c)
+            a, b = (_normals_at(f, signs[f], xyz) for f in faces)
+            ok = np.isfinite(a).all(axis=1) & np.isfinite(b).all(axis=1)  # not at an apex
+            if not ok.any() or (np.einsum("ij,ij->i", a[ok], b[ok]) < 1 - SMOOTH).any():
+                continue
+        out.add(c)
+    return out
+
+
+def _unions(real, smooth):
+    """The real faces grouped into the unions that meet along smooth curves (_smooth_curves), each a list of faces."""
+    group = {f: {f} for f in real}
+    for c in smooth:
+        faces = [f for f in real if c in _curves(f)]
+        merged = set().union(*(group[f] for f in faces))
+        for f in merged:
+            group[f] = merged
+    return list({id(g): sorted(g) for g in group.values()}.values())
+
+
+def _curve_run(c, vertex, X, tags):
+    """(the nodes of curve c from one end point to the other (vertex: _vertices), the curve's unit tangents there along
+    the run (k, 3)); None when an end point has no node."""
+    t, _, par = gmsh.model.mesh.getNodes(1, c)
+    ends = [p for _, p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=False)]
+    ends = ends * 2 if len(ends) == 1 else ends  # a closed curve
+    if len(ends) != 2 or any(p not in vertex for p in ends):
+        return None
+    lo, hi = (bound[0] for bound in gmsh.model.getParametrizationBounds(1, c))
+    first, last = vertex[ends[0]], vertex[ends[1]]
+    start = np.array(gmsh.model.getValue(1, c, [lo]))
+    if np.linalg.norm(X[first] - start) > np.linalg.norm(X[last] - start):
+        first, last = last, first
+    order = np.argsort(par)
+    i = np.searchsorted(tags, t.astype(np.int64))[order]
+    params = np.concatenate([[lo], np.asarray(par)[order], [hi]])
+    return [first, *i.tolist(), last], _unit(np.reshape(gmsh.model.getDerivative(1, c, params.tolist()), (-1, 3)))
+
+
+def _spread_along_curves(D, tags, X, curves, vertex):
+    """Add to D, at the inner nodes of each run of the curves (the edges of the real faces, not _smooth_curves), the
+    along-curve part of D at the run's two end points (vertex: _vertices), spread linearly by arc length. A run is a
+    curve, or curves that continue each other at a point where no other of them ends (an edge split by a smooth curve
+    of a face split in two)."""
+    at = {}
+    for c in curves:
+        for p in {p for _, p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=False)}:
+            at.setdefault(vertex.get(p), []).append(c)
+    runs = {c: r for c in sorted(curves) if (r := _curve_run(c, vertex, X, tags))}
+    while runs:
+        c, (nodes, tan) = runs.popitem()
+        for side in (-1, 0):  # grow the run at its end, then at its start, through each point two curves continue
+            while len(at.get(nodes[side], ())) == 2 and nodes[0] != nodes[-1]:
+                other = next((o for o in at[nodes[side]] if o in runs and runs[o][0][0] != runs[o][0][-1]), None)
+                if other is None:
+                    break
+                o_nodes, o_tan = runs[other]
+                if o_nodes[side] == nodes[side]:  # turn the other curve to run on from this end
+                    o_nodes, o_tan = o_nodes[::-1], -o_tan[::-1]
+                if o_tan[0 if side == -1 else -1] @ tan[side] < 1 - SMOOTH:
+                    break  # a corner between the two curves: the run ends here
+                del runs[other]
+                if side == -1:
+                    nodes, tan = nodes + o_nodes[1:], np.vstack([tan, o_tan[1:]])
+                else:
+                    nodes, tan = o_nodes[:-1] + nodes, np.vstack([o_tan[:-1], tan])
+        P = X[nodes]
         arc = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
         if arc[-1] <= 0:
             continue
-        params = np.concatenate([[lo], np.asarray(par)[order], [hi]])
-        tan = _unit(np.reshape(gmsh.model.getDerivative(1, c, params.tolist()), (-1, 3)))
-        w = arc[1:-1] / arc[-1]
-        D[i] += ((1 - w) * (D[first] @ tan[0]) + w * (D[last] @ tan[-1]))[:, None] * tan[1:-1]
+        i, w = np.array(nodes[1:-1], dtype=np.int64), arc[1:-1] / arc[-1]
+        D[i] += ((1 - w) * (D[nodes[0]] @ tan[0]) + w * (D[nodes[-1]] @ tan[-1]))[:, None] * tan[1:-1]
 
 
 def _harmonic(edges, free, t):
@@ -691,21 +758,32 @@ def _harmonic(edges, free, t):
     return x[free]
 
 
-def _spread_over_face(D, face, i, normals, inside, tags):
-    """Spread the sideways part t = D - normal of the face's boundary nodes over its inside nodes (i, normals, inside
-    from _face_nodes): t harmonic with uniform weights on the face's mesh, then less its part along the node's normal,
-    so the normal part of D stays 1."""
-    if not inside.any() or inside.all():
+def _union_nodes(faces, nodes, apex, tags):
+    """(i, normals, apex, T) of a union of real faces (_unions): its nodes as sorted indexes into tags, the normal at
+    each (nodes from _face_nodes, an apex's replaced; on a smooth curve the first face's), True at an apex (apex:
+    {face: from directions}), and its triangles (k, 3) indexing tags."""
+    i = np.concatenate([nodes[f][0] for f in faces])
+    normals = np.vstack([nodes[f][1] for f in faces])
+    tips = np.concatenate([nodes[f][0][apex[f]] for f in faces])
+    i, first = np.unique(i, return_index=True)
+    T = np.concatenate([gmsh.model.mesh.getElementsByType(2, f)[1] for f in faces]).astype(np.int64)
+    return i, normals[first], np.isin(i, tips), np.searchsorted(tags, T).reshape(-1, 3)
+
+
+def _spread_over(D, i, normals, free, T, n):
+    """Spread the sideways part t = D - normal of the fixed nodes of a union of real faces over its free nodes (i,
+    normals, T from _union_nodes, of n surface nodes): t harmonic with uniform weights on the union's mesh, then less
+    its part along the node's normal, so the normal part of D stays 1."""
+    if not free.any() or free.all():
         return
-    loc = np.full(len(tags), -1, dtype=np.int64)
+    loc = np.full(n, -1, dtype=np.int64)
     loc[i] = np.arange(len(i))
-    T = loc[np.searchsorted(tags, np.asarray(gmsh.model.mesh.getElementsByType(2, face)[1], dtype=np.int64))]
-    T = T.reshape(-1, 3)
+    T = loc[T]
     edges = np.unique(np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1), axis=0)
-    t = np.where(inside[:, None], 0.0, D[i] - normals)
-    s = _harmonic(np.vstack([edges, edges[:, ::-1]]), inside, t)
-    n = normals[inside]
-    D[i[inside]] = n + s - np.einsum("ij,ij->i", s, n)[:, None] * n
+    t = np.where(free[:, None], 0.0, D[i] - normals)
+    s = _harmonic(np.vstack([edges, edges[:, ::-1]]), free, t)
+    m = normals[free]
+    D[i[free]] = m + s - np.einsum("ij,ij->i", s, m)[:, None] * m
 
 
 REENTRANT = 190  # degrees: a vertex whose face's triangles add up to more than this is a reentrant corner of it
@@ -722,16 +800,16 @@ def _corner_angle(T, X, v):
     return total
 
 
-def _blend_radius(D, face, i, normals, tags, X, v, point, depth):
-    """The radius of the blend around v (a node of face, at the CAD point point): BLEND x depth x the largest sideways
-    part of D[v] against the face's normals at its NEAREST nodes, at most half the distance to the nearest node of a
-    curve of the face that does not pass through the point."""
+def _blend_radius(D, curves, i, normals, tags, X, v, point, depth):
+    """The radius of the blend around v (a node of a union of real faces, at the CAD point point): BLEND x depth x the
+    largest sideways part of D[v] against the union's normals at its NEAREST nodes, at most half the distance to the
+    nearest node of a curve of the union's edges (curves) that does not pass through the point."""
     others = np.flatnonzero((i != v) & np.isfinite(normals).all(axis=1))
     near = others[np.argsort(np.linalg.norm(X[i[others]] - X[v], axis=1))[:NEAREST]]
     n = normals[near]
     rho = BLEND * depth * float(np.linalg.norm(D[v] - (n @ D[v])[:, None] * n, axis=1).max(initial=0.0))
     through = {int(c) for c in gmsh.model.getAdjacencies(0, point)[0]}
-    far = [c for c in _curves(face) if c not in through]
+    far = [c for c in curves if c not in through]
     if far:
         t = np.concatenate([gmsh.model.mesh.getNodes(1, c, includeBoundary=True)[0] for c in far]).astype(np.int64)
         j = np.searchsorted(tags, t)
@@ -739,24 +817,20 @@ def _blend_radius(D, face, i, normals, tags, X, v, point, depth):
     return rho
 
 
-def _blend_face(D, face, i, normals, apex, movable, tags, X, vertex, depth):
-    """Blend the directions of the face's nodes near its apexes and reentrant corners (spec 5.2, step 3): each movable
-    node (i, normals from _face_nodes; apex (k,) True where the face had no normal; movable (k,) the nodes that may
-    move) within rho of such a vertex (_blend_radius) takes w * D[vertex] + (1 - w) * D[node], w = 1 - distance / rho
-    (the largest w where two vertices reach it), then its normal part is set to 1 again."""
-    T = None
+def _blend_face(D, curves, i, normals, apex, movable, T, tags, X, vertex, depth):
+    """Blend the directions of the nodes of a union of real faces near its apexes and reentrant corners (spec 5.2, step
+    3): each movable node (i, normals, apex, T from _union_nodes; movable (k,) the nodes that may move; curves: the
+    union's edges) within rho of such a vertex (_blend_radius) takes w * D[vertex] + (1 - w) * D[node], w = 1 -
+    distance / rho (the largest w where two vertices reach it), then its normal part is set to 1 again."""
     w_best, d_best = np.zeros(len(i)), np.zeros((len(i), 3))
     for pos in np.flatnonzero(np.isin(i, list(vertex))):
         v = i[pos]
         if not apex[pos]:
             if np.linalg.norm(D[v] - normals[pos]) <= 1e-3:  # a smooth point: no corner
                 continue
-            if T is None:
-                T = np.searchsorted(tags, np.asarray(gmsh.model.mesh.getElementsByType(2, face)[1], dtype=np.int64))
-                T = T.reshape(-1, 3)
             if _corner_angle(T, X, v) <= REENTRANT:
                 continue
-        rho = _blend_radius(D, face, i, normals, tags, X, v, vertex[v], depth)
+        rho = _blend_radius(D, curves, i, normals, tags, X, v, vertex[v], depth)
         if rho <= 0:
             continue
         w = np.clip(1 - np.linalg.norm(X[i] - X[v], axis=1) / rho, 0, 1) * movable
@@ -773,9 +847,9 @@ def directions(tags, X, real, cuts, signs, depth):
     """(D, residual): per node of the real surface (tags, X from _surface) the direction D (n, 3), not a unit vector,
     that moves it to depth 1 under each real face at it and keeps it in each cut face at it: the mitre of the faces'
     outward CAD normals (layerrules.mitre, residual (n,) its residual), an apex's from the nodes around it; then the
-    sideways part spread, along each curve of the real faces from its end points and over each real face from its
-    boundary, and blended near an apex or a reentrant corner over a radius that grows with depth, the layers' total
-    depth (spec 5.1, 5.2)."""
+    sideways part spread, along each edge of the real faces from its end points and over each union of real faces
+    that meet smoothly (_unions) from its edges, cut rims and apexes, and blended near an apex or a reentrant corner
+    over a radius that grows with depth, the layers' total depth (spec 5.1, 5.2)."""
     n = len(tags)
     nodes = _face_nodes(real + cuts, signs, tags, X)
     vertex = _vertices(tags)
@@ -784,21 +858,28 @@ def directions(tags, X, real, cuts, signs, depth):
     D, residual = np.zeros((n, 3)), np.zeros(n)
     for k, (A, b) in enumerate(rows):
         D[k], residual[k] = layerrules.mitre(A, b)
-    apex = {}
+    apex, fixed = {}, np.zeros(n, dtype=bool)
     for f in real:  # an apex's normal for the spreading: its direction's
         i, normals, _ = nodes[f]
         apex[f] = ~np.isfinite(normals).all(axis=1)
         normals[apex[f]] = _unit(D[i[apex[f]]])
-    _spread_along_curves(D, tags, X, real, vertex)
-    for f in real:
-        _spread_over_face(D, f, *nodes[f], tags)
-    # a node may move in the blend inside its face, or on a curve of no other face (a cone's seam) and no CAD point
-    faces_at = np.bincount(np.concatenate([i for i, _, _ in nodes.values()]), minlength=n)
-    point_of = {j: p for p, j in vertex.items()}
-    corner = np.isin(np.arange(n), list(point_of))
-    for f in real:
-        i, normals, inside = nodes[f]
-        _blend_face(D, f, i, normals, apex[f], inside | ((faces_at[i] == 1) & ~corner[i]), tags, X, point_of, depth)
+        fixed[i[apex[f]]] = True
+    # the nodes on an edge (a curve that is no smooth curve, a cut's rim among them) and an apex keep their direction;
+    # a smooth curve's, and a CAD point's with only smooth curves, are spread over as a face's inside
+    smooth = _smooth_curves(real, cuts, signs)
+    edges = sorted({c for f in real for c in _curves(f)} - smooth)
+    for c in edges:
+        t = gmsh.model.mesh.getNodes(1, c, includeBoundary=True)[0].astype(np.int64)
+        j = np.minimum(np.searchsorted(tags, t), n - 1)
+        fixed[j[tags[j] == t]] = True
+    _spread_along_curves(D, tags, X, edges, vertex)
+    unions = [(faces, *_union_nodes(faces, nodes, apex, tags)) for faces in _unions(real, smooth)]
+    for _, i, normals, _, T in unions:
+        _spread_over(D, i, normals, ~fixed[i], T, n)
+    point_of = {j: p for p, j in vertex.items() if fixed[j]}
+    for faces, i, normals, tips, T in unions:
+        curves = sorted({c for f in faces for c in _curves(f)} - smooth)
+        _blend_face(D, curves, i, normals, tips, ~fixed[i], T, tags, X, point_of, depth)
     return D, residual
 
 
