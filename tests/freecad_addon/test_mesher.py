@@ -2732,6 +2732,24 @@ def layer_skin(name="Skin", mat_ids=(1,), depth=1.0, per_depth=2.0, layer=2.0, q
     return entry
 
 
+def mesher_module(name):
+    """The mesher module name, imported as in the mesher process (its neighbours by bare name)."""
+    with mock.patch.object(sys, "path", [os.path.dirname(MESHER)] + sys.path):
+        return __import__(name)
+
+
+def meshlayers_heights(*args):
+    return mesher_module("meshlayers").heights(*args)
+
+
+def add_wedge(occ, angle, side=10.0, height=6.0):
+    """An extruded wedge with angle degrees of material at its sharp edge (the z axis), sides side, height high."""
+    a = math.radians(angle)
+    p = [occ.addPoint(0, 0, 0), occ.addPoint(side, 0, 0), occ.addPoint(side * math.cos(a), side * math.sin(a), 0)]
+    s = occ.addPlaneSurface([occ.addCurveLoop([occ.addLine(p[k], p[(k + 1) % 3]) for k in range(3)])])
+    return [t for d, t in occ.extrude([(2, s)], 0, 0, height) if d == 3][0]
+
+
 def faces_of(group, keep):
     """The boundary faces of the 3D elements of a physical group of the open model with every node passing
     keep(point): (quads, triangles), as sorted node tags."""
@@ -2899,22 +2917,12 @@ class LayerTest(unittest.TestCase):
         )
         self.assertIn("Prism layers    Ball", r.stdout)
 
-    def test_layered_disc_falls_back(self):
+    def test_layered_disc_gets_layers(self):
         def disc(occ):
             occ.addCylinder(0, 0, -1.5, 0, 0, 3, 6)
 
-        r = self.layered(disc, name="Disc", open_=False)
-        self.assertIn(
-            "Skin Layer Skin: MAT_ID 1 has a sharp edge on its surface; graded tetrahedra instead of prism layers",
-            r.stderr,
-        )
-        layered = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)
-        self.assertEqual({len(c) for c in layered}, {4})
-        air = {"name": "Air", "mat_id": 2, "file": "geometry/air.brep", "size": 4.0}
-        extra = {"skin": [layer_skin(quads=False)]}
-        r = self.run_job([self.vol(1, "Disc", "vol_1.brep", size=2.0)], air=air, extra=extra)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(group_cells(os.path.join(self.dir, "pre_geom.msh"), 1), layered)
+        # 3 thick: layers 1.0 deep (δ 0.5), as the cornered bodies below (2.0 would be deeper than half of it)
+        self.assert_layered(self.layered(disc, name="Disc", skins=[layer_skin(**self.CORNERED_SKIN)]))
 
     def test_layered_fold_falls_back(self):
         # Task 1's thin strip, 5 thick: a 3 δ layer is deeper than half of it and folds (2 δ is valid: r 2.4 > 2)
@@ -3049,7 +3057,8 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(r.stdout.count("Prism layers"), 1)
 
     def test_layered_slanted_cut(self):
-        # the wire's end on the air box's face cut at 45 degrees: the lateral face meets it 45 degrees off square
+        # the wire's end on the air box's face cut at 45 degrees: the lateral face meets it 45 degrees off square, and
+        # the layers fold there, so the cut must be within CUT_DEG of square (spec 6)
         box = (-5, -5, -5, 20, 10, 10)
         write_slanted(self.geo("air.brep"), lambda occ: [(3, occ.addBox(*box))], 5)
         write_slanted(self.geo("vol_1.brep"), lambda occ: [(3, occ.addCylinder(-5, 0, 0, 20, 0, 0, 1))], 5)
@@ -3057,12 +3066,93 @@ class LayerTest(unittest.TestCase):
         extra = {"skin": [layer_skin(**self.WIRE_SKIN)]}
         r = self.run_job([self.vol(1, "Wire", "vol_1.brep", size=0.5)], air=air, extra=extra)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(
-            "Skin Layer Skin: MAT_ID 1 is cut by a curved face or at a slant; graded tetrahedra instead of prism"
-            " layers",
-            r.stderr,
-        )
+        what = mesher_module("layerrules").REASONS["cut"]
+        self.assertIn(f"Skin Layer Skin: MAT_ID 1 {what}; graded tetrahedra instead of prism layers", r.stderr)
         self.open_msh()
+        self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+
+    # ---- cornered bodies (parallel layers): the layer 1.0 deep in all (δ 0.5, 2 per depth, LayerDepth 2), so the
+    # mesher's surface triangles are about four to its depth
+
+    CORNERED_SKIN = {"depth": 0.5}
+    FOLD_OR_CORE = (
+        "Skin Layer Skin: MAT_ID 1: the prism layers would fold",
+        "Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the prism layers (",
+    )
+
+    def assert_layered(self, r, box=BOX):
+        """MAT_ID 1 has prisms (a row per layer on each triangle it shares with the air) and tetrahedra, as built."""
+        counts = self.element_counts(1)
+        self.assertEqual(set(counts), {"Prism 6", "Tetrahedron 4"})
+        rows = len(meshlayers_heights(0.5, 2.0, 2.0))
+        self.assertEqual(counts["Prism 6"], rows * len(self.shared_triangles()))
+        self.assertEqual(inner_free_faces(box), [])
+        self.assertEqual(self.built(r), [(counts["Prism 6"], counts["Tetrahedron 4"])])
+
+    def test_layered_box_in_air(self):
+        r = self.layered(
+            lambda occ: occ.addBox(-10, -5, -3, 20, 10, 6), name="Bar", size=1.0, skins=[layer_skin(depth=0.5)]
+        )
+        self.assert_layered(r)
+
+    def test_layered_lblock_in_air(self):
+        def lblock(occ):
+            occ.cut([(3, occ.addBox(-10, -10, -3, 20, 20, 6))], [(3, occ.addBox(-2, -2, -4, 20, 20, 8))])
+
+        r = self.layered(lblock, name="Block", size=1.0, skins=[layer_skin(depth=0.5)])
+        self.assert_layered(r)
+
+    def test_layered_cone_rod_in_air(self):
+        # a rod R 3 with a cone tip of 120 degrees: the apex's layers are blended (meshlayers._blend_face)
+        def rod(occ):
+            tip = 3 / math.tan(math.radians(60))
+            occ.fuse([(3, occ.addCylinder(0, 0, -8, 0, 0, 12, 3))], [(3, occ.addCone(0, 0, 4, 0, 0, tip, 3, 0))])
+
+        r = self.layered(rod, name="Rod", size=1.0, skins=[layer_skin(depth=0.5)])
+        self.assert_layered(r)
+
+    def test_layered_two_boxes_touching(self):
+        # Bar (MAT_ID 1) and a second box (MAT_ID 3) sharing the face y = 5, both with layers: it is real for both
+        write_box(self.geo("vol_3.brep"), -10, 5, -3, 20, 10, 6)
+        second = self.vol(3, "Bar2", "vol_3.brep", size=1.0)
+        skins = [layer_skin(mat_ids=(1, 3), depth=0.5)]
+        r = self.layered(lambda occ: occ.addBox(-10, -5, -3, 20, 10, 6), "Bar", 1.0, skins=skins, volumes=[second])
+        for m in (1, 3):
+            self.assertEqual(set(self.element_counts(m)), {"Prism 6", "Tetrahedron 4"}, m)
+        self.assertEqual(inner_free_faces(self.BOX), [])
+        self.assertEqual(len(self.built(r)), 2)
+
+    def test_layered_box_on_the_boundary(self):
+        # test_layered_box_in_air's box with its face x = -10 on the air box's face: that face is a cut
+        box = (-10, -20, -20, 30, 40, 40)
+        r = self.layered(lambda occ: occ.addBox(-10, -5, -3, 20, 10, 6), "Bar", 1.0, box, skins=[layer_skin(depth=0.5)])
+        self.assertEqual(set(self.element_counts(1)), {"Prism 6", "Tetrahedron 4"})
+        self.assertEqual(inner_free_faces(box), [])
+        self.assertEqual(len(self.built(r)), 1)
+        quads, tris = faces_of(1, lambda p: abs(p[0] + 10) < 1e-9)
+        self.assertGreater(len(quads), 0)
+        self.assertGreater(len(tris), 0)
+
+    def test_layered_thin_plate_falls_back(self):
+        # a plate 2 thick under layers 3 deep (δ 1.5, LayerDepth 2): they fold, or the core cannot be filled
+        r = self.layered(
+            lambda occ: occ.addBox(-10, -5, -1, 20, 10, 2), name="Plate", size=1.0, skins=[layer_skin(depth=1.5)]
+        )
+        self.assertTrue(any(text in r.stderr for text in self.FOLD_OR_CORE), r.stderr)
+        self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+
+    def test_layered_wedge_falls_back(self):
+        r = self.layered(lambda occ: add_wedge(occ, 25), name="Wedge", size=1.0, skins=[layer_skin(depth=0.5)])
+        self.assertIn("Skin Layer Skin: MAT_ID 1 " + mesher_module("layerrules").REASONS["sharp"], r.stderr)
+        self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+
+    def test_layered_slot_falls_back(self):
+        # a slot 2 wide and 3 deep across the block's top: its corners fold at this depth (no rule refuses it)
+        def slotted(occ):
+            occ.cut([(3, occ.addBox(-10, -5, -3, 20, 10, 6))], [(3, occ.addBox(-1, -6, 0, 2, 12, 4))])
+
+        r = self.layered(slotted, name="Block", size=1.0, skins=[layer_skin(depth=0.5)])
+        self.assertTrue(any(text in r.stderr for text in self.FOLD_OR_CORE), r.stderr)
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
 
     # ---- the size along the surface ("along" on a Skin Layer with prism layers): long, flat prisms (3D)
@@ -3121,15 +3211,15 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(group_cells(os.path.join(self.dir, "pre_geom.msh"), 1), today)
         self.assertNotIn("meshed again", r.stderr)
 
-    def test_along_ignored_on_block(self):
-        # a box has sharp edges: no prism layers, and its graded tetrahedra keep today's sizes
+    def test_along_ignored_on_sharp_wedge(self):
+        # a wedge of 25 degrees has an edge too sharp for the layers: none, and its graded tetrahedra keep today's sizes
         def block(occ):
-            occ.addBox(-3, -3, -3, 6, 6, 6)
+            add_wedge(occ, 25)
 
         self.along_layered(block, 0, name="Block")
         today = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)
         r, counts, _, _ = self.along_layered(block, 2.0, name="Block")
-        self.assertIn("Skin Layer Skin: MAT_ID 1 has a sharp edge on its surface", r.stderr)
+        self.assertIn("Skin Layer Skin: MAT_ID 1 " + mesher_module("layerrules").REASONS["sharp"], r.stderr)
         self.assertNotIn("meshed again", r.stderr)
         self.assertEqual(set(counts), {"Tetrahedron 4"})
         self.assertEqual(group_cells(os.path.join(self.dir, "pre_geom.msh"), 1), today)
@@ -3164,10 +3254,10 @@ class LayerTest(unittest.TestCase):
         self.assertGreater(worst, 0)
 
     def test_along_two_volumes_all_or_nothing(self):
-        # one MAT_ID of a sphere and a box: the box fails the checks, so the sphere gets no long size either
+        # one MAT_ID of a sphere and a sharp wedge: the wedge fails the checks, so the sphere gets no long size either
         def pair(occ):
             occ.addSphere(-5, 0, 0, 3)
-            occ.addBox(3, -2, -2, 4, 4, 4)
+            occ.translate([(3, add_wedge(occ, 25, 8.0, 4.0))], 3, -2, -2)
 
         self.along_layered(pair, 0, name="Pair")
         today = group_cells(os.path.join(self.dir, "pre_geom.msh"), 1)

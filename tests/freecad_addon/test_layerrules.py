@@ -36,3 +36,22 @@ def test_mitre_patch_inside_a_face_has_residual_half():
 def test_layerrules_imports_no_gmsh_and_no_freecad():
     src = open(layerrules.__file__).read()
     assert "import gmsh" not in src and "FreeCAD" not in src
+
+
+def test_material_angle():
+    z, x = np.array([0.0, 0, 1]), np.array([1.0, 0, 0])
+    assert layerrules.material_angle(z, x, np.array([-1.0, 0, 0])) == pytest.approx(90)  # a box edge
+    assert layerrules.material_angle(z, x, np.array([1.0, 0, 0])) == pytest.approx(270)  # an inner edge
+    assert layerrules.material_angle(z, -x, np.array([1.0, 0, 0])) == pytest.approx(90)  # the box edge mirrored
+    assert layerrules.material_angle(z, z, np.array([1.0, 0, 0])) == pytest.approx(180)
+    a = np.radians(25)  # the sharp edge of an extruded wedge of 25 degrees: its faces y = 0 and the slanted one
+    slanted = np.array([-np.sin(a), np.cos(a), 0])
+    assert layerrules.material_angle(np.array([0.0, -1, 0]), slanted, x) == pytest.approx(25)
+
+
+def test_reasons_take_the_limits():
+    assert set(layerrules.REASONS) == {"sharp", "tip", "corner", "cut", "shared", "periodic"}
+    assert f"{layerrules.SHARP_DEG}°" in layerrules.REASONS["sharp"]
+    assert f"{layerrules.TIP_DEG}°" in layerrules.REASONS["tip"]
+    assert f"{layerrules.CUT_DEG}°" in layerrules.REASONS["cut"]
+    assert (layerrules.SHARP_DEG, layerrules.TIP_DEG, layerrules.CUT_DEG) == (30, 80, 30)

@@ -338,8 +338,6 @@ def build(X, tris, D, rims, heights, size_in, size_out, seams=()):
     return Layered(np.vstack(coords), where, prisms, tets + L * n, faces)
 
 
-SMOOTH = math.cos(math.radians(15))  # two real faces meet with their normals turning by at most 15 degrees
-SQUARE = 0.5  # a real face meets a cut within 30 degrees of square: |real normal . cut normal| at most this
 SAMPLES = 7  # the points along a curve where the normals are compared
 
 
@@ -374,9 +372,11 @@ def _curves(face):
 
 
 def _normals_at(face, sign, xyz):
-    """The outward unit normals (k, 3) of face (sign from _signs) at the points xyz (k, 3) on it."""
+    """The outward unit normals (k, 3) of face (sign from _signs) at the points xyz (k, 3) on it; nan where it has none
+    (a cone's apex)."""
     uv = gmsh.model.getParametrization(2, face, np.asarray(xyz, dtype=float).ravel().tolist())
-    return sign * _unit(np.reshape(gmsh.model.getNormal(face, uv), (-1, 3)))
+    with np.errstate(invalid="ignore", divide="ignore"):  # gmsh gives a zero normal at an apex
+        return sign * _unit(np.reshape(gmsh.model.getNormal(face, uv), (-1, 3)))
 
 
 def _along(curve):
@@ -408,20 +408,53 @@ def _layer_faces(vol, cut_against, images, extra, bare=False):
     return real, [f for f in signs if f not in real], signs
 
 
+def _into(face, sign, curve, xyz):
+    """Unit vectors (k, 3) in face's plane at the points xyz (k, 3) of its curve, square to the curve and pointing into
+    the face (sign from _signs)."""
+    lo, hi = (b[0] for b in gmsh.model.getParametrizationBounds(1, curve))
+    along = _unit(np.reshape(gmsh.model.getDerivative(1, curve, np.linspace(lo, hi, len(xyz)).tolist()), (-1, 3)))
+    into = _unit(np.cross(along, _normals_at(face, sign, xyz)))
+    # the side the face is on, from the middle point: the cross product turns the same way all along the curve
+    k = len(xyz) // 2
+    size = np.linalg.norm(np.ptp(np.reshape(gmsh.model.getBoundingBox(2, face), (2, 3)), axis=0))
+    for s in (1, -1):
+        p = xyz[k] + s * 1e-4 * size * into[k]
+        if gmsh.model.isInside(2, face, list(gmsh.model.getParametrization(2, face, p.tolist())), parametric=True):
+            return s * into
+    return into
+
+
+def _tip(face, sign):
+    """The full angle in degrees at the apex of the conical face, None when it has none (an apex: a point of the face
+    where it has no normal). Measured from two of its generatrices: tan(half angle) = |g1 - g2| / |n1 - n2|, g the
+    unit vectors from the apex, n the normals."""
+    if gmsh.model.getType(2, face) != "Cone":
+        return None
+    points = gmsh.model.getBoundary([(2, face)], combined=False, oriented=False, recursive=True)
+    xyz = np.reshape([gmsh.model.getValue(0, p, []) for _, p in points], (-1, 3))
+    apex = [x for x, n in zip(xyz, _normals_at(face, sign, xyz)) if not np.isfinite(n).all()]
+    if not apex:
+        return None
+    lo, hi = gmsh.model.getParametrizationBounds(2, face)
+    uv = [(u, v) for u in np.linspace(lo[0], hi[0], 9)[1:-1] for v in np.linspace(lo[1], hi[1], 5)[1:-1]]
+    uv = [x for x in uv if gmsh.model.isInside(2, face, list(x), parametric=True)]
+    P = np.reshape(gmsh.model.getValue(2, face, np.ravel(uv).tolist()), (-1, 3))
+    g = _unit(P - apex[0])
+    n = sign * _unit(np.reshape(gmsh.model.getNormal(face, np.ravel(uv).tolist()), (-1, 3)))
+    a, b = np.unravel_index(np.argmax(np.linalg.norm(n[:, None] - n[None], axis=2)), (len(n), len(n)))
+    return 2 * math.degrees(math.atan2(np.linalg.norm(g[a] - g[b]), np.linalg.norm(n[a] - n[b])))
+
+
 def _check(real, cuts, signs):
-    """(why, rim_face): why is None when the body is smooth and its cuts flat and square (spec 6), else "sharp" or
-    "cut"; rim_face: {curve of a cut face: the real face beside it}."""
+    """(why, rim_face): why None when the layers can be made (spec 6), else the first reason found, in this order:
+    "cut" (a cut face not flat, meeting a real face more than CUT_DEG off square, with a curve no real face is beside,
+    or a rim node on two cut faces), "sharp" (two real faces with less than SHARP_DEG of material at an edge), "tip"
+    (a cone's apex under TIP_DEG), "corner" (a vertex whose mitre has a residual above RESIDUAL); the limits are
+    layerrules'. rim_face: {curve of a cut face: the real face beside it}."""
     rim_face, faces_of = {}, {}
     for f in real + cuts:
         for c in _curves(f):
             faces_of.setdefault(c, []).append(f)
-    for c, faces in faces_of.items():
-        mine = [f for f in dict.fromkeys(faces) if f in real]
-        if len(mine) == 2:  # between two real faces: smooth along the curve
-            xyz = _along(c)
-            a, b = (_normals_at(f, signs[f], xyz) for f in mine)
-            if (np.einsum("ij,ij->i", a, b) < SMOOTH).any():
-                return "sharp", rim_face
     corners = {}
     for cut in cuts:
         if not _planar(cut):
@@ -431,13 +464,38 @@ def _check(real, cuts, signs):
             if not beside:  # every curve of a cut face is shared with a real face
                 return "cut", rim_face
             xyz = _along(c)
-            square = np.einsum("ij,ij->i", _normals_at(beside[0], signs[beside[0]], xyz), _normals_at(cut, 1, xyz))
-            if (np.abs(square) > SQUARE).any():
+            cos = np.abs(np.einsum("ij,ij->i", _normals_at(beside[0], signs[beside[0]], xyz), _normals_at(cut, 1, xyz)))
+            # within CUT_DEG of square: a cut 45 degrees off square folded its layers (test_layered_slanted_cut)
+            if (np.degrees(np.arccos(np.clip(cos, 0, 1))) < 90 - layerrules.CUT_DEG).any():
                 return "cut", rim_face
             rim_face[c] = beside[0]
         for _, p in gmsh.model.getBoundary([(2, cut)], combined=False, oriented=False, recursive=True):
             if corners.setdefault(p, cut) != cut:  # a rim node on two cut faces
                 return "cut", rim_face
+    for c, faces in faces_of.items():
+        mine = [f for f in dict.fromkeys(faces) if f in real]
+        if len(mine) == 2:  # an edge between two real faces
+            xyz = _along(c)
+            a, b = (_normals_at(f, signs[f], xyz) for f in mine)
+            into = _into(mine[0], signs[mine[0]], c, xyz)
+            if any(layerrules.material_angle(*row) < layerrules.SHARP_DEG for row in zip(a, b, into)):
+                return "sharp", rim_face
+    for f in real:
+        angle = _tip(f, signs[f])
+        if angle is not None and angle < layerrules.TIP_DEG:
+            return "tip", rim_face
+    at = {}
+    for f in real + cuts:
+        for _, p in gmsh.model.getBoundary([(2, f)], combined=False, oriented=False, recursive=True):
+            at.setdefault(p, []).append(f)
+    for p, faces in at.items():
+        if not any(f in real for f in faces):
+            continue
+        xyz = np.reshape(gmsh.model.getValue(0, p, []), (1, 3))
+        rows = [(_normals_at(f, signs[f], xyz)[0], 1.0 if f in real else 0.0) for f in dict.fromkeys(faces)]
+        rows = [(n, b) for n, b in rows if np.isfinite(n).all()]
+        if rows and layerrules.mitre([n for n, _ in rows], [b for _, b in rows])[1] > layerrules.RESIDUAL:
+            return "corner", rim_face
     return None, rim_face
 
 
@@ -584,12 +642,74 @@ def _spread_over_face(D, face, i, normals, inside, tags):
     D[i[inside]] = n + s - np.einsum("ij,ij->i", s, n)[:, None] * n
 
 
-def directions(tags, X, real, cuts, signs):
+REENTRANT = 190  # degrees: a vertex whose face's triangles add up to more than this is a reentrant corner of it
+BLEND = 2.0  # the radius of a vertex's blend: this x the layers' depth x the sideways part of its direction
+NEAREST = 6  # the nodes of a face next to a vertex that its sideways part is measured against
+
+
+def _corner_angle(T, X, v):
+    """The degrees that the triangles T (k, 3) (a face's, indexing X) make at their node v."""
+    total = 0.0
+    for t in T[(T == v).any(axis=1)]:
+        a, b = (X[k] - X[v] for k in t if k != v)
+        total += math.degrees(math.acos(np.clip(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)), -1, 1)))
+    return total
+
+
+def _blend_radius(D, face, i, normals, tags, X, v, point, depth):
+    """The radius of the blend around v (a node of face, at the CAD point point): BLEND x depth x the largest sideways
+    part of D[v] against the face's normals at its NEAREST nodes, at most half the distance to the nearest node of a
+    curve of the face that does not pass through the point."""
+    others = np.flatnonzero((i != v) & np.isfinite(normals).all(axis=1))
+    near = others[np.argsort(np.linalg.norm(X[i[others]] - X[v], axis=1))[:NEAREST]]
+    n = normals[near]
+    rho = BLEND * depth * float(np.linalg.norm(D[v] - (n @ D[v])[:, None] * n, axis=1).max(initial=0.0))
+    through = {int(c) for c in gmsh.model.getAdjacencies(0, point)[0]}
+    far = [c for c in _curves(face) if c not in through]
+    if far:
+        t = np.concatenate([gmsh.model.mesh.getNodes(1, c, includeBoundary=True)[0] for c in far]).astype(np.int64)
+        j = np.searchsorted(tags, t)
+        rho = min(rho, 0.5 * float(np.linalg.norm(X[j] - X[v], axis=1).min(initial=np.inf)))
+    return rho
+
+
+def _blend_face(D, face, i, normals, apex, movable, tags, X, vertex, depth):
+    """Blend the directions of the face's nodes near its apexes and reentrant corners (spec 5.2, step 3): each movable
+    node (i, normals from _face_nodes; apex (k,) True where the face had no normal; movable (k,) the nodes that may
+    move) within rho of such a vertex (_blend_radius) takes w * D[vertex] + (1 - w) * D[node], w = 1 - distance / rho
+    (the largest w where two vertices reach it), then its normal part is set to 1 again."""
+    T = None
+    w_best, d_best = np.zeros(len(i)), np.zeros((len(i), 3))
+    for pos in np.flatnonzero(np.isin(i, list(vertex))):
+        v = i[pos]
+        if not apex[pos]:
+            if np.linalg.norm(D[v] - normals[pos]) <= 1e-3:  # a smooth point: no corner
+                continue
+            if T is None:
+                T = np.searchsorted(tags, np.asarray(gmsh.model.mesh.getElementsByType(2, face)[1], dtype=np.int64))
+                T = T.reshape(-1, 3)
+            if _corner_angle(T, X, v) <= REENTRANT:
+                continue
+        rho = _blend_radius(D, face, i, normals, tags, X, v, vertex[v], depth)
+        if rho <= 0:
+            continue
+        w = np.clip(1 - np.linalg.norm(X[i] - X[v], axis=1) / rho, 0, 1) * movable
+        better = w > w_best
+        w_best[better], d_best[better] = w[better], D[v]
+    k = w_best > 0
+    if k.any():
+        n = normals[k]
+        d = w_best[k, None] * d_best[k] + (1 - w_best[k, None]) * D[i[k]]
+        D[i[k]] = d + (1 - np.einsum("ij,ij->i", n, d))[:, None] * n
+
+
+def directions(tags, X, real, cuts, signs, depth):
     """(D, residual): per node of the real surface (tags, X from _surface) the direction D (n, 3), not a unit vector,
     that moves it to depth 1 under each real face at it and keeps it in each cut face at it: the mitre of the faces'
     outward CAD normals (layerrules.mitre, residual (n,) its residual), an apex's from the nodes around it; then the
     sideways part spread, along each curve of the real faces from its end points and over each real face from its
-    boundary (spec 5.1, 5.2)."""
+    boundary, and blended near an apex or a reentrant corner over a radius that grows with depth, the layers' total
+    depth (spec 5.1, 5.2)."""
     n = len(tags)
     nodes = _face_nodes(real + cuts, signs, tags, X)
     vertex = _vertices(tags)
@@ -598,13 +718,21 @@ def directions(tags, X, real, cuts, signs):
     D, residual = np.zeros((n, 3)), np.zeros(n)
     for k, (A, b) in enumerate(rows):
         D[k], residual[k] = layerrules.mitre(A, b)
+    apex = {}
     for f in real:  # an apex's normal for the spreading: its direction's
         i, normals, _ = nodes[f]
-        nan = ~np.isfinite(normals).all(axis=1)
-        normals[nan] = _unit(D[i[nan]])
+        apex[f] = ~np.isfinite(normals).all(axis=1)
+        normals[apex[f]] = _unit(D[i[apex[f]]])
     _spread_along_curves(D, tags, X, real, vertex)
     for f in real:
         _spread_over_face(D, f, *nodes[f], tags)
+    # a node may move in the blend inside its face, or on a curve of no other face (a cone's seam) and no CAD point
+    faces_at = np.bincount(np.concatenate([i for i, _, _ in nodes.values()]), minlength=n)
+    point_of = {j: p for p, j in vertex.items()}
+    corner = np.isin(np.arange(n), list(point_of))
+    for f in real:
+        i, normals, inside = nodes[f]
+        _blend_face(D, f, i, normals, apex[f], inside | ((faces_at[i] == 1) & ~corner[i]), tags, X, point_of, depth)
     return D, residual
 
 
@@ -691,12 +819,12 @@ def _layer_add(job, entry, m, vol, faces, hidden, size_out):
         seams = [s for s in job["layer_seams"] if s[0] in cuts]
         try:
             tags, X, tris = _surface(real, signs)
+            hs = heights(entry["depth"], entry["per_depth"], entry["layer"], entry.get("ratio", RATIO))
             try:
-                D, _ = directions(tags, X, real, cuts, signs)
+                D, _ = directions(tags, X, real, cuts, signs, hs[-1])
             except Exception as exc:  # a gmsh error or a failed solve: graded tetrahedra, as when the core fails
                 raise LayerFailed("core", str(exc)) from exc
             rims = _rims(cuts, tags)
-            hs = heights(entry["depth"], entry["per_depth"], entry["layer"], entry.get("ratio", RATIO))
             layered = build(X, tris, D, rims, hs, None, size_out, seams)
             _inward(vol, layered, len(X), len(hs))
         except LayerFailed as failed:
@@ -769,7 +897,7 @@ def _layer_mats(job, body_vols, skin_faces):
 def layer_candidates(job, body_vols, skin_faces=None):
     """{MAT_ID: its volumes with a real surface} of the MAT_IDs that apply_layers would give prism layers in every
     such volume, as far as is known before the periodic setup (_layer_mats: not swept, structured or recombined;
-    smooth, the cuts flat and square). For mesher.build's size along the surface; no notes, nothing written to job."""
+    passing _check). For mesher.build's size along the surface; no notes, nothing written to job."""
     out = {}
     for _, m, vols in _layer_mats(job, body_vols, skin_faces):
         if vols and all(why is None for _, _, why, _ in vols):
@@ -780,8 +908,8 @@ def layer_candidates(job, body_vols, skin_faces=None):
 def apply_layers(job, body_vols, sizes, skin_faces=None):
     """3D prism layers in the skins with "quads" (job["skin"] entries), at the end of mesher.build: the first such skin
     in job order makes them per MAT_ID (not swept, structured or recombined), each volume of it on its own. A volume
-    that is not smooth, whose cuts are not flat and square (spec 6) or that a periodic boundary cuts keeps the graded
-    tetrahedra, with a note.
+    that _check refuses (spec 6) or that a periodic boundary cuts keeps the graded tetrahedra, with a note
+    (layerrules.REASONS).
     body_vols: {MAT_ID: final tags}; sizes: {MAT_ID: size}; skin_faces: {(index of the skin entry, MAT_ID): {dim:
     [final tags]}}, a cell's faces toward the free side. job gets "layer_tags" (the volumes), "layer_hidden" (each
     volume and its cut faces, which meshcommon.generate hides), "layer_seams" (seam pairs of cells, filled by
@@ -803,11 +931,7 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
             if why:
                 if why not in noted:
                     noted.add(why)
-                    what = {
-                        "sharp": "has a sharp edge on its surface",
-                        "cut": "is cut by a curved face or at a slant",
-                        "periodic": "is cut by a periodic boundary",
-                    }[why]
+                    what = layerrules.REASONS[why]
                     _note(f"Skin Layer {e['name']}: MAT_ID {m} {what}; graded tetrahedra instead of prism layers")
                 continue
             hidden = [(3, vol)] + [(2, c) for c in faces[1]]

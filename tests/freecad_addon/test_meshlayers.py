@@ -2,6 +2,7 @@
 module). Run from the repo root: pixi run -e addon pytest tests/freecad_addon/test_meshlayers.py"""
 
 import json
+import math
 import os
 import sys
 
@@ -13,6 +14,7 @@ from .test_mesher import MESHER
 
 sys.path.insert(0, os.path.dirname(MESHER))  # meshlayers imports its neighbours by bare name, as in the mesher process
 import meshlayers  # noqa: E402 - needs the path above
+import layerrules  # noqa: E402 - needs the path above
 
 PRISM_FACES = ((0, 1, 2), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5))
 TET_FACES = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
@@ -88,13 +90,13 @@ def test_the_readout_is_what_the_prism_layers_are(per_depth, layer, ratio):
 
 def test_directions_on_a_sphere_are_the_normals(session):
     tags, X, tris, real, cuts, signs, _ = layer_input(lambda: gmsh.model.occ.addSphere(0, 0, 0, 5), 1.0)
-    D, resid = meshlayers.directions(tags, X, real, cuts, signs)
+    D, resid = meshlayers.directions(tags, X, real, cuts, signs, 1.0)
     assert np.allclose(D, X / 5, atol=1e-6) and resid.max() < 1e-9
 
 
 def test_directions_on_a_box(session):
     tags, X, tris, real, cuts, signs, _ = layer_input(lambda: gmsh.model.occ.addBox(0, 0, 0, 20, 10, 6), 1.0)
-    D, resid = meshlayers.directions(tags, X, real, cuts, signs)
+    D, resid = meshlayers.directions(tags, X, real, cuts, signs, 1.0)
     corner = np.flatnonzero(np.all(np.isclose(X, 0), axis=1))[0]
     assert D[corner] == pytest.approx([-1, -1, -1]) and resid.max() < 1e-9
     centre = np.argmin(np.linalg.norm(X - [10, 5, 6], axis=1))  # the middle of the top face
@@ -113,7 +115,7 @@ def test_coplanar_split_face_is_smooth(session):
         return [t for d, t in out if d == 3][0]
 
     tags, X, tris, real, cuts, signs, _ = layer_input(make, 1.0)
-    D, resid = meshlayers.directions(tags, X, real, cuts, signs)
+    D, resid = meshlayers.directions(tags, X, real, cuts, signs, 1.0)
     seam = np.flatnonzero(np.isclose(X[:, 0], 10) & np.isclose(X[:, 2], 6) & (X[:, 1] > 3) & (X[:, 1] < 7))
     assert len(seam) and np.allclose(D[seam][:, 2], 1) and np.abs(D[seam][:, 0]).max() < 0.2
 
@@ -124,19 +126,19 @@ def test_spreading_is_cheap_on_a_fine_face(session):
     tags, X, tris, real, cuts, signs, _ = layer_input(lambda: gmsh.model.occ.addBox(0, 0, 0, 100, 100, 5), 0.7)
     assert len(X) > 40000
     start = time.perf_counter()
-    meshlayers.directions(tags, X, real, cuts, signs)
+    meshlayers.directions(tags, X, real, cuts, signs, 1.0)
     assert time.perf_counter() - start < 20
 
 
-def layer_directions(make, size, cut=lambda face: False):
-    """layer_input(make, size, cut) less real and signs, with the directions D and the rims of the cuts: tags, X,
-    tris, D, rims (the {cut face: Rim} of build)."""
+def layer_directions(make, size, depth, cut=lambda face: False):
+    """layer_input(make, size, cut) less real and signs, with the directions D for layers depth deep in all and the
+    rims of the cuts: tags, X, tris, D, rims (the {cut face: Rim} of build)."""
     tags, X, tris, real, cuts, signs, _ = layer_input(make, size, cut)
-    return tags, X, tris, meshlayers.directions(tags, X, real, cuts, signs)[0], meshlayers._rims(cuts, tags)
+    return tags, X, tris, meshlayers.directions(tags, X, real, cuts, signs, depth)[0], meshlayers._rims(cuts, tags)
 
 
 def test_sphere_layers(session):
-    _, X, tris, D, _ = layer_directions(lambda: gmsh.model.occ.addSphere(0, 0, 0, 5), 1.0)
+    _, X, tris, D, _ = layer_directions(lambda: gmsh.model.occ.addSphere(0, 0, 0, 5), 1.0, 2.0)
     layered = meshlayers.build(X, tris, D, {}, meshlayers.heights(1, 2, 2), 1.0, 3.0)
     assert len(layered.prisms) == 3 * len(tris)
     P = all_nodes(X, layered)
@@ -156,14 +158,14 @@ def test_folded_counts_inside_out_prisms():
 
 
 def test_rounded_busbar_layers(session):
-    _, X, tris, D, _ = layer_directions(fillet_box(20, 10, 8, 3), 1.0)
+    _, X, tris, D, _ = layer_directions(fillet_box(20, 10, 8, 3), 1.0, 2.0)
     layered = meshlayers.build(X, tris, D, {}, meshlayers.heights(1, 2, 2), 1.0, 3.0)
     assert len(layered.prisms) == 3 * len(tris)
     assert len(layered.tets) > 0
 
 
 def test_thin_strip_folds(session):
-    _, X, tris, D, _ = layer_directions(fillet_box(20, 8, 5, 2.4), 1.0)
+    _, X, tris, D, _ = layer_directions(fillet_box(20, 8, 5, 2.4), 1.0, 3.0)
     with pytest.raises(meshlayers.LayerFailed) as failed:  # 3 deep in a strip 5 thick (at 2 it is valid: r 2.4 > 2)
         meshlayers.build(X, tris, D, {}, meshlayers.heights(1, 2, 3), 1.0, 3.0)
     assert failed.value.kind in ("fold", "core")
@@ -177,7 +179,7 @@ def test_wire_with_cut_ends(session):
         com = gmsh.model.occ.getCenterOfMass(2, face)
         return abs(abs(com[0]) - 5) < 1e-9
 
-    _, X, tris, D, rims = layer_directions(make, 0.2, is_cut)
+    _, X, tris, D, rims = layer_directions(make, 0.2, 0.4, is_cut)
     assert len(rims) == 2
     layered = meshlayers.build(X, tris, D, rims, meshlayers.heights(0.2, 2, 2), 0.2, 0.5)
     assert len(layered.prisms) == 3 * len(tris)
@@ -213,7 +215,7 @@ def test_seam_cap_moved(session):
         com = gmsh.model.occ.getCenterOfMass(2, face)
         return abs(com[0]) < 1e-9 or abs(com[1]) < 1e-9
 
-    _, X, tris, D, rims = layer_directions(make, 0.3, is_cut)
+    _, X, tris, D, rims = layer_directions(make, 0.3, 0.4, is_cut)
     assert len(rims) == 2
     by_plane = {"x0" if abs(X[rim.edges[0, 0], 0]) < 1e-9 else "y0": face for face, rim in rims.items()}
     master, slave = by_plane["y0"], by_plane["x0"]  # the y = 0 face turned by 90 degrees about z is the x = 0 face
@@ -428,3 +430,195 @@ def test_seams_that_do_not_match_say_so(tmp_path, monkeypatch, capsys):
     assert "meets a copy of another cell" not in err
     for c in range(4):
         assert element_types(str(tmp_path / "pre_geom.msh"), 5 + c) == {"Tetrahedron 4"}
+
+
+# ---- cornered bodies (the parallel-layers spikes' bodies): at the real mesher's ratio, the layer two surface triangles
+# deep (heights(0.5, 2, 2): 1.0 deep in all, on triangles of 0.5)
+
+SIZE = 0.5
+HEIGHTS = meshlayers.heights(0.5, 2, 2)
+R, LEN = 3.0, 12.0  # the rods along z, their tips above z = LEN
+
+
+def box():
+    return gmsh.model.occ.addBox(0, 0, 0, 20, 10, 6)
+
+
+def lblock():
+    occ = gmsh.model.occ
+    return occ.cut([(3, occ.addBox(0, 0, 0, 20, 20, 6))], [(3, occ.addBox(8, 8, -1, 20, 20, 8))])[0][0][1]
+
+
+def plate_hole():
+    occ = gmsh.model.occ
+    return occ.cut([(3, occ.addBox(0, 0, 0, 30, 20, 5))], [(3, occ.addCylinder(12, 10, -1, 0, 0, 7, 4))])[0][0][1]
+
+
+def extruded(points, height):
+    """The prism of the plane polygon points ((x, y) each) extruded along z by height."""
+    occ = gmsh.model.occ
+    p = [occ.addPoint(x, y, 0) for x, y in points]
+    lines = [occ.addLine(p[k], p[(k + 1) % len(p)]) for k in range(len(p))]
+    out = occ.extrude([(2, occ.addPlaneSurface([occ.addCurveLoop(lines)]))], 0, 0, height)
+    return [t for d, t in out if d == 3][0]
+
+
+def hex_prism():
+    return extruded([(8 * math.cos(math.pi * k / 3), 8 * math.sin(math.pi * k / 3)) for k in range(6)], 8)
+
+
+def wedge(angle):
+    """A wedge with angle degrees of material at its sharp edge, sides 20, 8 high."""
+
+    def make():
+        a = math.radians(angle)
+        return extruded([(0, 0), (20, 0), (20 * math.cos(a), 20 * math.sin(a))], 8)
+
+    make.__name__ = f"wedge({angle})"
+    return make
+
+
+def rod():
+    return gmsh.model.occ.addCylinder(0, 0, 0, 0, 0, LEN, R)
+
+
+def fused(a, b):
+    return gmsh.model.occ.fuse([(3, a)], [(3, b)])[0][0][1]
+
+
+def flat_rod():
+    return rod()
+
+
+def chamfered_rod():
+    return fused(rod(), gmsh.model.occ.addCone(0, 0, LEN, 0, 0, 1.5, R, R - 1.5))
+
+
+def sphere_rod():
+    return fused(rod(), gmsh.model.occ.addSphere(0, 0, LEN, R))
+
+
+def cone_rod(full_angle):
+    """The rod with a cone tip of full_angle degrees."""
+
+    def make():
+        height = R / math.tan(math.radians(full_angle / 2))
+        return fused(rod(), gmsh.model.occ.addCone(0, 0, LEN, 0, 0, height, R, 0))
+
+    make.__name__ = f"cone_rod({full_angle})"
+    return make
+
+
+def pyramid_rod(tip, apex=(0.0, 0.0)):
+    """A square rod (corners at radius R) with a pyramid tip tip high, its apex at apex (x, y)."""
+
+    def make():
+        occ = gmsh.model.occ
+        ang = [math.pi / 4 + math.pi * k / 2 for k in range(4)]
+        corners = [(R * math.cos(a), R * math.sin(a)) for a in ang]
+        pts = [(x, y, 0.0) for x, y in corners] + [(x, y, LEN) for x, y in corners] + [(*apex, LEN + tip)]
+        p = [occ.addPoint(*xyz) for xyz in pts]
+        lines = {}
+
+        def line(a, b):
+            key = (min(a, b), max(a, b))
+            if key not in lines:
+                lines[key] = occ.addLine(p[key[0]], p[key[1]])
+            return lines[key]
+
+        faces = [[0, 1, 2, 3]] + [[k, (k + 1) % 4, 4 + (k + 1) % 4, 4 + k] for k in range(4)]
+        faces += [[4 + k, 4 + (k + 1) % 4, 8] for k in range(4)]
+        loops = [occ.addCurveLoop([line(f[k], f[(k + 1) % len(f)]) for k in range(len(f))]) for f in faces]
+        return occ.addVolume([occ.addSurfaceLoop([occ.addPlaneSurface([lp]) for lp in loops])])
+
+    make.__name__ = f"pyramid_rod({tip})"
+    return make
+
+
+square_pyramid_rod = pyramid_rod(3.0)
+sharp_pyramid_rod = pyramid_rod(8.0)
+
+
+def box_patch():
+    """A box whose top face carries a 4 x 4 patch (a terminal's contact): the patch is a cut inside a real face."""
+    occ = gmsh.model.occ
+    out, _ = occ.fragment([(3, occ.addBox(0, 0, 0, 20, 10, 6))], [(2, occ.addRectangle(8, 3, 6, 4, 4))])
+    return [t for d, t in out if d == 3][0]
+
+
+def is_patch(face):
+    return abs(gmsh.model.occ.getMass(2, face) - 16.0) < 1e-6
+
+
+def build_on(make, size, cut=lambda face: False):
+    """make's body as apply_layers sees it, at surface size size: _check, then, unless it refuses, the layers of
+    HEIGHTS and the core. Returns (why, layered or None, X, tris, vol)."""
+    tags, X, tris, real, cuts, signs, vol = layer_input(make, size, cut)
+    why = meshlayers._check(real, cuts, signs)[0]
+    if why:
+        return why, None, X, tris, vol
+    D, _ = meshlayers.directions(tags, X, real, cuts, signs, HEIGHTS[-1])
+    return None, meshlayers.build(X, tris, D, meshlayers._rims(cuts, tags), HEIGHTS, None, 2.0), X, tris, vol
+
+
+def prism_volumes(P, prisms):
+    """The volume of each prism (bottom 0 1 2, top 3 4 5) as three tetrahedra."""
+    return sum(np.abs(signed_volumes(P, prisms[:, list(t)])) for t in ((0, 1, 2, 5), (0, 1, 5, 4), (0, 4, 5, 3)))
+
+
+CORNERED = [
+    box,
+    lblock,
+    plate_hole,
+    hex_prism,
+    flat_rod,
+    chamfered_rod,
+    sphere_rod,
+    cone_rod(120),
+    square_pyramid_rod,
+    sharp_pyramid_rod,
+]
+
+
+@pytest.mark.parametrize("make", CORNERED, ids=lambda m: m.__name__)
+def test_cornered_bodies_get_layers(session, make):
+    why, layered, X, tris, vol = build_on(make, SIZE)
+    assert why is None
+    assert len(layered.prisms) == len(HEIGHTS) * len(tris)
+    P = all_nodes(X, layered)
+    assert (signed_volumes(P, layered.tets) > 0).all()
+    total = prism_volumes(P, layered.prisms).sum() + signed_volumes(P, layered.tets).sum()
+    assert total == pytest.approx(gmsh.model.occ.getMass(3, vol), rel=0.015)
+
+
+@pytest.mark.parametrize(
+    "make, cut, why", [(wedge(25), None, "sharp"), (cone_rod(60), None, "tip"), (box_patch, is_patch, "cut")]
+)
+def test_refused_bodies(session, make, cut, why):
+    assert build_on(make, SIZE, cut or (lambda face: False))[0] == why
+
+
+def test_corner_with_a_lower_residual(session, monkeypatch):
+    # the square rod with its pyramid apex off the axis: four faces at the apex whose mitre misses them a little
+    monkeypatch.setattr(layerrules, "RESIDUAL", 0.01)
+    assert build_on(pyramid_rod(3.0, (1.0, 0.5)), SIZE)[0] == "corner"
+    monkeypatch.setattr(layerrules, "RESIDUAL", 0.2)
+    assert build_on(pyramid_rod(3.0, (1.0, 0.5)), SIZE)[0] is None
+
+
+@pytest.mark.parametrize("make", [lambda: gmsh.model.occ.addSphere(0, 0, 0, 5), box])
+def test_the_blend_leaves_smooth_and_convex_bodies_alone(session, make):
+    tags, X, tris, real, cuts, signs, _ = layer_input(make, SIZE)
+    deep = meshlayers.directions(tags, X, real, cuts, signs, 1.0)[0]
+    assert np.array_equal(deep, meshlayers.directions(tags, X, real, cuts, signs, 1e-9)[0])
+
+
+def test_the_blend_keeps_the_depth_on_a_cone_tip(session):
+    tags, X, tris, real, cuts, signs, _ = layer_input(cone_rod(120), SIZE)
+    D = meshlayers.directions(tags, X, real, cuts, signs, 1.0)[0]
+    assert not np.array_equal(D, meshlayers.directions(tags, X, real, cuts, signs, 1e-9)[0])  # the blend did act
+    (cone,) = [f for f in real if gmsh.model.getType(2, f) == "Cone"]
+    i, normals, _ = meshlayers._face_nodes([cone], signs, tags, X)[cone]
+    finite = np.isfinite(normals).all(axis=1)
+    assert (~finite).sum() == 1  # the apex: no CAD normal, so its rows are those of the nodes around it
+    assert np.einsum("ij,ij->i", normals[finite], D[i[finite]]) == pytest.approx(1)
