@@ -496,7 +496,7 @@ def _skin_layers(study, included, bodies, r, sections=None):
                     [(b, "")],
                 )
                 continue
-            # a swept closed ring's skin is quad rows in its section (Prism layers ticked), never prism layers
+            # a swept closed ring's skin is quad rows in its section (Parallel layers ticked), never prism layers
             quads = s.QuadLayers and not (three and b.Name in swept)
             kind, fill = ("parallel", "tetrahedra") if three else ("quad", "triangles")
             if quads and b.Name in recombined:
@@ -687,7 +687,7 @@ def _straight_as_lines(face):
 
 def section_ring(study, body, shape, bodies, face, depth, first, known=None):
     """What the section of a swept body gets at its corners, as meshsweep._free decides it, when its skin asks for quad
-    rows (the caller's: Prism layers ticked, not recombined, not structured):
+    rows (the caller's: Parallel layers ticked, not recombined, not structured):
     - "" when its outline has no corner: no turn over 15° between its layer curves, or no layer curve. The quad rows
       of gmsh, which _rows_too_deep checks;
     - None when it has corners and gets the quad-layer ring;
@@ -1570,15 +1570,17 @@ def _surface_3d(study, body, shape, bodies, terminal_cuts=True):
     """[(solid, real faces, cut faces)] for each solid of a 3D body with prism layers, as meshlayers sees them. A face
     is real when it lies on another meshed body (another solid of body too), or inside the Air Region (not on its
     outside); one on a conductor with a Skin Layer of its own and no prism layers (a terminal) is a cut, as no skin is
-    there (terminal_cuts=False: real too, as the mesher's real_boundary has it). For a cell object, its faces toward
-    the other cell objects of its groups and its faces toward the free side (free_faces), as its cell job sees them: a
-    face on a seam or against a copy is a cut. Every other face is a cut."""
+    there (terminal_cuts=False: real too, as the mesher's real_boundary has it). With no Air Region and no Symmetric
+    Groups (the mesher's bare model) a face on no other body is real too. For a cell object, its faces toward the other
+    cell objects of its groups and its faces toward the free side (free_faces), as its cell job sees them: a face on a
+    seam or against a copy is a cut. Every other face is a cut."""
     tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
     outline = None
     airs = objects.air_regions(study)
     mine = [g for g in objects.symmetric_groups(study) if body in g.Cells]
     cells = {c.Name for g in mine for c in g.Cells}
     free = [shape.getElement(n) for g in mine for n in free_faces(study, g, body)]
+    bare = not cells and not airs
     if cells:
         bodies = [o for o in bodies if o.Name in cells]
     elif airs:
@@ -1586,10 +1588,7 @@ def _surface_3d(study, body, shape, bodies, terminal_cuts=True):
             outline = Part.Compound(airshapes.air_shape(airs[0], "3D").Faces)
         except ValueError:  # _air reports it
             pass
-    swept = {b.Name for w in objects.swept_bodies(study) for b, _ in objects.subs_by_body(w)}
-    skins = [(s.QuadLayers, b.Name) for s in objects.skin_layers(study) for b, _ in objects.subs_by_body(s)]
-    layering = {n for quads, n in skins if quads}
-    terminals = {n for _, n in skins} - layering - swept if terminal_cuts else set()
+    terminals = _terminals(study) if terminal_cuts else set()
     box = shape.BoundBox
     box.enlarge(tol)
     others = [(o.Name in terminals, geometry.global_shape(o)) for o in bodies if o.Name != body.Name]
@@ -1601,11 +1600,37 @@ def _surface_3d(study, body, shape, bodies, terminal_cuts=True):
         for f in solid.Faces:
             points = _face_points(f)
             beside = [t for t, o in near if _on(points, o, tol)]
-            inside = outline is not None and not _on(points, outline, tol)
+            inside = bare or (outline is not None and not _on(points, outline, tol))
             mesh_face = any(f.isSame(g) for g in free) or (not all(beside) if beside else inside)
             (real if mesh_face else cuts).append(f)
         out.append((solid, real, cuts))
     return out
+
+
+def _terminals(study):
+    """The names of the bodies with a Skin Layer of their own and no parallel layers, swept bodies left out: the
+    terminals, against which a face of a body with parallel layers is a cut."""
+    swept = {b.Name for w in objects.swept_bodies(study) for b, _ in objects.subs_by_body(w)}
+    skins = [(s.QuadLayers, b.Name) for s in objects.skin_layers(study) for b, _ in objects.subs_by_body(s)]
+    return {n for _, n in skins} - {n for quads, n in skins if quads} - swept
+
+
+def _partly_on_terminal(study, body, solid, bodies):
+    """True when a face of solid (one of body's) lies partly on a terminal (_terminals): more than none and less than
+    all of its area, so the mesher's cut there is a patch inside the face. Not for a cell object, whose job sees no
+    terminal."""
+    if any(body in g.Cells for g in objects.symmetric_groups(study)):
+        return False
+    names = _terminals(study) - {body.Name}
+    box = solid.BoundBox
+    box.enlarge(1e-6 * max(1.0, box.DiagonalLength))
+    near = [s for s in (geometry.global_shape(o) for o in bodies if o.Name in names) if box.intersect(s.BoundBox)]
+    for f in solid.Faces if near else ():
+        for o in near:
+            area = _shared_area(f, o)
+            if 1e-9 * f.Area < area < (1 - 1e-6) * f.Area:
+                return True
+    return False
 
 
 def _face_points(face):
@@ -1621,9 +1646,10 @@ def _normal(face, point):
 
 def _sharp_3d(study, body, shape, bodies, layer):
     """Why a 3D body gets no prism layers (spec 6), a key of layerrules.REASONS, as meshlayers._check decides it, rule
-    for rule and in its order, with layerrules' limits: "cut" when a cut face is not flat, meets a real face more than
-    CUT_DEG off square at one of 7 points along their edge (ends included), or meets another cut on an edge that is no
-    straight line, or between two parallel planes; "shared" when two cuts meet on an edge that lies on another meshed
+    for rule and in its order, with layerrules' limits: "cut" when a face lies partly on a terminal
+    (_partly_on_terminal), a cut face is not flat, meets a real face more than CUT_DEG off square at one of 7 points
+    along their edge (ends included), or meets another cut on an edge that is no straight line, or between two parallel
+    planes; "shared" when two cuts meet on an edge that lies on another meshed
     body (no air: its shape is not cut around the bodies) or another solid of body, or one of them is a seam with a
     copy of the cell object itself (_seam_cuts); "sharp" when two real faces have less than SHARP_DEG of material
     between them at one of 7 points along their edge, ends included (layerrules.material_angle; a point where a normal
@@ -1635,6 +1661,8 @@ def _sharp_3d(study, body, shape, bodies, layer):
     for solid, real, cuts in _surface_3d(study, body, shape, bodies):
         if not real:
             continue  # no real surface: no layers, and nothing to say here
+        if _partly_on_terminal(study, body, solid, bodies):
+            return "cut"
         size = max(1.0, solid.BoundBox.DiagonalLength)
         tol = 1e-6 * size
         faces = solid.Faces

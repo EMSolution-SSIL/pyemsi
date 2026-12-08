@@ -635,8 +635,8 @@ def _free(entry, block, fragmented, options, along=True, ring=True):
     skinring.RingError, any other error: "fit") is noted (_ring_note), and so graded triangles."""
     name, m, skin, size = entry["name"], entry["mat_id"], entry["skin"], float(entry["section_size"])
     faces, real, picks, found = fragmented
-    # quad rows only when asked for ("quads": the Skin Layer's Prism layers checkbox, of the section face's Skin Layer
-    # or of a closed ring's whole-body one, as in 2D); no key: not asked
+    # quad rows only when asked for ("quads": the Skin Layer's Parallel layers checkbox, of the section face's Skin
+    # Layer or of a closed ring's whole-body one, as in 2D); no key: not asked
     asked = bool(skin and real) and skin.get("quads", False)
     quads = asked and _smooth(real, skin["layer"] * skin["depth"])
     cornered = asked and not quads and not entry["recombine"] and not _smooth(real, 0)

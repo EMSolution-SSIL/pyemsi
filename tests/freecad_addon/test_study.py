@@ -3216,7 +3216,7 @@ class StudyTest(unittest.TestCase):
         a = self.box("A")
         item = objects.make_skin_layer(self.study, [(a, "")])
         self.assertFalse(self.skin_texts(item))
-        item.QuadLayers = True  # 3D: prism layers; without an Air Region the box has no real surface
+        item.QuadLayers = True  # 3D: parallel layers; without an Air Region every face of the box is real (bare)
         self.assertFalse([t for t in self.skin_texts(item) if "2D Studies only" in t])
 
     def test_skin_layer_filling_the_body_warns(self):
@@ -3776,6 +3776,34 @@ class StudyTest(unittest.TestCase):
         (problem,) = [p for p in validation.validate(self.study) if p.text.startswith(f"Skin Layer {item.Label}")]
         self.assertEqual(problem.refs, [(body, "")])
 
+    def test_layers_without_air(self):
+        # no Air Region (the mesher's bare model): a face on no other body is real, so the wedge's sharp edge is told
+        body = self.wedge(layerrules.SHARP_DEG - 5)
+        item = self.prism_skin(body)
+        self.assertEqual(self.skin_texts(item), [self.layer_text(item, "Wedge", "sharp")])
+
+    def test_layers_on_a_box_without_air_no_warning(self):
+        item = self.prism_skin(self.box("A"))
+        self.assertFalse([t for t in self.skin_texts(item) if "graded tetrahedra" in t])
+
+    def box_with_terminal(self, terminal):
+        """A body Bar, a box 20 x 10 x 6, with the box terminal (a body with a Skin Layer of its own) on its top, in an
+        Air Region; returns the Skin Layer with parallel layers on Bar."""
+        bar = self.shape_body("Bar", Part.makeBox(20, 10, 6))
+        objects.make_skin_layer(self.study, [(self.shape_body("Terminal", terminal), "")], 1.0)
+        objects.make_air_region(self.study)
+        self.doc.recompute()
+        return self.prism_skin(bar)
+
+    def test_layers_terminal_on_part_of_a_face(self):
+        # a 4 x 4 terminal on part of the top face: the mesher's cut there is a patch inside a real face
+        item = self.box_with_terminal(Part.makeBox(4, 4, 3, App.Vector(8, 3, 6)))
+        self.assertIn(self.layer_text(item, "Bar", "cut"), self.skin_texts(item))
+
+    def test_layers_terminal_on_a_whole_face_no_warning(self):
+        item = self.box_with_terminal(Part.makeBox(20, 10, 3, App.Vector(0, 0, 6)))
+        self.assertFalse([t for t in self.skin_texts(item) if "graded tetrahedra" in t])
+
     def cone_rod(self, angle):
         """A body: a rod R 3 from z = -8 to 4 with a cone tip of full angle degrees on its top."""
         tip = Part.makeCone(3, 0, 3 / math.tan(math.radians(angle / 2)), App.Vector(0, 0, 4))
@@ -3826,6 +3854,7 @@ class StudyTest(unittest.TestCase):
                 Part.makeBox(4, 7, 8, App.Vector(10, 0, -4)),
                 "shared",
             ),
+            ("box with a terminal on part of its top", bar, air, Part.makeBox(4, 4, 3, App.Vector(-2, -2, 3)), "cut"),
         ]
 
     def test_validate_and_mesher_agree_3d(self):
