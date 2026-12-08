@@ -62,7 +62,8 @@ CORE_OPTIONS = {
 
 class LayerFailed(Exception):
     """The layers could not be built: kind "fold" (a prism is inside out), "core" (gmsh could not fill the core;
-    detail is its message) or a key of layerrules.REASONS (_check refused the body once its seams were known)."""
+    detail is its message), "directions" (an error in directions), "error" (any other error while they were built; its
+    message) or a key of layerrules.REASONS (_check refused the body once its seams were known)."""
 
     def __init__(self, kind, detail=""):
         super().__init__(f"{kind}: {detail}")
@@ -367,8 +368,9 @@ def build(X, tris, D, rims, heights, size_in, size_out, seams=(), meets=None):
         # outward, away from the body: the side the triangles at the rim lie on is inside
         P = np.vstack([inner, *(c for c, _ in caps.values()), c_coords])
         normal = np.cross(P[c_tris[:, 1]] - P[c_tris[:, 0]], P[c_tris[:, 2]] - P[c_tris[:, 0]])
-        near = tris[np.isin(tris, rim_nodes).any(axis=1)]
-        inside = np.sign(((X[near].mean(axis=1) - X[rim_nodes].mean(axis=0)) @ plane).sum()) or 1.0
+        near, inside = tris[np.isin(tris, rim_nodes).any(axis=1)], 1.0
+        if len(near):  # none when the cut's whole rim is edges between cuts
+            inside = np.sign(((X[near].mean(axis=1) - X[rim_nodes].mean(axis=0)) @ plane).sum()) or 1.0
         flip = (normal @ plane) * inside > 0
         c_tris[flip] = c_tris[flip][:, ::-1]
         caps[face], starts[face] = (c_coords, c_tris), first
@@ -733,14 +735,18 @@ def _spread_along_curves(D, tags, X, curves, vertex):
         D[i] += ((1 - w) * (D[nodes[0]] @ tan[0]) + w * (D[nodes[-1]] @ tan[-1]))[:, None] * tan[1:-1]
 
 
+def _sums(rows, values, k):
+    """(k, 3): the sum of the rows of values (j, 3) at each index of rows (j,), as np.add.at but faster."""
+    return np.column_stack([np.bincount(rows, weights=values[:, c], minlength=k) for c in range(3)])
+
+
 def _harmonic(edges, free, t):
     """The values (j, 3) at the free rows of t (k, 3) that make each free row the mean of its neighbours (edges (e, 2)
     of row indexes, each both ways round), the other rows fixed: matrix-free conjugate gradients to a relative 1e-6,
     at most as many steps as free rows."""
     a, b = edges[free[edges[:, 0]]].T
     deg = np.bincount(a, minlength=len(t)).astype(float)[:, None]
-    rhs = np.zeros_like(t)
-    np.add.at(rhs, a[~free[b]], t[b[~free[b]]])
+    rhs = _sums(a[~free[b]], t[b[~free[b]]], len(t))
     ai, bi = a[free[b]], b[free[b]]
     x, r = np.zeros_like(t), rhs
     p, rs = r.copy(), (r * r).sum(axis=0)
@@ -748,8 +754,7 @@ def _harmonic(edges, free, t):
     for _ in range(int(free.sum())):
         if (rs <= stop).all():
             break
-        Ap = deg * p
-        np.add.at(Ap, ai, -p[bi])
+        Ap = deg * p - _sums(ai, p[bi], len(t))
         pAp = (p * Ap).sum(axis=0)
         alpha = np.divide(rs, pAp, out=np.zeros(3), where=pAp > 0)
         x, r = x + alpha * p, r - alpha * Ap
@@ -857,7 +862,10 @@ def directions(tags, X, real, cuts, signs, depth):
     rows = _apex_rows(_rows(n, nodes, real), tris.astype(np.int64).reshape(-1, 3), vertex.values())
     D, residual = np.zeros((n, 3)), np.zeros(n)
     for k, (A, b) in enumerate(rows):
-        D[k], residual[k] = layerrules.mitre(A, b)
+        if len(A) == 1 and np.isfinite(A).all():  # one face: the least squares' answer is its normal, exactly met
+            D[k] = b[0] * A[0] / (A[0] @ A[0])
+        else:
+            D[k], residual[k] = layerrules.mitre(A, b)
     apex, fixed = {}, np.zeros(n, dtype=bool)
     for f in real:  # an apex's normal for the spreading: its direction's
         i, normals, _ = nodes[f]
@@ -1002,18 +1010,23 @@ def _layer_add(job, entry, m, vol, faces, hidden, size_out):
             return
         seams = [s for s in job["layer_seams"] if s[0] in cuts]
         try:
-            if seams:  # known only now (meshgroups._layer_seams): a seam may not meet another cut on an edge
-                refused = _check(real, cuts, signs, [f for s in seams for f in s[:2]])[0]
-                if refused:
-                    raise LayerFailed(refused)
-            tags, X, tris = _surface(real, signs)
-            hs = heights(entry["depth"], entry["per_depth"], entry["layer"], entry.get("ratio", RATIO))
             try:
-                D, _ = directions(tags, X, real, cuts, signs, hs[-1])
-            except Exception as exc:  # a gmsh error or a failed solve: graded tetrahedra, as when the core fails
-                raise LayerFailed("core", str(exc)) from exc
-            layered = build(X, tris, D, _rims(cuts, tags), hs, None, size_out, seams, _meets(cuts, tags))
-            _inward(vol, layered, len(X), len(hs))
+                if seams:  # known only now (meshgroups._layer_seams): a seam may not meet another cut on an edge
+                    refused = _check(real, cuts, signs, [f for s in seams for f in s[:2]])[0]
+                    if refused:
+                        raise LayerFailed(refused)
+                tags, X, tris = _surface(real, signs)
+                hs = heights(entry["depth"], entry["per_depth"], entry["layer"], entry.get("ratio", RATIO))
+                try:
+                    D, _ = directions(tags, X, real, cuts, signs, hs[-1])
+                except Exception as exc:  # a gmsh error or a failed solve: graded tetrahedra
+                    raise LayerFailed("directions", str(exc)) from exc
+                layered = build(X, tris, D, _rims(cuts, tags), hs, None, size_out, seams, _meets(cuts, tags))
+                _inward(vol, layered, len(X), len(hs))
+            except LayerFailed:
+                raise
+            except Exception as exc:  # never fail the job: graded tetrahedra
+                raise LayerFailed("error", str(exc)) from exc
         except LayerFailed as failed:
             for slave, master, matrix in seams:
                 gmsh.model.mesh.setPeriodic(2, [slave], [master], matrix)
@@ -1024,6 +1037,10 @@ def _layer_add(job, entry, m, vol, faces, hidden, size_out):
                 return
             if failed.kind == "fold":
                 why = "the parallel layers would fold (the layer is too deep for its shape)"
+            elif failed.kind == "directions":
+                why = f"the directions of the parallel layers could not be worked out ({failed.detail})"
+            elif failed.kind == "error":
+                why = f"the parallel layers could not be built ({failed.detail})"
             else:
                 why = f"gmsh could not fill the core inside the parallel layers ({failed.detail})"
             _note(f"Skin Layer {entry['name']}: MAT_ID {m}: {why}; graded tetrahedra instead")
@@ -1052,8 +1069,9 @@ def _periodic_faces():
 def _layer_mats(job, body_vols, skin_faces):
     """The MAT_IDs that a skin with "quads" makes prism layers for, the first such skin in job order, swept bodies
     left out: (the entry, MAT_ID, vols) each, vols None for a structured or recombined MAT_ID, else (vol, faces, why,
-    rim_face) for each volume of it with a real surface (faces: _layer_faces; why, rim_face: _check). A generator: the
-    checks of a MAT_ID run when it is reached. No notes."""
+    rim_face) for each volume of it with a real surface (faces: _layer_faces; why, rim_face: _check); why "error"
+    when the checks raised, faces None and the error's message in place of rim_face. A generator: the checks of a
+    MAT_ID run when it is reached. No notes."""
     entries = job.get("skin", [])
     swept = {e["mat_id"] for e in job.get("swept", [])}
     tf = {b["mat_id"] for b in (job.get("transfinite") or {}).get("bodies", [])}
@@ -1079,9 +1097,12 @@ def _layer_mats(job, body_vols, skin_faces):
             extra = set((skin_faces or {}).get((k, m), {}).get(2, []))
             vols = []
             for vol in body_vols.get(m, []):
-                faces = _layer_faces(vol, cut_against, images, extra, job.get("bare", False))
-                if faces[0]:  # else no real surface: apply_refinements said so
-                    vols.append((vol, faces, *_check(*faces)))
+                try:
+                    faces = _layer_faces(vol, cut_against, images, extra, job.get("bare", False))
+                    if faces[0]:  # else no real surface: apply_refinements said so
+                        vols.append((vol, faces, *_check(*faces)))
+                except Exception as exc:  # a gmsh or numpy error in the checks: refused, never a failed job
+                    vols.append((vol, None, "error", str(exc)))
             yield e, m, vols
 
 
@@ -1099,8 +1120,8 @@ def layer_candidates(job, body_vols, skin_faces=None):
 def apply_layers(job, body_vols, sizes, skin_faces=None):
     """3D prism layers in the skins with "quads" (job["skin"] entries), at the end of mesher.build: the first such skin
     in job order makes them per MAT_ID (not swept, structured or recombined), each volume of it on its own. A volume
-    that _check refuses (spec 6) or that a periodic boundary cuts keeps the graded tetrahedra, with a note
-    (layerrules.REASONS).
+    that _check refuses (spec 6), whose checks raise or that a periodic boundary cuts keeps the graded tetrahedra,
+    with a note (layerrules.REASONS).
     body_vols: {MAT_ID: final tags}; sizes: {MAT_ID: size}; skin_faces: {(index of the skin entry, MAT_ID): {dim:
     [final tags]}}, a cell's faces toward the free side. job gets "layer_tags" (the volumes), "layer_hidden" (each
     volume and its cut faces, which meshcommon.generate hides), "layer_seams" (seam pairs of cells, filled by
@@ -1116,14 +1137,17 @@ def apply_layers(job, body_vols, sizes, skin_faces=None):
             _note(f"Skin Layer {e['name']}: MAT_ID {m} is structured or recombined; no parallel layers")
             continue
         noted = set()
-        for vol, faces, why, _ in vols:
+        for vol, faces, why, detail in vols:
             if not why and periodic.intersection(faces[1]):  # each cut capped on its own: no periodic copy
                 why = "periodic"
             if why:
                 if why not in noted:
                     noted.add(why)
-                    what = layerrules.REASONS[why]
-                    _note(f"Skin Layer {e['name']}: MAT_ID {m} {what}; graded tetrahedra instead of parallel layers")
+                    if why == "error":  # the checks raised (_layer_mats)
+                        what = f": its surface could not be checked ({detail})"
+                    else:
+                        what = f" {layerrules.REASONS[why]}"
+                    _note(f"Skin Layer {e['name']}: MAT_ID {m}{what}; graded tetrahedra instead of parallel layers")
                 continue
             hidden = [(3, vol)] + [(2, c) for c in faces[1]]
             job["layer_tags"].append(vol)

@@ -2975,11 +2975,45 @@ class LayerTest(unittest.TestCase):
     def test_layered_directions_error_falls_back(self):
         r = self.layered(lambda occ: occ.addSphere(0, 0, 0, 5), name="Sphere", patch=self.DIRECTIONS_FAIL_ONCE)
         self.assertIn(
-            "NOTE: Skin Layer Skin: MAT_ID 1: gmsh could not fill the core inside the parallel layers (test); graded"
-            " tetrahedra instead",
+            "NOTE: Skin Layer Skin: MAT_ID 1: the directions of the parallel layers could not be worked out (test);"
+            " graded tetrahedra instead",
             r.stderr,
         )
         self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+
+    # meshlayers' _check raises an error that is no LayerFailed, each time it runs
+    CHECK_FAILS = "import meshlayers; exec(%r)" % (
+        "def _check(*args):\n    raise RuntimeError('test')\nmeshlayers._check = _check\n"
+    )
+
+    def test_layered_check_error_falls_back(self):
+        r = self.layered(lambda occ: occ.addSphere(0, 0, 0, 5), name="Sphere", patch=self.CHECK_FAILS)
+        self.assertEqual(r.stderr.count("NOTE: Skin Layer Skin: MAT_ID 1"), 1, r.stderr)
+        self.assertIn(
+            "NOTE: Skin Layer Skin: MAT_ID 1: its surface could not be checked (test); graded tetrahedra instead of"
+            " parallel layers",
+            r.stderr,
+        )
+        self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+        self.assertEqual(inner_free_faces(self.BOX), [])
+
+    # meshlayers' build raises an error that is no LayerFailed once
+    BUILD_FAILS_ONCE = "import meshlayers; exec(%r)" % (
+        "real = meshlayers.build\n"
+        "def build(*args, **kw):\n"
+        "    meshlayers.build = real\n"
+        "    raise IndexError('test')\n"
+        "meshlayers.build = build\n"
+    )
+
+    def test_layered_build_error_falls_back(self):
+        r = self.layered(lambda occ: occ.addSphere(0, 0, 0, 5), name="Sphere", patch=self.BUILD_FAILS_ONCE)
+        self.assertIn(
+            "NOTE: Skin Layer Skin: MAT_ID 1: the parallel layers could not be built (test); graded tetrahedra instead",
+            r.stderr,
+        )
+        self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+        self.assertEqual(inner_free_faces(self.BOX), [])
 
     WIRE_BOX = (-5, -5, -5, 10, 10, 10)
     WIRE_SKIN = {"depth": 0.3, "per_depth": 2.0, "layer": 2.0}
@@ -3195,6 +3229,20 @@ class LayerTest(unittest.TestCase):
         r = self.layered(quarter, "Rod", 1.0, box, skins=[layer_skin(depth=0.5)])
         self.assertNotIn("graded tetrahedra instead", r.stderr)
         self.assert_layered_on_cuts(r, box, ((0, 0), (1, 0)))
+
+    def test_layered_quarter_rod_fold_falls_back(self):
+        # test_layered_quarter_rod_on_two_boundaries with layers 3 deep (δ 1.5) in the rod R 3: they fold, or the core
+        # cannot be filled, and the body with two meeting cuts gets graded tetrahedra, conformal and with no node unused
+        def quarter(occ):
+            rod = occ.addCylinder(0, 0, -6, 0, 0, 12, 3)
+            occ.intersect([(3, rod)], [(3, occ.addBox(0, 0, -10, 10, 10, 20))])
+
+        box = (0, 0, -10, 10, 10, 20)
+        r = self.layered(quarter, "Rod", 1.0, box, skins=[layer_skin(depth=1.5)])
+        self.assertTrue(any(text in r.stderr for text in self.FOLD_OR_CORE), r.stderr)
+        self.assertEqual(set(self.element_counts(1)), {"Tetrahedron 4"})
+        self.assertEqual(inner_free_faces(box), [])
+        self.assertEqual(unused_nodes(), [])
 
     def test_layered_eighth_box(self):
         # a box in the corner of the air box: its three cuts x, y, z = 0 meet at the origin, where no real face is

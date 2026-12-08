@@ -142,7 +142,8 @@ def test_spreading_is_cheap_on_a_fine_face(session):
     assert len(X) > 40000
     start = time.perf_counter()
     meshlayers.directions(tags, X, real, cuts, signs, 1.0)
-    assert time.perf_counter() - start < 20
+    # 52 000 nodes: 2.6 s alone, 5.0 s in the parallel full suite (5.2 s alone with np.add.at and a lstsq per node)
+    assert time.perf_counter() - start < 10
 
 
 def layer_directions(make, size, depth, cut=lambda face: False):
@@ -676,6 +677,20 @@ def test_bodies_on_meeting_cuts_get_layers(session, make, planes):
     assert_closed(layered, tris)
     on_edge = [w for w in layered.where if w[0] == 1]
     assert (len(planes) >= 2) == bool(on_edge)
+
+
+def test_cut_ringed_by_cuts(session):
+    # a slab on the model's floor filling it sideways: only its top is real, and its bottom's whole rim is edges
+    # between cuts, with no surface triangle at it (no mean of an empty rim)
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        why, layered, X, tris, vol = build_on(box, SIZE, lambda face: not on_plane(2, 6)(face))
+    assert why is None
+    assert_closed(layered, tris)
+    P = all_nodes(X, layered)
+    assert (signed_volumes(P, layered.tets) > 0).all()
 
 
 @pytest.mark.parametrize(
