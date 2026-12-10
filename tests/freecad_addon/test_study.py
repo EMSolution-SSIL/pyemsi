@@ -794,7 +794,7 @@ class StudyTest(unittest.TestCase):
         r = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(folder, "pre_geom.msh")))
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
 
     def test_body_in_app_part_is_exported_in_global_coordinates(self):
         part = self.doc.addObject("App::Part", "Part")
@@ -1587,7 +1587,7 @@ class StudyTest(unittest.TestCase):
         r = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "pre_geom.msh")))
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
         self.assertTrue(os.path.isfile(self.scratch("job.json")))
 
     # --- Study setup --------------------------------------------------------
@@ -1899,7 +1899,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(self.study.SmatIds, {"Excitation|B": "1001"})
         result = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
         with open(os.path.join(self.tmp.name, "pre_geom.msh"), encoding="utf-8") as fh:
             physical_names = fh.read().split("$PhysicalNames\n", 1)[1].split("$EndPhysicalNames", 1)[0]
         self.assertIn('3 1 "B"', physical_names)
@@ -3426,7 +3426,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("CHECK OK", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "pre_geom.msh")))
-        self.assertFalse(os.path.exists(self.scratch("mesh.unv")))
+        self.assertFalse(os.path.exists(self.scratch("mesh.vtk")))
 
     def test_mesher_check_only_finds_a_piece_that_cannot_be_structured(self):
         for two_d, script, shape in (

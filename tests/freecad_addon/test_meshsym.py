@@ -147,7 +147,7 @@ class MeshSymTest(unittest.TestCase):
         _, inverted, loose = mesh_check(self.files()[0], (10, 30))
         self.assertEqual(inverted, 0)
         self.assertEqual(loose, 0)
-        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.unv")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.vtk")))
         self.assertIn("Inner", r.stdout)
 
     def test_each_copy_takes_its_part_mat_id(self):
@@ -269,7 +269,7 @@ class MeshSymTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("CHECK OK", r.stdout)
         self.assertFalse(os.path.exists(self.files()[0]))
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "mesh.unv")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "mesh.vtk")))
         r = self.rotation_job(check=True, patch="meshgroups.meshsym._periodic = lambda *a, **k: None")
         self.assertEqual(r.returncode, 1)
         self.assertIn("do not match", r.stderr)

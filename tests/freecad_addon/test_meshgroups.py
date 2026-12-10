@@ -397,7 +397,7 @@ class GroupJobTest(unittest.TestCase):
         self.assertEqual(found[7][0], "Iron")
         self.assertEqual(found[7][1], 12 * one)
         self.assertEqual(mesh_check(mesh, [10, 20])[1:], (0, 0))
-        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.unv")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.vtk")))
 
     TWO = [{"mat_id": 7, "name": "North"}, {"mat_id": 8, "name": "South"}]
 

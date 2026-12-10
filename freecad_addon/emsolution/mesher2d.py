@@ -1,4 +1,4 @@
-"""2D job file -> Gmsh .msh at job["mesh_file"] + mesh.unv beside the job. Runs in its own process.
+"""2D job file -> Gmsh .msh at job["mesh_file"] + mesh.vtk beside the job. Runs in its own process.
 Sliding motion: the fixed side goes to job["mesh_file"], the moving side to job["rotor_file"].
 A job with a "symmetric" key meshes only the cells of its Symmetric Groups and copies them (meshgroups.py).
 Never import FreeCAD here.

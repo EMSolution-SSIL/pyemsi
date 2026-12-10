@@ -137,9 +137,9 @@ class LogDialog(QtWidgets.QDialog):
         self.log.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
         self.log.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         layout.addWidget(self.log)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
         self.began = time.monotonic()
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -159,8 +159,18 @@ class LogDialog(QtWidgets.QDialog):
             if follow:
                 bottom.setValue(bottom.maximum())
 
+    def loading(self, text):
+        """The run is over and FreeCAD loads its result: say so (and nothing to cancel) before FreeCAD gets busy."""
+        self.timer.stop()
+        self.text = text
+        self.label.setText(text)
+        self.buttons.setEnabled(False)
+        self.repaint()
+        QtWidgets.QApplication.processEvents()
+
     def reject(self):
-        self.canceled.emit()
+        if self.buttons.isEnabled():
+            self.canceled.emit()
 
     def close(self):
         """Close for good (the run ended). QDialog.close would call reject, which only asks to cancel."""
@@ -229,17 +239,23 @@ class MeshRun:
         self.dialog.close()
 
     def _finished(self, code, _status):
+        if not self.cancelled and code == 0:
+            # FreeCAD is busy while it loads and draws a large mesh: the window says so until it is done
+            self.dialog.loading("Loading the mesh into FreeCAD…")
+            try:
+                self.load_result()
+            finally:
+                self._close()
+            if self.notes:  # NOTE: lines, as runner.check passes them on (spec section 6: poor elements are warned)
+                notify(notes_text(self.notes))
+            return
         self._close()
         if self.cancelled:
             notify("Meshing cancelled.")
-        elif code != 0:
+        else:
             QtWidgets.QMessageBox.critical(
                 Gui.getMainWindow(), "EMSolution", self.error or f"The mesher stopped with exit code {code}."
             )
-        else:
-            self.load_result()
-            if self.notes:  # NOTE: lines, as runner.check passes them on (spec section 6: poor elements are warned)
-                notify(notes_text(self.notes))
 
     def load_result(self):
         import Fem
@@ -251,7 +267,7 @@ class MeshRun:
             mesh_obj = doc.addObject("Fem::FemMeshObject", "MeshResult")
             self.study.addObject(mesh_obj)
             self.study.MeshResult = mesh_obj
-        mesh_obj.FemMesh = Fem.read(os.path.join(os.path.dirname(self.job), "mesh.unv"))
+        mesh_obj.FemMesh = Fem.read(os.path.join(os.path.dirname(self.job), "mesh.vtk"))
         doc.recompute()
         folder, name = os.path.split(self.mesh_file)
         if self.rotor_file:

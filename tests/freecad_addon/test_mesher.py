@@ -653,7 +653,7 @@ class MesherTest(unittest.TestCase):
         write_box(self.geo("vol_2.brep"), 1, 0, 0, 1, 1, 1)
         r = self.run_job([self.vol(1, "Copper_Box", "vol_1.brep"), self.vol(2, "Air_Box001", "vol_2.brep")])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.unv")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.vtk")))
         self.open_msh()
         groups = {t: gmsh.model.getPhysicalName(3, t) for _, t in gmsh.model.getPhysicalGroups(3)}
         self.assertEqual(groups, {1: "Copper_Box", 2: "Air_Box001"})
@@ -868,14 +868,14 @@ class MesherTest(unittest.TestCase):
         self.assertIn("ERROR:", last)
         self.assertIn("NoSuchOption", last)
 
-    def test_mesh_goes_to_mesh_file_and_unv_beside_the_job(self):
+    def test_mesh_goes_to_mesh_file_and_vtk_beside_the_job(self):
         write_box(self.geo("vol_1.brep"), 0, 0, 0, 1, 1, 1)
         target = os.path.join(self.dir, "run dir", "pre_geom.msh")
         os.mkdir(os.path.dirname(target))
         r = self.run_job([self.vol(1, "Copper_Box", "vol_1.brep")], mesh_file=target)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(target))
-        self.assertTrue(os.path.isfile(os.path.join(self.dir, "mesh.unv")))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "mesh.vtk")))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "pre_geom.msh")))
         self.assertIn(f"Wrote {target}", r.stdout)
 

@@ -1237,8 +1237,18 @@ def retry_note(kind, layers):
     return f"{who}: gmsh could not mesh the air around the {what}; meshing once more from the start"
 
 
+def write_view_mesh(folder):
+    """mesh.vtk in folder: the mesh FreeCAD loads to show it, as binary VTK (a tenth of the time of UNV to write, and
+    to read in FreeCAD). The .msh files stay ASCII."""
+    gmsh.option.setNumber("Mesh.Binary", 1)
+    try:
+        gmsh.write(os.path.join(folder, "mesh.vtk"))
+    finally:
+        gmsh.option.setNumber("Mesh.Binary", 0)
+
+
 def run(job_path, build, dim):
-    """Read the job, call build(job, folder) on a fresh model, mesh to dimension dim, write mesh.unv and
+    """Read the job, call build(job, folder) on a fresh model, mesh to dimension dim, write mesh.vtk and
     replace job["mesh_file"] with the finished .msh. Returns the job.
 
     build may return split = {"fixed": groups, "moving": groups} (see write_split): the fixed side then goes to
@@ -1283,7 +1293,7 @@ def run(job_path, build, dim):
                 write_split(split[side], path)
         else:
             gmsh.write(msh)
-        gmsh.write(os.path.join(folder, "mesh.unv"))
+        write_view_mesh(folder)
     finally:
         gmsh.finalize()
     publish(outputs)

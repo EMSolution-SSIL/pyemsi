@@ -302,7 +302,7 @@ class Mesher2DTest(unittest.TestCase):
         write_rects(self.geo("vol_2.brep"), [(1, 0, 1, 1)])
         r = self.run_job([self.body(1, "Copper_Sq", "vol_1.brep"), self.body(2, "Air_Sq001", "vol_2.brep")])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.unv")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.vtk")))
         self.open_msh()
         groups = {t: gmsh.model.getPhysicalName(2, t) for _, t in gmsh.model.getPhysicalGroups(2)}
         self.assertEqual(groups, {1: "Copper_Sq", 2: "Air_Sq001"})
@@ -497,14 +497,14 @@ class Mesher2DTest(unittest.TestCase):
         r = self.run_job([self.body(1, "Copper_Sq", "vol_1.brep")], options={"Mesh.NoSuchOption": 1})
         self.assertIn("NoSuchOption", self.last_error(r))
 
-    def test_mesh_goes_to_mesh_file_and_unv_beside_the_job(self):
+    def test_mesh_goes_to_mesh_file_and_vtk_beside_the_job(self):
         write_rects(self.geo("vol_1.brep"), [(0, 0, 1, 1)])
         target = os.path.join(self.dir, "run dir", "pre_geom2D.msh")
         os.mkdir(os.path.dirname(target))
         r = self.run_job([self.body(1, "Copper_Sq", "vol_1.brep")], mesh_file=target)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(target))
-        self.assertTrue(os.path.isfile(os.path.join(self.dir, "mesh.unv")))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "mesh.vtk")))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "pre_geom2D.msh")))
         self.assertIn("MAT_ID", r.stdout)
         self.assertIn(f"Wrote {target}", r.stdout)
@@ -1378,7 +1378,7 @@ class Mesher2DTest(unittest.TestCase):
         self.assertIn("MAT_ID      10  Air_fixed", r.stdout)
         self.assertIn("MAT_ID      11  Air_moving", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "mesh.msh")))
-        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.unv")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.vtk")))
         found = []
         for path in self.files():
             gmsh.initialize()

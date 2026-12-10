@@ -1913,6 +1913,7 @@ def test_a_finished_mesh_run_shows_the_mesher_notes(monkeypatch):
     class Run:
         cancelled, error = False, ""
         _close = load_result = lambda self: None
+        dialog = type("Dialog", (), {"loading": lambda self, text: None})()  # the log window's "Loading…" line
 
     run = Run()
     for notes in ([], ["Poor elements  North  3 of 120 have a minimum SICN below 0.1"]):

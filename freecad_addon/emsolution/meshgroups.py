@@ -15,7 +15,7 @@ import gmsh
 import numpy as np
 
 from meshcommon import JobError, generate, import_brep, publish, slide_report, write_split, FIELD_LISTS, MSH_VERSION
-from meshcommon import _note
+from meshcommon import _note, write_view_mesh
 from meshcommon import _field, add_to_background
 from meshcommon import face_normal, plane_normal
 from meshcommon import air_items
@@ -1975,7 +1975,7 @@ def _poor(model, dim):
 
 
 def run(job_path, build, dim=2):
-    """Read the job, mesh and copy the cells of its groups with build(job, folder), write mesh.unv and replace
+    """Read the job, mesh and copy the cells of its groups with build(job, folder), write mesh.vtk and replace
     job["mesh_file"] (and job["rotor_file"] when sliding: the moving side) with the finished .msh. Returns the job, with
     the poor elements per part in job["poor"]."""
     folder = os.path.dirname(os.path.abspath(job_path))
@@ -1997,7 +1997,7 @@ def run(job_path, build, dim=2):
         point = (meshsym._marker if dim == 2 else meshsym._marker_line)(slide) if slide else None
         gmsh.option.setNumber("Mesh.MshFileVersion", MSH_VERSION)
         gmsh.option.setNumber("Mesh.Binary", 0)
-        gmsh.write(os.path.join(folder, "mesh.unv"))
+        write_view_mesh(folder)
         if slide:
             outputs.append((os.path.join(folder, "moving.msh"), job["rotor_file"]))
             for side, (path, _) in zip(("fixed", "moving"), outputs):
