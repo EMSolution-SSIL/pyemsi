@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 import FreeCAD as App
 import FreeCADGui as Gui
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 
 from . import jobwriter
 from . import progress
@@ -112,6 +112,64 @@ def check(study, done):
     return _run
 
 
+class LogDialog(QtWidgets.QDialog):
+    """A mesh run's window: what it does, the time taken, the mesher's and gmsh's output as it comes, and Cancel.
+    Emits canceled when Cancel is pressed or the window is closed by the user."""
+
+    canceled = QtCore.Signal()
+    KEEP = 5000  # lines of output kept in the window; the Report view has them all
+
+    def __init__(self, text):
+        super().__init__(Gui.getMainWindow())
+        self.setWindowTitle("EMSolution")
+        self.setWindowModality(QtCore.Qt.WindowModal)
+        self.resize(720, 420)
+        layout = QtWidgets.QVBoxLayout(self)
+        self.text = text
+        self.label = QtWidgets.QLabel(text)
+        layout.addWidget(self.label)
+        bar = QtWidgets.QProgressBar()
+        bar.setRange(0, 0)  # busy: the mesher does not say how far it is
+        layout.addWidget(bar)
+        self.log = QtWidgets.QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(self.KEEP)
+        self.log.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+        self.log.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        layout.addWidget(self.log)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.began = time.monotonic()
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(1000)
+        self.partial = ""  # the last line, until its end arrives
+
+    def _tick(self):
+        self.label.setText(f"{self.text}  {time.monotonic() - self.began:.0f} s")
+
+    def append(self, text):
+        lines = (self.partial + text.replace("\r\n", "\n").replace("\r", "\n")).split("\n")
+        self.partial = lines.pop()
+        if lines:
+            bottom = self.log.verticalScrollBar()
+            follow = bottom.value() >= bottom.maximum() - 2  # keep following the end unless the user scrolled up
+            self.log.appendPlainText("\n".join(lines))
+            if follow:
+                bottom.setValue(bottom.maximum())
+
+    def reject(self):
+        self.canceled.emit()
+
+    def close(self):
+        """Close for good (the run ended). QDialog.close would call reject, which only asks to cancel."""
+        self.timer.stop()
+        self.hide()
+        self.deleteLater()
+        return True
+
+
 class MeshRun:
     ARGS = []
     TEXT = "Meshing…"
@@ -127,11 +185,12 @@ class MeshRun:
         self.rotor_file = data.get("rotor_file")  # sliding motion: the moving side's file
         script = MESHER_2D if data.get("dimension") == "2D" else MESHER
         self.replaced = os.path.exists(self.mesh_file)  # before the mesher starts
-        self.dialog = QtWidgets.QProgressDialog(self.TEXT, "Cancel", 0, 0, Gui.getMainWindow())
-        self.dialog.setWindowTitle("EMSolution")
-        self.dialog.setWindowModality(QtCore.Qt.WindowModal)
+        self.dialog = LogDialog(self.TEXT)
         self.dialog.canceled.connect(self.cancel)
         self.proc = QtCore.QProcess()
+        env = QtCore.QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONUNBUFFERED", "1")  # the mesher's lines reach the log as they are printed
+        self.proc.setProcessEnvironment(env)
         self.proc.readyReadStandardOutput.connect(self._stdout)
         self.proc.readyReadStandardError.connect(self._stderr)
         self.proc.finished.connect(self._finished)
@@ -140,11 +199,14 @@ class MeshRun:
         self.dialog.show()
 
     def _stdout(self):
-        App.Console.PrintMessage(bytes(self.proc.readAllStandardOutput()).decode(errors="replace"))
+        text = bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
+        App.Console.PrintMessage(text)
+        self.dialog.append(text)
 
     def _stderr(self):
         text = bytes(self.proc.readAllStandardError()).decode(errors="replace")
         App.Console.PrintWarning(text)
+        self.dialog.append(text)
         for line in text.splitlines():
             if line.startswith("ERROR:"):
                 self.error = line[len("ERROR:") :].strip()

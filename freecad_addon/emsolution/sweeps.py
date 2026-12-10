@@ -262,10 +262,15 @@ def _invariant(face, piece, origin_state, tol):
     return all(_rides(p, piece, start, boxed, tol) for p, _ in _samples(face, 5))
 
 
+_where = ""  # the part of the recognition _all_invariant's progress detail belongs to ("end face 1 of 2, try 3")
+
+
 def _all_invariant(faces, piece, origin_state, tol):
     """True if every face of faces is _invariant under piece; reports which side face it is at."""
     for k, face in enumerate(faces):
-        progress.detail(f"checking side face {k + 1} of {len(faces)}")
+        progress.detail(
+            f"{_where}: side face {k + 1} of {len(faces)}" if _where else f"side face {k + 1} of {len(faces)}"
+        )
         if not _invariant(face, piece, origin_state, tol):
             return False
     return True
@@ -576,6 +581,8 @@ def _ring(solid, tol, length_tol):
         return NO_AXIS
     point, axis = line
     turn = Piece(tuple(point), tuple(axis), 360.0, 0.0)
+    global _where
+    _where = "body of revolution"
     if not _all_invariant(faces, turn, (None, faces), length_tol):
         return NO_AXIS
     u = _meridian(solid, point, axis, length_tol)
@@ -757,8 +764,10 @@ def _walk(solid, i, topology, tol, length_tol, size):
     face_edges, faces = topology[1], topology[2]
     used, boundary, cur = {i}, face_edges[i], faces[i]
     pieces, starts, rebuild, volume, length, end, spanning = [], [], False, 0.0, 0.0, None, False
+    global _where
     while end is None:
-        progress.detail(f"walking the path: piece {len(pieces) + 1}, {len(used)} of {len(faces)} faces")
+        _where = f"walking the path: piece {len(pieces) + 1}, {len(used)} of {len(faces)} faces"
+        progress.detail(_where)
         step = _span_step(solid, cur, used, length_tol, size) if spanning else None
         if step is None and not spanning:
             step = _edge_step(solid, cur, used, boundary, topology, tol, length_tol, size)
@@ -926,8 +935,11 @@ def _recognise(solid, start, label, tol):
         return NOT_AN_END.format(face=label)
     starts = planar if start is None else [start]
     reasons, best = [], None  # best: (path length, Sweep)
+    global _where
+    tries = 0  # end face pairs tried as one piece, for the progress detail
     for n, i in enumerate(starts):
-        progress.detail(f"single pieces from end face {n + 1} of {len(starts)}")
+        _where = f"end face {n + 1} of {len(starts)}"
+        progress.detail(_where)
         a = faces[i]
         na = _normal(a)
         for j in planar:
@@ -940,6 +952,8 @@ def _recognise(solid, start, label, tol):
                 if d.Length < length_tol or (start is None and not _forward(d, length_tol)):
                     continue  # without a start face, each pair is tried one way: the other is the same sweep reversed
             others = [f for k, f in enumerate(faces) if k not in (i, j)]
+            tries += 1
+            _where = f"end face {n + 1} of {len(starts)}, try {tries}"
             result = _piece(solid, a, b, na, nb, others, tol, length_tol, size)
             if not isinstance(result, tuple):
                 if result:
