@@ -3,12 +3,15 @@
 import json
 import os
 import sys
+import time
+from contextlib import contextmanager
 
 import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
 from . import jobwriter
+from . import progress
 
 MESHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mesher.py")
 MESHER_2D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mesher2d.py")
@@ -37,10 +40,54 @@ def notes_text(notes):
     return "The mesh is loaded. The mesher noted:\n\n" + "\n".join("• " + n for n in notes)
 
 
+SHOW_AFTER = 0.3  # seconds of work before the progress dialog shows: a quick check does not flash it
+
+
+@contextmanager
+def shown_progress(title):
+    """A window-modal dialog with the step the checks inside the with block are at, the steps done, the time taken and
+    a Cancel button, which raises progress.Cancelled out of the block. FreeCAD redraws at each step and tick."""
+    dialog = QtWidgets.QProgressDialog(title, "Cancel", 0, 0, Gui.getMainWindow())
+    dialog.setWindowTitle("EMSolution")
+    dialog.setWindowModality(QtCore.Qt.WindowModal)
+    dialog.setAutoClose(False)
+    dialog.setAutoReset(False)
+    dialog.setMinimumWidth(420)
+    dialog.hide()
+    began, shown = time.monotonic(), {"text": title, "detail": ""}
+
+    def listener(text, done, total, detail):
+        if text is not None:
+            shown["text"] = text
+        if detail is not None:
+            shown["detail"] = detail
+        if total:
+            dialog.setMaximum(total)
+            dialog.setValue(done)
+        took = time.monotonic() - began
+        lines = [shown["text"], shown["detail"], f"{took:.0f} s"]
+        dialog.setLabelText("\n".join(line for line in lines if line))
+        if not dialog.isVisible() and took >= SHOW_AFTER:
+            dialog.show()
+        QtWidgets.QApplication.processEvents()
+        if dialog.wasCanceled():
+            raise progress.Cancelled()
+
+    try:
+        with progress.listening(listener):
+            yield
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
 def start(study):
     global _run
     try:
-        job = jobwriter.write_job(study)
+        with shown_progress("Checking the Study before meshing…"):
+            job = jobwriter.write_job(study)
+    except progress.Cancelled:
+        return None
     except Exception as exc:  # StudyError, or anything the geometry export trips on
         QtWidgets.QMessageBox.warning(Gui.getMainWindow(), "EMSolution", str(exc))
         return None
@@ -53,7 +100,11 @@ def check(study, done):
     error "" when the checks pass, None when cancelled; notes are what the mesher fixed by itself."""
     global _run
     try:
-        job = jobwriter.write_job(study)
+        with shown_progress("Preparing the geometry check…"):
+            job = jobwriter.write_job(study)
+    except progress.Cancelled:
+        done(None, [])
+        return None
     except Exception as exc:  # StudyError, or anything the geometry export trips on
         done(str(exc), [])
         return None

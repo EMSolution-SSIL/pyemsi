@@ -22,6 +22,7 @@ import FreeCAD as App
 import Part
 
 from . import objects
+from . import progress
 
 # A screw motion: a turn by angle (degrees) about the axis through origin, then an advance (mm) along that axis. A
 # straight piece has angle 0 and advance its length; origin is then the profile's centre of mass. A revolved piece has
@@ -255,6 +256,7 @@ def _invariant(face, piece, origin_state, tol):
     list of the piece's side faces. On an open piece each sample must trace back to start, at a fraction s of the
     motion; it is then moved forward, or back when forward would pass the end, and a fraction that fits neither way is
     skipped."""
+    progress.tick()
     start, sides = origin_state
     boxed = _boxed(sides, tol, face)
     return all(_rides(p, piece, start, boxed, tol) for p, _ in _samples(face, 5))
@@ -747,6 +749,7 @@ def _walk(solid, i, topology, tol, length_tol, size):
     used, boundary, cur = {i}, face_edges[i], faces[i]
     pieces, starts, rebuild, volume, length, end, spanning = [], [], False, 0.0, 0.0, None, False
     while end is None:
+        progress.detail(f"walking the path: piece {len(pieces) + 1}, {len(used)} of {len(faces)} faces")
         step = _span_step(solid, cur, used, length_tol, size) if spanning else None
         if step is None and not spanning:
             step = _edge_step(solid, cur, used, boundary, topology, tol, length_tol, size)
@@ -914,7 +917,8 @@ def _recognise(solid, start, label, tol):
         return NOT_AN_END.format(face=label)
     starts = planar if start is None else [start]
     reasons, best = [], None  # best: (path length, Sweep)
-    for i in starts:
+    for n, i in enumerate(starts):
+        progress.detail(f"single pieces from end face {n + 1} of {len(starts)}")
         a = faces[i]
         na = _normal(a)
         for j in planar:

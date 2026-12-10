@@ -10,6 +10,7 @@ from PySide import QtCore, QtWidgets
 
 from . import airshapes, geometry, highlight, icon, jobwriter, labels, objects, validation
 from . import changes
+from . import progress
 from . import symmetry
 from . import sides
 
@@ -3044,7 +3045,12 @@ class ValidationPanel:
         self.list.clear()
         self.rows = []
         highlight.clear()
-        problems = validation.validate(self.study)
+        try:
+            with runner.shown_progress("Validating the Study…"):
+                problems = validation.validate(self.study)
+        except progress.Cancelled:
+            self.add("info", "Validation cancelled.")
+            return
         for p in problems:
             self.add(p.severity, p.text, p.item, p.refs)
         if not problems:
