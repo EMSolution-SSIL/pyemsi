@@ -156,13 +156,10 @@ def _phase(p, piece, start, tol):
     else:
         rate = piece.advance * n.dot(App.Vector(*piece.axis))
         found = [n.dot(p - c) / rate] if abs(rate) > tol else []
-    best, box = None, _box(start, tol)
+    best = None
     for s in found:
         if -1e-6 <= s <= 1 + 1e-6:
-            q = _move(p, piece, -s)
-            if not box.isInside(q):  # farther than tol from start
-                continue
-            dist = _distance(start, q)
+            dist = _plane_distance(start, _move(p, piece, -s), tol)
             if dist <= tol and (best is None or dist < best[0]):
                 best = (dist, min(max(s, 0.0), 1.0))
     return None if best is None else best[1]
@@ -172,9 +169,59 @@ _planes = {}  # face hashCode -> [(face, (centre, normal, diagonal))], cleared w
 
 
 def _forget():
-    """Drop the boxes and planes kept for one recognition."""
+    """Drop the boxes, planes and outlines kept for one recognition."""
     _boxes.clear()
     _planes.clear()
+    _outlines.clear()
+
+
+_outlines = {}  # (face hashCode, tol) -> [(face, outline)], cleared with _boxes
+
+
+def _outline(face, tol):
+    """(centre, normal, u, v, starts, ends, margin) of the planar face: its wires as 2D segments (starts, ends: k x 2
+    arrays) in the frame (centre; u, v) of its plane, within margin / 2 - tol of the wires. Once per face while one
+    body is recognised."""
+    found = _outlines.setdefault((face.hashCode(), tol), [])
+    for f, values in found:
+        if f.isSame(face):
+            return values
+    c, n = face.CenterOfMass, _normal(face)
+    u = n.cross(App.Vector(1, 0, 0))
+    if u.Length < 0.5:
+        u = n.cross(App.Vector(0, 1, 0))
+    u.normalize()
+    v = n.cross(u)
+    step = max(1e-4 * face.BoundBox.DiagonalLength, tol)
+    starts, ends = [], []
+    for wire in face.Wires:
+        xy = [((q - c).dot(u), (q - c).dot(v)) for q in wire.discretize(Deflection=step)]
+        if len(xy) > 1 and xy[0] != xy[-1]:
+            xy.append(xy[0])
+        starts += xy[:-1]
+        ends += xy[1:]
+    values = (c, n, u, v, np.array(starts, float).reshape(-1, 2), np.array(ends, float).reshape(-1, 2), 2 * step + tol)
+    found.append((face, values))
+    return values
+
+
+def _plane_distance(face, q, tol):
+    """_distance of point q from the planar face, exact within tol: from its plane where q lies over the face well
+    inside its wires, infinite well outside them (farther than tol), else _distance. Face.isPartOfDomain takes about a
+    millisecond on a face of a long outline, and _phase asks for tens of thousands of points."""
+    c, n, u, v, a, b, margin = _outline(face, tol)
+    w = q - c
+    height = abs(w.dot(n))
+    if height > tol or not len(a):  # no closer than its plane
+        return height if len(a) else _distance(face, q)
+    p = np.array([w.dot(u), w.dot(v)])
+    ab = b - a
+    t = np.clip(((p - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-300), 0.0, 1.0)
+    if np.min(np.linalg.norm(a + ab * t[:, None] - p, axis=1)) <= margin:  # near a wire: the outline is not exact
+        return _distance(face, q)
+    up = (a[:, 1] > p[1]) != (b[:, 1] > p[1])  # segments crossing the horizontal line through p
+    x = a[up, 0] + (p[1] - a[up, 1]) * ab[up, 0] / ab[up, 1]
+    return height if np.count_nonzero(x > p[0]) % 2 else math.inf
 
 
 def _plane_of(start):
