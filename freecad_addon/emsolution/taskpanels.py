@@ -9,14 +9,25 @@ from pivy import coin
 from PySide import QtCore, QtWidgets
 
 from . import airshapes, geometry, highlight, icon, jobwriter, labels, objects, validation
+from . import changes
 from . import symmetry
 from . import sides
 
 
+_found = (None, None)  # ((document name, changes.count()), its Study)
+
+
 def active_study():
-    """The active document's Study: one per document."""
+    """The active document's Study: one per document. Kept until a document changes: the toolbar asks for it on
+    every update, and finding it walks every object of the document."""
+    global _found
     doc = App.ActiveDocument
-    return objects.find_study(doc) if doc is not None else None
+    if doc is None:
+        return None
+    key = (doc.Name, changes.count())
+    if _found[0] != key:
+        _found = (key, objects.find_study(doc))
+    return _found[1]
 
 
 def selected_bodies():
@@ -760,8 +771,9 @@ class StudyView:
         study = self.study
         sliding = study.Movement == "Sliding motion"
         self.slide_hint.setVisible(sliding and not (objects.air_regions(study) and objects.sliding_interfaces(study)))
-        self.fill(geometry.tree(study.Document, study.Dimension))
-        resolved, errors = geometry.study_geometry(study)
+        nodes = geometry.tree(study.Document, study.Dimension)
+        self.fill(nodes)
+        resolved, errors = geometry.study_geometry(study, nodes)
         if study.Dimension == "2D":
             number = sum(len(geometry.body_shape(obj).Faces) for obj in resolved)
             text = f"Included: {number} face region{'s' if number != 1 else ''} "
@@ -770,11 +782,9 @@ class StudyView:
             text = f"Included: {number} solid{'s' if number != 1 else ''} "
         text += f"({len(resolved)} object{'s' if len(resolved) != 1 else ''})"
         self.count.setText(text)
-        if geometry.export_unavailable(study):
-            lines = errors
-        else:  # every problem that stops the mesh; Validate Study also lists the warnings
-            lines = [p.text for p in validation.errors(validation.validate(study))]
-        self.diagnostics.setText("\n".join(lines))
+        # Only the geometry errors found above: the full check runs booleans on every body, which freezes the GUI on
+        # large models each time the Study is selected. Validate Study lists every problem.
+        self.diagnostics.setText("\n".join(errors))
         notice = geometry.export_unavailable(study)
         if not notice:
             try:
@@ -928,50 +938,47 @@ class StudyView:
         self.refresh()
 
 
-class StudyWatcher:
-    title = "Study setup"
+class _Watcher:
+    """Shows the panel of make(obj) in the Tasks tab while an object of class cls is the only selection and no edit
+    dialog is open. FreeCAD calls shouldShow on every selection event, several for one click: the panel is built
+    again only for another object or after a document changed, so that it shows the latest items."""
 
-    def __init__(self):
-        self.box = QtWidgets.QWidget()
-        self.layout = QtWidgets.QVBoxLayout(self.box)
-        self.layout.setContentsMargins(0, 0, 0, 0)
-        self.widgets, self.view = [self.box], None
-
-    def shouldShow(self):
-        sel = Gui.Selection.getSelection()
-        if len(sel) != 1 or not isinstance(getattr(sel[0], "Proxy", None), objects.Study):
-            return False
-        if self.view is not None:
-            self.view.form.setParent(None)
-            self.view.form.deleteLater()
-        self.view = StudyView(sel[0])
-        self.layout.addWidget(self.view.form)
-        return True
-
-
-class FolderWatcher:
-    """Shows a folder's overview in the Tasks tab while that folder is the only selection
-    and no edit dialog is open. FreeCAD calls shouldShow on every selection change."""
-
-    def __init__(self, cls):
-        self.cls = cls
-        self.title = cls.LABEL
+    def __init__(self, cls, make, title):
+        self.cls, self.make, self.title = cls, make, title
         self.box = QtWidgets.QWidget()
         self.layout = QtWidgets.QVBoxLayout(self.box)
         self.layout.setContentsMargins(0, 0, 0, 0)
         self.widgets = [self.box]
-        self.view = None
+        self.view, self.key = None, None
 
     def shouldShow(self):
         sel = Gui.Selection.getSelection()
         if len(sel) != 1 or not isinstance(getattr(sel[0], "Proxy", None), self.cls):
             return False
-        if self.view is not None:  # rebuild, so the table shows the latest items
+        obj = sel[0]
+        key = (obj.Document.Name, obj.Name, changes.count())
+        if self.view is not None and key == self.key:
+            return True
+        if self.view is not None:
             self.view.form.setParent(None)
             self.view.form.deleteLater()
-        self.view = FolderView(sel[0])
+        self.view = self.make(obj)
         self.layout.addWidget(self.view.form)
+        # after building: a panel may write to the document (the Materials folder syncs labels)
+        self.key = (obj.Document.Name, obj.Name, changes.count())
         return True
+
+
+class StudyWatcher(_Watcher):
+    def __init__(self):
+        super().__init__(objects.Study, StudyView, "Study setup")
+
+
+class FolderWatcher(_Watcher):
+    """A folder's overview."""
+
+    def __init__(self, cls):
+        super().__init__(cls, FolderView, cls.LABEL)
 
 
 def folder_watchers():

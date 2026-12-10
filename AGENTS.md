@@ -22,7 +22,8 @@ Human-oriented setup details are in [BUILDING.md](BUILDING.md).
   there; they import each other by plain module name, not relative imports.
 - GUI code (FreeCADGui, Qt, coin) lives only in `commands.py`, `taskpanels.py`, `runner.py`, `labels.py`,
   `highlight.py` and `materialstandins.py`. Keep the other modules (`objects.py`, `geometry.py`, `jobwriter.py`,
-  `studymaterials.py`, `sides.py`, `validation.py`, `airshapes.py`, `symmetry.py`, `winding.py`, `sweeps.py`)
+  `studymaterials.py`, `sides.py`, `validation.py`, `airshapes.py`, `symmetry.py`, `winding.py`, `sweeps.py`,
+  `changes.py`)
   GUI-free, so the unit tests can import them.
 - Unit tests: `pixi run -e addon test-addon`.
 - GUI changes also need the smoke test, which drives the real FreeCAD GUI (steps in the docstring of
