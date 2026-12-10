@@ -262,6 +262,15 @@ def _invariant(face, piece, origin_state, tol):
     return all(_rides(p, piece, start, boxed, tol) for p, _ in _samples(face, 5))
 
 
+def _all_invariant(faces, piece, origin_state, tol):
+    """True if every face of faces is _invariant under piece; reports which side face it is at."""
+    for k, face in enumerate(faces):
+        progress.detail(f"checking side face {k + 1} of {len(faces)}")
+        if not _invariant(face, piece, origin_state, tol):
+            return False
+    return True
+
+
 def _boxed(faces, tol, first=None):
     """[(face, its bounding box enlarged by tol)] for _rides, first (the face the points are sampled on: an invariant
     face keeps them) at the front. Only the faces whose box holds a point can be within tol of it, which spares most
@@ -479,7 +488,7 @@ def _helix(a, b, na, nb, others, state, length_tol, size):
     if not _lands(moved, b, length_tol):
         lands = moved.CenterOfMass.distanceToPoint(cb) <= TWIST_FIT * size and _normal(moved).dot(nb) < -1 + TWIST_FIT
         return TWISTS if close and lands else None
-    if not all(_invariant(f, piece, state, FOLLOW_TOL * size) for f in others):
+    if not _all_invariant(others, piece, state, FOLLOW_TOL * size):
         return SIDE_FACE if close else PATH
     return piece, not _follows(a, b, others, piece, FOLLOW_TOL * size)
 
@@ -519,12 +528,12 @@ def _piece(solid, a, b, na, nb, others, tol, length_tol, size):
         moved.translate(d)
         if d.Length >= length_tol and objects.coincident_faces(moved, b, length_tol):
             piece = Piece(tuple(a.CenterOfMass), tuple(App.Vector(d).normalize()), 0, d.Length)
-            if all(_invariant(f, piece, state, length_tol) for f in others):
+            if _all_invariant(others, piece, state, length_tol):
                 return piece, False
             reason = PATH if _leaves_line(solid, a, others, d, length_tol) else SIDE_FACE
     else:
         piece = _rotation(a, b, others, na, nb, tol, length_tol)
-        if piece is not None and all(_invariant(f, piece, state, length_tol) for f in others):
+        if piece is not None and _all_invariant(others, piece, state, length_tol):
             return piece, False
         if curved and _screw_maps(a, b, na, nb, length_tol):
             reason = PATH
@@ -567,7 +576,7 @@ def _ring(solid, tol, length_tol):
         return NO_AXIS
     point, axis = line
     turn = Piece(tuple(point), tuple(axis), 360.0, 0.0)
-    if not all(_invariant(f, turn, (None, faces), length_tol) for f in faces):
+    if not _all_invariant(faces, turn, (None, faces), length_tol):
         return NO_AXIS
     u = _meridian(solid, point, axis, length_tol)
     if u is None:  # no seam: angle 0 about the axis

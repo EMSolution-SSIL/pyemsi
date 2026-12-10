@@ -1588,7 +1588,20 @@ def coincident_faces(a, b, tol):
         return False
     if abs(a.Area - b.Area) > tol * max(1.0, a.Area) or a.CenterOfMass.distanceToPoint(b.CenterOfMass) > tol:
         return False
-    return a.distToShape(b)[0] <= tol
+    if _coplanar(a, b, tol):  # same box, area and centre in one plane: they overlap (no case seen where not)
+        return True
+    return a.distToShape(b)[0] <= tol  # seconds for faces of hundreds of edges
+
+
+def _coplanar(a, b, tol):
+    """True if faces a and b, of the same box and centre within tol, are planar and in one plane within tol."""
+    if type(a.Surface).__name__ != "Plane" or type(b.Surface).__name__ != "Plane":
+        return False
+    na, nb = a.Surface.Axis, b.Surface.Axis
+    if na.Length == 0 or nb.Length == 0:
+        return False
+    tilt = na.cross(nb).Length / (na.Length * nb.Length)  # sin of the angle between the planes
+    return tilt * max(a.BoundBox.DiagonalLength, 1.0) <= tol
 
 
 def face_solids(shape, face):
