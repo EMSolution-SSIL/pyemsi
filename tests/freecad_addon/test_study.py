@@ -1330,6 +1330,7 @@ class StudyTest(unittest.TestCase):
 
     def test_swept_job_recognises_and_rebuilds_once(self):
         # validation's check and the job it then writes share one recognition and one rebuild of the body
+        sweeps._recent.clear()  # another test may have recognised the same strand
         self.swept_job(helix_pipe(10, 15, 1.2, ("circle", 0.45), frenet=False))
         with (
             mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise,
@@ -1340,7 +1341,11 @@ class StudyTest(unittest.TestCase):
         self.assertIsNone(sweeps.memo)  # kept only while write_job writes the job
         with mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise:
             self.read_job()
-        self.assertEqual(recognise.call_count, 1)  # a new job recognises it anew
+        self.assertEqual(recognise.call_count, 0)  # a new job of the unchanged body reuses its recognition
+        sweeps._recent.clear()
+        with mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise:
+            self.read_job()
+        self.assertEqual(recognise.call_count, 1)  # without it, recognised anew
 
     def rebuilt_strand_with_excitation(self):
         """A Standard-mode strand (its seam twists: rebuilt) with an excitation on the original body's far end face.

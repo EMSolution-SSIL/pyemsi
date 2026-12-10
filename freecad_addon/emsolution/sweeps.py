@@ -150,19 +150,43 @@ def _crossings(p, piece, c, n, reach):
 def _phase(p, piece, start, tol):
     """The fraction s in [0, 1] of piece's motion that moves a point of start (its planar start face) onto p: the
     nearest one, within tol. None when no point of start gets there."""
-    c, n = start.CenterOfMass, _normal(start)
+    c, n, reach = _plane_of(start)
     if piece.angle:
-        found = _crossings(p, piece, c, n, start.BoundBox.DiagonalLength + tol)
+        found = _crossings(p, piece, c, n, reach + tol)
     else:
         rate = piece.advance * n.dot(App.Vector(*piece.axis))
         found = [n.dot(p - c) / rate] if abs(rate) > tol else []
-    best = None
+    best, box = None, _box(start, tol)
     for s in found:
         if -1e-6 <= s <= 1 + 1e-6:
-            dist = _distance(start, _move(p, piece, -s))
+            q = _move(p, piece, -s)
+            if not box.isInside(q):  # farther than tol from start
+                continue
+            dist = _distance(start, q)
             if dist <= tol and (best is None or dist < best[0]):
                 best = (dist, min(max(s, 0.0), 1.0))
     return None if best is None else best[1]
+
+
+_planes = {}  # face hashCode -> [(face, (centre, normal, diagonal))], cleared with _boxes
+
+
+def _forget():
+    """Drop the boxes and planes kept for one recognition."""
+    _boxes.clear()
+    _planes.clear()
+
+
+def _plane_of(start):
+    """(centre of mass, outward normal, bounding box diagonal) of the planar face start, once per face while one body
+    is recognised: _phase asks for them for every sample point."""
+    found = _planes.setdefault(start.hashCode(), [])
+    for f, values in found:
+        if f.isSame(start):
+            return values
+    values = (start.CenterOfMass, _normal(start), start.BoundBox.DiagonalLength)
+    found.append((start, values))
+    return values
 
 
 def _invariant(face, piece, origin_state, tol):
@@ -184,7 +208,7 @@ def _boxed(faces, tol, first=None):
     return [(f, _box(f, tol)) for f in ([first] if first is not None else []) + [f for f in faces if f is not first]]
 
 
-_boxes = {}  # (face hashCode, tol) -> [(face, box)], while one body is recognised (recognise_body clears it)
+_boxes = {}  # (face hashCode, tol) -> [(face, box)], while one body is recognised (_forget clears it)
 
 
 def _box(face, tol):
@@ -898,11 +922,11 @@ def recognise(solid, start_face=None, tol=1e-6):
     """The Sweep solid is, or the reason it is not one (a string). start_face: a face name of solid ("Face3") to
     sweep from; without it, any flat end face (the longest sweep when several match), or a closed ring's cut."""
     start = None if start_face is None else int(start_face[4:]) - 1
-    _boxes.clear()
+    _forget()
     try:
         return _recognise(solid, start, start_face, tol)
     finally:
-        _boxes.clear()
+        _forget()
 
 
 def _piece_solid(face, piece):
@@ -1017,11 +1041,11 @@ def recognise_body(shape, start_faces=(), tol=1e-6):
     if key in _recent:
         _recent.move_to_end(key)
     else:
-        _boxes.clear()
+        _forget()
         try:
             _recent[key] = _recognise_body(shape, start_faces, tol)
         finally:
-            _boxes.clear()
+            _forget()
         while len(_recent) > RECENT:
             _recent.popitem(last=False)
     if memo is not None:
