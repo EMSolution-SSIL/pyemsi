@@ -179,9 +179,9 @@ _outlines = {}  # (face hashCode, tol) -> [(face, outline)], cleared with _boxes
 
 
 def _outline(face, tol):
-    """(centre, normal, u, v, starts, ends, margin) of the planar face: its wires as 2D segments (starts, ends: k x 2
-    arrays) in the frame (centre; u, v) of its plane, within margin / 2 - tol of the wires. Once per face while one
-    body is recognised."""
+    """(centre, normal, u, v, starts, ends, margin, edges, owner) of the planar face: its edges as 2D segments (starts,
+    ends: k x 2 arrays) in the frame (centre; u, v) of its plane, within margin / 2 - tol of the edges, owner[i] the
+    index in edges of segment i's edge. Once per face while one body is recognised."""
     found = _outlines.setdefault((face.hashCode(), tol), [])
     for f, values in found:
         if f.isSame(face):
@@ -193,23 +193,33 @@ def _outline(face, tol):
     u.normalize()
     v = n.cross(u)
     step = max(1e-4 * face.BoundBox.DiagonalLength, tol)
-    starts, ends = [], []
-    for wire in face.Wires:
-        xy = [((q - c).dot(u), (q - c).dot(v)) for q in wire.discretize(Deflection=step)]
-        if len(xy) > 1 and xy[0] != xy[-1]:
-            xy.append(xy[0])
+    starts, ends, owner, edges = [], [], [], face.Edges
+    for k, edge in enumerate(edges):
+        xy = [((q - c).dot(u), (q - c).dot(v)) for q in edge.discretize(Deflection=step)]
         starts += xy[:-1]
         ends += xy[1:]
-    values = (c, n, u, v, np.array(starts, float).reshape(-1, 2), np.array(ends, float).reshape(-1, 2), 2 * step + tol)
+        owner += [k] * (len(xy) - 1)
+    a, b = np.array(starts, float).reshape(-1, 2), np.array(ends, float).reshape(-1, 2)
+    values = (c, n, u, v, a, b, 2 * step + tol, edges, np.array(owner, int))
     found.append((face, values))
     return values
+
+
+def _edge_distance(edge, q):
+    """The distance of point q from edge, by projection onto its curve (an upper bound where the projection falls
+    outside the edge's range, so only a small result is exact enough to keep)."""
+    try:
+        u0, u1 = edge.ParameterRange
+        return (edge.valueAt(min(max(edge.Curve.parameter(q), u0), u1)) - q).Length
+    except Exception:  # a curve that cannot project
+        return math.inf
 
 
 def _plane_distance(face, q, tol):
     """_distance of point q from the planar face, exact within tol: from its plane where q lies over the face well
     inside its wires, infinite well outside them (farther than tol), else _distance. Face.isPartOfDomain takes about a
     millisecond on a face of a long outline, and _phase asks for tens of thousands of points."""
-    c, n, u, v, a, b, margin = _outline(face, tol)
+    c, n, u, v, a, b, margin, edges, owner = _outline(face, tol)
     w = q - c
     height = abs(w.dot(n))
     if height > tol or not len(a):  # no closer than its plane
@@ -217,8 +227,10 @@ def _plane_distance(face, q, tol):
     p = np.array([w.dot(u), w.dot(v)])
     ab = b - a
     t = np.clip(((p - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-300), 0.0, 1.0)
-    if np.min(np.linalg.norm(a + ab * t[:, None] - p, axis=1)) <= margin:  # near a wire: the outline is not exact
-        return _distance(face, q)
+    gap = np.linalg.norm(a + ab * t[:, None] - p, axis=1)
+    if np.min(gap) <= margin:  # near an edge, where the outline is not exact: the samples _phase moves back land there
+        near = min((_edge_distance(edges[k], q) for k in set(owner[gap <= margin].tolist())), default=math.inf)
+        return near if near <= tol else _distance(face, q)
     up = (a[:, 1] > p[1]) != (b[:, 1] > p[1])  # segments crossing the horizontal line through p
     x = a[up, 0] + (p[1] - a[up, 1]) * ab[up, 0] / ab[up, 1]
     return height if np.count_nonzero(x > p[0]) % 2 else math.inf
