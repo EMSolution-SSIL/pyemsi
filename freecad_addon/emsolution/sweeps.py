@@ -12,8 +12,9 @@ piece's side faces. Recognised are:
 - closed chains (a racetrack): no end faces; cut at a joint, a flat section where the faces of two pieces meet
   without a corner, and walked as a chain until a piece ends back on that section."""
 
+import hashlib
 import math
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 
 import numpy as np
 
@@ -180,12 +181,23 @@ def _boxed(faces, tol, first=None):
     """[(face, its bounding box enlarged by tol)] for _rides, first (the face the points are sampled on: an invariant
     face keeps them) at the front. Only the faces whose box holds a point can be within tol of it, which spares most
     of the distance computations on a body of hundreds of faces."""
-    out = []
-    for f in ([first] if first is not None else []) + [f for f in faces if first is None or not f.isSame(first)]:
-        box = f.BoundBox
-        box.enlarge(tol)
-        out.append((f, box))
-    return out
+    return [(f, _box(f, tol)) for f in ([first] if first is not None else []) + [f for f in faces if f is not first]]
+
+
+_boxes = {}  # (face hashCode, tol) -> [(face, box)], while one body is recognised (recognise_body clears it)
+
+
+def _box(face, tol):
+    """face's exact bounding box enlarged by tol (Face.BoundBox can be wrong before the face is tessellated: flat in z
+    for a quarter torus), once per face while one body is recognised."""
+    found = _boxes.setdefault((face.hashCode(), tol), [])
+    for f, box in found:
+        if f.isSame(face):
+            return box
+    box = face.optimalBoundingBox(False, False)
+    box.enlarge(tol)
+    found.append((face, box))
+    return box
 
 
 def _rides(p, piece, start, sides, tol):
@@ -503,13 +515,15 @@ def _forward(d, tol):
 
 
 def _topology(solid):
-    """(owners, face_edges): the set of face indexes holding each edge of solid, and of edge indexes of each face."""
-    edges = solid.Edges
+    """(owners, face_edges, faces, edges): the set of face indexes holding each edge of solid, and of edge indexes of
+    each face; then solid.Faces and solid.Edges, kept, as a walk asks for them at each step."""
+    edges, faces = solid.Edges, solid.Faces
     index = {}  # hashCode -> edge indexes: the same edge hashes alike, so each face looks up its edges directly
     for n, e in enumerate(edges):
         index.setdefault(e.hashCode(), []).append(n)
-    face_edges = [{n for g in f.Edges for n in index.get(g.hashCode(), ()) if edges[n].isSame(g)} for f in solid.Faces]
-    return [{k for k, held in enumerate(face_edges) if n in held} for n in range(len(edges))], face_edges
+    face_edges = [{n for g in f.Edges for n in index.get(g.hashCode(), ()) if edges[n].isSame(g)} for f in faces]
+    owners = [{k for k, held in enumerate(face_edges) if n in held} for n in range(len(edges))]
+    return owners, face_edges, faces, edges
 
 
 def _section(edges):
@@ -646,8 +660,7 @@ def _walk(solid, i, topology, tol, length_tol, size):
     Each step's piece is the faces not yet used that touch the current section; its far boundary, the edges it shares
     with other faces, is the next section (or the end face). Where those edges make no section (a face spans several
     pieces), the walk goes on by _span_step, and every face must then ride one of the pieces."""
-    faces = solid.Faces
-    face_edges = topology[1]
+    face_edges, faces = topology[1], topology[2]
     used, boundary, cur = {i}, face_edges[i], faces[i]
     pieces, starts, rebuild, volume, length, end, spanning = [], [], False, 0.0, 0.0, None, False
     while end is None:
@@ -688,8 +701,7 @@ def _edge_step(solid, cur, used, boundary, topology, tol, length_tol, size, clos
     group, far edges), a piece's reason, or None when the edges make no section. closing: (edges, face) of a closed
     walk's start section; a piece whose far boundary is those edges ends on it, with end CLOSES. behind: faces left
     out of the piece but not used (the closed walk's first step, which goes one way from its start section)."""
-    faces, edges = solid.Faces, solid.Edges
-    owners, face_edges = topology
+    owners, face_edges, faces, edges = topology
     end = None
     group = {k for k in range(len(faces)) if k not in used and k not in behind and face_edges[k] & boundary}
     inner = set().union(*(face_edges[k] for k in group))
@@ -727,8 +739,8 @@ def _smooth(edge, f, g):
 def _joints(solid, topology, length_tol):
     """The flat sections of solid bounded by edges along which two faces meet without a corner (the joints of a closed
     chain), none a face of solid: [(section face, its edge indexes)], each once."""
-    faces, edges, vertexes = solid.Faces, solid.Edges, solid.Vertexes
-    owners, face_edges = topology
+    owners, face_edges, faces, edges = topology
+    vertexes = solid.Vertexes
     smooth = [
         n
         for n, e in enumerate(edges)
@@ -775,8 +787,7 @@ def _closed_walk(solid, section, edges, topology, tol, length_tol, size):
     """(path length, Sweep) of solid as a closed chain walked from section (a joint from _joints, edges its edge
     indexes) the way its normal points, until a piece ends back on it. The reason the walk stops when it found a piece
     before; None when section starts no closed chain (an open chain's joint: the walk reaches an end face)."""
-    faces = solid.Faces
-    face_edges = topology[1]
+    face_edges, faces = topology[1], topology[2]
     c, forward = section.CenterOfMass, _normal(section)
     behind = {k for k, f in enumerate(faces) if face_edges[k] & edges and forward.dot(f.CenterOfMass - c) < 0}
     start = section.copy()
@@ -887,7 +898,11 @@ def recognise(solid, start_face=None, tol=1e-6):
     """The Sweep solid is, or the reason it is not one (a string). start_face: a face name of solid ("Face3") to
     sweep from; without it, any flat end face (the longest sweep when several match), or a closed ring's cut."""
     start = None if start_face is None else int(start_face[4:]) - 1
-    return _recognise(solid, start, start_face, tol)
+    _boxes.clear()
+    try:
+        return _recognise(solid, start, start_face, tol)
+    finally:
+        _boxes.clear()
 
 
 def _piece_solid(face, piece):
@@ -988,14 +1003,30 @@ def remembered(key, make):
     return memo[key]
 
 
+RECENT = 16  # recognitions kept between calls, the least recently used dropped first
+_recent = OrderedDict()  # recognise_body's key -> its result
+
+
 def recognise_body(shape, start_faces=(), tol=1e-6):
     """One Sweep per solid of shape, in shape.Solids order, or the first refusal (a string, prefixed "solid k: " when
     there are several solids). start_faces: face names of shape, each matched to the solid holding it. Once per shape
-    while memo is kept."""
-    if memo is None:
-        return _recognise_body(shape, start_faces, tol)
-    key = ("recognise", shape.exportBrepToString(), tuple(start_faces), tol)
-    return remembered(key, lambda: _recognise_body(shape, start_faces, tol))
+    (its BREP): recognising a body of hundreds of faces takes long, and Validate, Generate mesh and the job each ask."""
+    key = ("recognise", hashlib.sha1(shape.exportBrepToString().encode()).hexdigest(), tuple(start_faces), tol)
+    if memo is not None and key in memo:
+        return memo[key]
+    if key in _recent:
+        _recent.move_to_end(key)
+    else:
+        _boxes.clear()
+        try:
+            _recent[key] = _recognise_body(shape, start_faces, tol)
+        finally:
+            _boxes.clear()
+        while len(_recent) > RECENT:
+            _recent.popitem(last=False)
+    if memo is not None:
+        memo[key] = _recent[key]
+    return _recent[key]
 
 
 def _recognise_body(shape, start_faces, tol):
