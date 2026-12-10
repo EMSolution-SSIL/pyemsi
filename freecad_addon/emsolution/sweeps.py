@@ -172,12 +172,26 @@ def _invariant(face, piece, origin_state, tol):
     motion; it is then moved forward, or back when forward would pass the end, and a fraction that fits neither way is
     skipped."""
     start, sides = origin_state
-    return all(_rides(p, piece, start, sides, tol) for p, _ in _samples(face, 5))
+    boxed = _boxed(sides, tol, face)
+    return all(_rides(p, piece, start, boxed, tol) for p, _ in _samples(face, 5))
+
+
+def _boxed(faces, tol, first=None):
+    """[(face, its bounding box enlarged by tol)] for _rides, first (the face the points are sampled on: an invariant
+    face keeps them) at the front. Only the faces whose box holds a point can be within tol of it, which spares most
+    of the distance computations on a body of hundreds of faces."""
+    out = []
+    for f in ([first] if first is not None else []) + [f for f in faces if first is None or not f.isSame(first)]:
+        box = f.BoundBox
+        box.enlarge(tol)
+        out.append((f, box))
+    return out
 
 
 def _rides(p, piece, start, sides, tol):
     """True if point p traces back to start (None: a closed ring, from anywhere) along piece, and stays on sides when
-    moved by the fractions of the piece that keep it within the piece: _invariant for one point."""
+    moved by the fractions of the piece that keep it within the piece: _invariant for one point. sides: _boxed's
+    list of the side faces."""
     s = 0.0 if start is None else _phase(p, piece, start, tol)
     if s is None:
         return False
@@ -187,7 +201,7 @@ def _rides(p, piece, start, sides, tol):
                 continue
             f = -f
         q = _move(p, piece, f)
-        if all(_distance(side, q) > tol for side in sides):
+        if not any(box.isInside(q) and _distance(side, q) <= tol for side, box in sides):
             return False
     return True
 
@@ -491,7 +505,10 @@ def _forward(d, tol):
 def _topology(solid):
     """(owners, face_edges): the set of face indexes holding each edge of solid, and of edge indexes of each face."""
     edges = solid.Edges
-    face_edges = [{n for n, e in enumerate(edges) if any(e.isSame(g) for g in f.Edges)} for f in solid.Faces]
+    index = {}  # hashCode -> edge indexes: the same edge hashes alike, so each face looks up its edges directly
+    for n, e in enumerate(edges):
+        index.setdefault(e.hashCode(), []).append(n)
+    face_edges = [{n for g in f.Edges for n in index.get(g.hashCode(), ()) if edges[n].isSame(g)} for f in solid.Faces]
     return [{k for k, held in enumerate(face_edges) if n in held} for n in range(len(edges))], face_edges
 
 
@@ -614,8 +631,9 @@ def _span_step(solid, cur, consumed, length_tol, size):
 def _covered(solid, skip, pieces, starts, tol):
     """True if each sample of each face of solid but those in skip rides one of pieces (from its start section)."""
     faces = solid.Faces
+    boxed = _boxed(faces, tol)
     return all(
-        any(_rides(p, piece, start, faces, tol) for piece, start in zip(pieces, starts))
+        any(_rides(p, piece, start, boxed, tol) for piece, start in zip(pieces, starts))
         for k, f in enumerate(faces)
         if k not in skip
         for p, _ in _samples(f, 5)
