@@ -35,6 +35,44 @@ def notify(text):
     QtWidgets.QMessageBox.information(Gui.getMainWindow(), "EMSolution", text)
 
 
+LARGE_MESH = 200_000  # elements: a larger finished mesh is shown in FreeCAD only on request (drawing it takes seconds)
+
+
+def vtk_cells(path):
+    """The element count of the legacy VTK file path, from its CELLS header line (the data after it is not read);
+    None when it has none."""
+    with open(path, "rb") as fh:
+        for _ in range(64):  # the header lines come first; points, binary, follow the POINTS line
+            line = fh.readline()
+            if not line:
+                return None
+            if line.startswith(b"POINTS"):
+                count = int(line.split()[1])
+                fh.seek(count * 3 * 8, os.SEEK_CUR)  # gmsh writes double coordinates
+                fh.readline()  # the end of the binary block
+                continue
+            if line.startswith(b"CELLS"):
+                return int(line.split()[1])
+    return None
+
+
+def large_mesh_text(count, mesh_file):
+    """The message for a finished mesh too large to show at once."""
+    return (
+        f"The mesh is written to {mesh_file}: {count:,} elements.\n\n"
+        "It is not shown in FreeCAD, as FreeCAD takes a while to draw a mesh this large. Show it anyway?"
+    )
+
+
+def offer_mesh(text):
+    """Ask whether to show a large finished mesh; True for Show mesh. The GUI smoke test replaces it."""
+    box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Information, "EMSolution", text, parent=Gui.getMainWindow())
+    show = box.addButton("Show mesh", QtWidgets.QMessageBox.AcceptRole)
+    box.addButton("Close", QtWidgets.QMessageBox.RejectRole)
+    box.exec()
+    return box.clickedButton() is show
+
+
 def notes_text(notes):
     """The message for the notes of a mesh run: what the mesher fixed by itself, and the poor elements per part."""
     return "The mesh is loaded. The mesher noted:\n\n" + "\n".join("• " + n for n in notes)
@@ -243,10 +281,16 @@ class MeshRun:
             # FreeCAD is busy while it loads and draws a large mesh: the window says so until it is done
             self.dialog.loading("Loading the mesh into FreeCAD…")
             try:
-                self.load_result()
+                skipped = self.load_result()
             finally:
                 self._close()
-            if self.notes:  # NOTE: lines, as runner.check passes them on (spec section 6: poor elements are warned)
+            if skipped:  # too large to show at once: the user decides
+                text = large_mesh_text(skipped, self.mesh_file)
+                if self.notes:
+                    text += "\n\n" + notes_text(self.notes).replace("The mesh is loaded. ", "")
+                if offer_mesh(text):
+                    self.show_mesh()
+            elif self.notes:  # NOTE: lines, as runner.check passes them on (spec section 6: poor elements are warned)
                 notify(notes_text(self.notes))
             return
         self._close()
@@ -257,18 +301,41 @@ class MeshRun:
                 Gui.getMainWindow(), "EMSolution", self.error or f"The mesher stopped with exit code {code}."
             )
 
-    def load_result(self):
+    def show_mesh(self):
+        """Load the finished mesh however large it is, the window saying so while FreeCAD is busy."""
+        dialog = LogDialog("")
+        dialog.show()
+        dialog.loading("Loading the mesh into FreeCAD…")
+        try:
+            self.load_result(force=True)
+        finally:
+            dialog.close()
+
+    def load_result(self, force=False):
+        """Show the finished mesh in the Study's MeshResult. A mesh of more than LARGE_MESH elements is not loaded
+        unless force: FreeCAD draws it for many seconds. Returns its element count then (an earlier MeshResult is
+        emptied, not left showing an older mesh as if current), else None."""
         import Fem
         import FemGui  # noqa: F401  registers the view provider for FEM meshes
 
         doc = self.study.Document
+        path = os.path.join(os.path.dirname(self.job), "mesh.vtk")
+        count = vtk_cells(path)
         mesh_obj = self.study.MeshResult
-        if mesh_obj is None:
-            mesh_obj = doc.addObject("Fem::FemMeshObject", "MeshResult")
-            self.study.addObject(mesh_obj)
-            self.study.MeshResult = mesh_obj
-        mesh_obj.FemMesh = Fem.read(os.path.join(os.path.dirname(self.job), "mesh.vtk"))
-        doc.recompute()
+        skipped = count is not None and count > LARGE_MESH and not force
+        if skipped:
+            if mesh_obj is not None:
+                mesh_obj.FemMesh = Fem.FemMesh()
+                doc.recompute()
+        else:
+            if mesh_obj is None:
+                mesh_obj = doc.addObject("Fem::FemMeshObject", "MeshResult")
+                self.study.addObject(mesh_obj)
+                self.study.MeshResult = mesh_obj
+            mesh_obj.FemMesh = Fem.read(path)
+            doc.recompute()
+        if force:
+            return None
         folder, name = os.path.split(self.mesh_file)
         if self.rotor_file:
             name += " and " + os.path.basename(self.rotor_file)
@@ -277,6 +344,7 @@ class MeshRun:
             f"{name} written to {folder} from Study {self.study.Label}{replaced}\n"
             'Input files read it with INPUT_MESH_FILE = "GMSH" (11).\n'
         )
+        return count if skipped else None
 
 
 class CheckRun(MeshRun):
