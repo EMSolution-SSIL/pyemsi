@@ -696,7 +696,7 @@ def main():
     assert run.error == "", run.error
     assert study.MeshResult is not None and study.MeshResult.FemMesh.VolumeCount > 0
     assert os.path.isfile(jobwriter.mesh_file(study)), "no pre_geom.msh beside the document"
-    assert os.path.isfile(os.path.join(jobwriter.scratch_folder(study), "mesh.unv"))
+    assert os.path.isfile(os.path.join(jobwriter.scratch_folder(study), "mesh.vtk"))
     assert not run.replaced
     log.append(f"mesh ok: {study.MeshResult.FemMesh.VolumeCount} volumes")
 

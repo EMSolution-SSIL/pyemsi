@@ -211,7 +211,7 @@ class MeshSym3DTest(unittest.TestCase):
         kinds, inverted, loose = mesh_check_3d(self.files()[0], (10, 30), (0, 10))
         self.assertEqual((inverted, loose), (0, 0))
         self.assertEqual(sorted(groups(self.files()[0])), [1, 2])
-        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.unv")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "mesh.vtk")))
         self.assertIn("Inner", r.stdout)
 
     def test_each_copy_takes_its_part_mat_id(self):  # outer copies alternate MAT_ID 2 and 3
@@ -272,7 +272,7 @@ class MeshSym3DTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("CHECK OK", r.stdout)
         self.assertFalse(os.path.exists(self.files()[0]))
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "mesh.unv")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "mesh.vtk")))
 
     def excitation(self, **face):
         """The excitation Exc (SMAT_ID 101) on the one face write_face(**face) draws."""

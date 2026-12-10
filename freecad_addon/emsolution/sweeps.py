@@ -12,8 +12,9 @@ piece's side faces. Recognised are:
 - closed chains (a racetrack): no end faces; cut at a joint, a flat section where the faces of two pieces meet
   without a corner, and walked as a chain until a piece ends back on that section."""
 
+import hashlib
 import math
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 
 import numpy as np
 
@@ -21,6 +22,7 @@ import FreeCAD as App
 import Part
 
 from . import objects
+from . import progress
 
 # A screw motion: a turn by angle (degrees) about the axis through origin, then an advance (mm) along that axis. A
 # straight piece has angle 0 and advance its length; origin is then the profile's centre of mass. A revolved piece has
@@ -149,19 +151,102 @@ def _crossings(p, piece, c, n, reach):
 def _phase(p, piece, start, tol):
     """The fraction s in [0, 1] of piece's motion that moves a point of start (its planar start face) onto p: the
     nearest one, within tol. None when no point of start gets there."""
-    c, n = start.CenterOfMass, _normal(start)
+    c, n, reach = _plane_of(start)
     if piece.angle:
-        found = _crossings(p, piece, c, n, start.BoundBox.DiagonalLength + tol)
+        found = _crossings(p, piece, c, n, reach + tol)
     else:
         rate = piece.advance * n.dot(App.Vector(*piece.axis))
         found = [n.dot(p - c) / rate] if abs(rate) > tol else []
     best = None
     for s in found:
         if -1e-6 <= s <= 1 + 1e-6:
-            dist = _distance(start, _move(p, piece, -s))
+            dist = _plane_distance(start, _move(p, piece, -s), tol)
             if dist <= tol and (best is None or dist < best[0]):
                 best = (dist, min(max(s, 0.0), 1.0))
     return None if best is None else best[1]
+
+
+_planes = {}  # face hashCode -> [(face, (centre, normal, diagonal))], cleared with _boxes
+
+
+def _forget():
+    """Drop the boxes, planes and outlines kept for one recognition."""
+    _boxes.clear()
+    _planes.clear()
+    _outlines.clear()
+
+
+_outlines = {}  # (face hashCode, tol) -> [(face, outline)], cleared with _boxes
+
+
+def _outline(face, tol):
+    """(centre, normal, u, v, starts, ends, margin, edges, owner) of the planar face: its edges as 2D segments (starts,
+    ends: k x 2 arrays) in the frame (centre; u, v) of its plane, within margin / 2 - tol of the edges, owner[i] the
+    index in edges of segment i's edge. Once per face while one body is recognised."""
+    found = _outlines.setdefault((face.hashCode(), tol), [])
+    for f, values in found:
+        if f.isSame(face):
+            return values
+    c, n = face.CenterOfMass, _normal(face)
+    u = n.cross(App.Vector(1, 0, 0))
+    if u.Length < 0.5:
+        u = n.cross(App.Vector(0, 1, 0))
+    u.normalize()
+    v = n.cross(u)
+    step = max(1e-4 * face.BoundBox.DiagonalLength, tol)
+    starts, ends, owner, edges = [], [], [], face.Edges
+    for k, edge in enumerate(edges):
+        xy = [((q - c).dot(u), (q - c).dot(v)) for q in edge.discretize(Deflection=step)]
+        starts += xy[:-1]
+        ends += xy[1:]
+        owner += [k] * (len(xy) - 1)
+    a, b = np.array(starts, float).reshape(-1, 2), np.array(ends, float).reshape(-1, 2)
+    values = (c, n, u, v, a, b, 2 * step + tol, edges, np.array(owner, int))
+    found.append((face, values))
+    return values
+
+
+def _edge_distance(edge, q):
+    """The distance of point q from edge, by projection onto its curve (an upper bound where the projection falls
+    outside the edge's range, so only a small result is exact enough to keep)."""
+    try:
+        u0, u1 = edge.ParameterRange
+        return (edge.valueAt(min(max(edge.Curve.parameter(q), u0), u1)) - q).Length
+    except Exception:  # a curve that cannot project
+        return math.inf
+
+
+def _plane_distance(face, q, tol):
+    """_distance of point q from the planar face, exact within tol: from its plane where q lies over the face well
+    inside its wires, infinite well outside them (farther than tol), else _distance. Face.isPartOfDomain takes about a
+    millisecond on a face of a long outline, and _phase asks for tens of thousands of points."""
+    c, n, u, v, a, b, margin, edges, owner = _outline(face, tol)
+    w = q - c
+    height = abs(w.dot(n))
+    if height > tol or not len(a):  # no closer than its plane
+        return height if len(a) else _distance(face, q)
+    p = np.array([w.dot(u), w.dot(v)])
+    ab = b - a
+    t = np.clip(((p - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-300), 0.0, 1.0)
+    gap = np.linalg.norm(a + ab * t[:, None] - p, axis=1)
+    if np.min(gap) <= margin:  # near an edge, where the outline is not exact: the samples _phase moves back land there
+        near = min((_edge_distance(edges[k], q) for k in set(owner[gap <= margin].tolist())), default=math.inf)
+        return near if near <= tol else _distance(face, q)
+    up = (a[:, 1] > p[1]) != (b[:, 1] > p[1])  # segments crossing the horizontal line through p
+    x = a[up, 0] + (p[1] - a[up, 1]) * ab[up, 0] / ab[up, 1]
+    return height if np.count_nonzero(x > p[0]) % 2 else math.inf
+
+
+def _plane_of(start):
+    """(centre of mass, outward normal, bounding box diagonal) of the planar face start, once per face while one body
+    is recognised: _phase asks for them for every sample point."""
+    found = _planes.setdefault(start.hashCode(), [])
+    for f, values in found:
+        if f.isSame(start):
+            return values
+    values = (start.CenterOfMass, _normal(start), start.BoundBox.DiagonalLength)
+    found.append((start, values))
+    return values
 
 
 def _invariant(face, piece, origin_state, tol):
@@ -171,13 +256,53 @@ def _invariant(face, piece, origin_state, tol):
     list of the piece's side faces. On an open piece each sample must trace back to start, at a fraction s of the
     motion; it is then moved forward, or back when forward would pass the end, and a fraction that fits neither way is
     skipped."""
+    progress.tick()
     start, sides = origin_state
-    return all(_rides(p, piece, start, sides, tol) for p, _ in _samples(face, 5))
+    boxed = _boxed(sides, tol, face)
+    return all(_rides(p, piece, start, boxed, tol) for p, _ in _samples(face, 5))
+
+
+_where = ""  # the part of the recognition _all_invariant's progress detail belongs to ("end face 1 of 2, try 3")
+
+
+def _all_invariant(faces, piece, origin_state, tol):
+    """True if every face of faces is _invariant under piece; reports which side face it is at."""
+    for k, face in enumerate(faces):
+        progress.detail(
+            f"{_where}: side face {k + 1} of {len(faces)}" if _where else f"side face {k + 1} of {len(faces)}"
+        )
+        if not _invariant(face, piece, origin_state, tol):
+            return False
+    return True
+
+
+def _boxed(faces, tol, first=None):
+    """[(face, its bounding box enlarged by tol)] for _rides, first (the face the points are sampled on: an invariant
+    face keeps them) at the front. Only the faces whose box holds a point can be within tol of it, which spares most
+    of the distance computations on a body of hundreds of faces."""
+    return [(f, _box(f, tol)) for f in ([first] if first is not None else []) + [f for f in faces if f is not first]]
+
+
+_boxes = {}  # (face hashCode, tol) -> [(face, box)], while one body is recognised (_forget clears it)
+
+
+def _box(face, tol):
+    """face's exact bounding box enlarged by tol (Face.BoundBox can be wrong before the face is tessellated: flat in z
+    for a quarter torus), once per face while one body is recognised."""
+    found = _boxes.setdefault((face.hashCode(), tol), [])
+    for f, box in found:
+        if f.isSame(face):
+            return box
+    box = face.optimalBoundingBox(False, False)
+    box.enlarge(tol)
+    found.append((face, box))
+    return box
 
 
 def _rides(p, piece, start, sides, tol):
     """True if point p traces back to start (None: a closed ring, from anywhere) along piece, and stays on sides when
-    moved by the fractions of the piece that keep it within the piece: _invariant for one point."""
+    moved by the fractions of the piece that keep it within the piece: _invariant for one point. sides: _boxed's
+    list of the side faces."""
     s = 0.0 if start is None else _phase(p, piece, start, tol)
     if s is None:
         return False
@@ -187,7 +312,7 @@ def _rides(p, piece, start, sides, tol):
                 continue
             f = -f
         q = _move(p, piece, f)
-        if all(_distance(side, q) > tol for side in sides):
+        if not any(box.isInside(q) and _distance(side, q) <= tol for side, box in sides):
             return False
     return True
 
@@ -368,7 +493,7 @@ def _helix(a, b, na, nb, others, state, length_tol, size):
     if not _lands(moved, b, length_tol):
         lands = moved.CenterOfMass.distanceToPoint(cb) <= TWIST_FIT * size and _normal(moved).dot(nb) < -1 + TWIST_FIT
         return TWISTS if close and lands else None
-    if not all(_invariant(f, piece, state, FOLLOW_TOL * size) for f in others):
+    if not _all_invariant(others, piece, state, FOLLOW_TOL * size):
         return SIDE_FACE if close else PATH
     return piece, not _follows(a, b, others, piece, FOLLOW_TOL * size)
 
@@ -408,12 +533,12 @@ def _piece(solid, a, b, na, nb, others, tol, length_tol, size):
         moved.translate(d)
         if d.Length >= length_tol and objects.coincident_faces(moved, b, length_tol):
             piece = Piece(tuple(a.CenterOfMass), tuple(App.Vector(d).normalize()), 0, d.Length)
-            if all(_invariant(f, piece, state, length_tol) for f in others):
+            if _all_invariant(others, piece, state, length_tol):
                 return piece, False
             reason = PATH if _leaves_line(solid, a, others, d, length_tol) else SIDE_FACE
     else:
         piece = _rotation(a, b, others, na, nb, tol, length_tol)
-        if piece is not None and all(_invariant(f, piece, state, length_tol) for f in others):
+        if piece is not None and _all_invariant(others, piece, state, length_tol):
             return piece, False
         if curved and _screw_maps(a, b, na, nb, length_tol):
             reason = PATH
@@ -456,7 +581,9 @@ def _ring(solid, tol, length_tol):
         return NO_AXIS
     point, axis = line
     turn = Piece(tuple(point), tuple(axis), 360.0, 0.0)
-    if not all(_invariant(f, turn, (None, faces), length_tol) for f in faces):
+    global _where
+    _where = "body of revolution"
+    if not _all_invariant(faces, turn, (None, faces), length_tol):
         return NO_AXIS
     u = _meridian(solid, point, axis, length_tol)
     if u is None:  # no seam: angle 0 about the axis
@@ -489,10 +616,15 @@ def _forward(d, tol):
 
 
 def _topology(solid):
-    """(owners, face_edges): the set of face indexes holding each edge of solid, and of edge indexes of each face."""
-    edges = solid.Edges
-    face_edges = [{n for n, e in enumerate(edges) if any(e.isSame(g) for g in f.Edges)} for f in solid.Faces]
-    return [{k for k, held in enumerate(face_edges) if n in held} for n in range(len(edges))], face_edges
+    """(owners, face_edges, faces, edges): the set of face indexes holding each edge of solid, and of edge indexes of
+    each face; then solid.Faces and solid.Edges, kept, as a walk asks for them at each step."""
+    edges, faces = solid.Edges, solid.Faces
+    index = {}  # hashCode -> edge indexes: the same edge hashes alike, so each face looks up its edges directly
+    for n, e in enumerate(edges):
+        index.setdefault(e.hashCode(), []).append(n)
+    face_edges = [{n for g in f.Edges for n in index.get(g.hashCode(), ()) if edges[n].isSame(g)} for f in faces]
+    owners = [{k for k, held in enumerate(face_edges) if n in held} for n in range(len(edges))]
+    return owners, face_edges, faces, edges
 
 
 def _section(edges):
@@ -614,8 +746,9 @@ def _span_step(solid, cur, consumed, length_tol, size):
 def _covered(solid, skip, pieces, starts, tol):
     """True if each sample of each face of solid but those in skip rides one of pieces (from its start section)."""
     faces = solid.Faces
+    boxed = _boxed(faces, tol)
     return all(
-        any(_rides(p, piece, start, faces, tol) for piece, start in zip(pieces, starts))
+        any(_rides(p, piece, start, boxed, tol) for piece, start in zip(pieces, starts))
         for k, f in enumerate(faces)
         if k not in skip
         for p, _ in _samples(f, 5)
@@ -628,11 +761,13 @@ def _walk(solid, i, topology, tol, length_tol, size):
     Each step's piece is the faces not yet used that touch the current section; its far boundary, the edges it shares
     with other faces, is the next section (or the end face). Where those edges make no section (a face spans several
     pieces), the walk goes on by _span_step, and every face must then ride one of the pieces."""
-    faces = solid.Faces
-    face_edges = topology[1]
+    face_edges, faces = topology[1], topology[2]
     used, boundary, cur = {i}, face_edges[i], faces[i]
     pieces, starts, rebuild, volume, length, end, spanning = [], [], False, 0.0, 0.0, None, False
+    global _where
     while end is None:
+        _where = f"walking the path: piece {len(pieces) + 1}, {len(used)} of {len(faces)} faces"
+        progress.detail(_where)
         step = _span_step(solid, cur, used, length_tol, size) if spanning else None
         if step is None and not spanning:
             step = _edge_step(solid, cur, used, boundary, topology, tol, length_tol, size)
@@ -670,8 +805,7 @@ def _edge_step(solid, cur, used, boundary, topology, tol, length_tol, size, clos
     group, far edges), a piece's reason, or None when the edges make no section. closing: (edges, face) of a closed
     walk's start section; a piece whose far boundary is those edges ends on it, with end CLOSES. behind: faces left
     out of the piece but not used (the closed walk's first step, which goes one way from its start section)."""
-    faces, edges = solid.Faces, solid.Edges
-    owners, face_edges = topology
+    owners, face_edges, faces, edges = topology
     end = None
     group = {k for k in range(len(faces)) if k not in used and k not in behind and face_edges[k] & boundary}
     inner = set().union(*(face_edges[k] for k in group))
@@ -709,8 +843,8 @@ def _smooth(edge, f, g):
 def _joints(solid, topology, length_tol):
     """The flat sections of solid bounded by edges along which two faces meet without a corner (the joints of a closed
     chain), none a face of solid: [(section face, its edge indexes)], each once."""
-    faces, edges, vertexes = solid.Faces, solid.Edges, solid.Vertexes
-    owners, face_edges = topology
+    owners, face_edges, faces, edges = topology
+    vertexes = solid.Vertexes
     smooth = [
         n
         for n, e in enumerate(edges)
@@ -757,8 +891,7 @@ def _closed_walk(solid, section, edges, topology, tol, length_tol, size):
     """(path length, Sweep) of solid as a closed chain walked from section (a joint from _joints, edges its edge
     indexes) the way its normal points, until a piece ends back on it. The reason the walk stops when it found a piece
     before; None when section starts no closed chain (an open chain's joint: the walk reaches an end face)."""
-    faces = solid.Faces
-    face_edges = topology[1]
+    face_edges, faces = topology[1], topology[2]
     c, forward = section.CenterOfMass, _normal(section)
     behind = {k for k, f in enumerate(faces) if face_edges[k] & edges and forward.dot(f.CenterOfMass - c) < 0}
     start = section.copy()
@@ -802,7 +935,11 @@ def _recognise(solid, start, label, tol):
         return NOT_AN_END.format(face=label)
     starts = planar if start is None else [start]
     reasons, best = [], None  # best: (path length, Sweep)
-    for i in starts:
+    global _where
+    tries = 0  # end face pairs tried as one piece, for the progress detail
+    for n, i in enumerate(starts):
+        _where = f"end face {n + 1} of {len(starts)}"
+        progress.detail(_where)
         a = faces[i]
         na = _normal(a)
         for j in planar:
@@ -815,6 +952,8 @@ def _recognise(solid, start, label, tol):
                 if d.Length < length_tol or (start is None and not _forward(d, length_tol)):
                     continue  # without a start face, each pair is tried one way: the other is the same sweep reversed
             others = [f for k, f in enumerate(faces) if k not in (i, j)]
+            tries += 1
+            _where = f"end face {n + 1} of {len(starts)}, try {tries}"
             result = _piece(solid, a, b, na, nb, others, tol, length_tol, size)
             if not isinstance(result, tuple):
                 if result:
@@ -869,7 +1008,11 @@ def recognise(solid, start_face=None, tol=1e-6):
     """The Sweep solid is, or the reason it is not one (a string). start_face: a face name of solid ("Face3") to
     sweep from; without it, any flat end face (the longest sweep when several match), or a closed ring's cut."""
     start = None if start_face is None else int(start_face[4:]) - 1
-    return _recognise(solid, start, start_face, tol)
+    _forget()
+    try:
+        return _recognise(solid, start, start_face, tol)
+    finally:
+        _forget()
 
 
 def _piece_solid(face, piece):
@@ -970,14 +1113,30 @@ def remembered(key, make):
     return memo[key]
 
 
+RECENT = 16  # recognitions kept between calls, the least recently used dropped first
+_recent = OrderedDict()  # recognise_body's key -> its result
+
+
 def recognise_body(shape, start_faces=(), tol=1e-6):
     """One Sweep per solid of shape, in shape.Solids order, or the first refusal (a string, prefixed "solid k: " when
     there are several solids). start_faces: face names of shape, each matched to the solid holding it. Once per shape
-    while memo is kept."""
-    if memo is None:
-        return _recognise_body(shape, start_faces, tol)
-    key = ("recognise", shape.exportBrepToString(), tuple(start_faces), tol)
-    return remembered(key, lambda: _recognise_body(shape, start_faces, tol))
+    (its BREP): recognising a body of hundreds of faces takes long, and Validate, Generate mesh and the job each ask."""
+    key = ("recognise", hashlib.sha1(shape.exportBrepToString().encode()).hexdigest(), tuple(start_faces), tol)
+    if memo is not None and key in memo:
+        return memo[key]
+    if key in _recent:
+        _recent.move_to_end(key)
+    else:
+        _forget()
+        try:
+            _recent[key] = _recognise_body(shape, start_faces, tol)
+        finally:
+            _forget()
+        while len(_recent) > RECENT:
+            _recent.popitem(last=False)
+    if memo is not None:
+        memo[key] = _recent[key]
+    return _recent[key]
 
 
 def _recognise_body(shape, start_faces, tol):

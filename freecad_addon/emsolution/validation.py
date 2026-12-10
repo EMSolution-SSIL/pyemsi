@@ -8,6 +8,7 @@ import FreeCAD as App
 import Part
 
 from . import airshapes, geometry, objects, sides, symmetry, sweeps
+from . import progress
 
 ERROR, WARNING = "error", "warning"
 
@@ -87,7 +88,10 @@ def validate(study):
         else:
             r.error(f"This document has {len(labels)} Studies, {listed}: delete all but one.")
         return r.problems
+    total = 13
+    progress.step("Updating the air regions", 0, total)
     refresh_padding(study)
+    progress.step("Collecting the bodies", 1, total)
     bodies, geometry_errors = geometry.study_geometry(study)  # with groups, the free objects
     for text in geometry_errors:
         r.error(text)
@@ -101,21 +105,33 @@ def validate(study):
         with_air |= {g.Name for g in objects.symmetric_groups(study)}
         included |= {g.Name for g in objects.symmetric_groups(study)}
     _old_items(study, r)
+    progress.step("Checking that bodies do not overlap", 2, total)
     _body_overlaps(bodies, study.Dimension, r)
     known = {"bodies": bodies}  # what geometry.not_meshed needs, worked out once
+    progress.step("Checking the items' references", 3, total)
     _links(study, with_air, r, known)
+    progress.step("Checking the mesh settings and Swept Bodies", 4, total)
     _settings(study, with_air, r, bodies + objects.cell_bodies(study))
     if grouped:
+        progress.step("Checking the Symmetric Groups", 5, total)
         _groups(study, bodies, r)
     else:
+        progress.step("Checking the air region", 5, total)
         _air(study, bodies, r)
+        progress.step("Checking the sliding interfaces", 6, total)
         _slides(study, bodies, r)
     meshed_bodies = bodies + objects.cell_bodies(study)  # with groups, the cells come besides the free objects
+    progress.step("Checking mesh sizes against body thickness", 7, total)
     _coarse(study, meshed_bodies, r)
+    progress.step("Checking the transfinite items", 8, total)
     _transfinite(study, meshed_bodies, r)
+    progress.step("Checking names", 9, total)
     _names(study, bodies, included, r)
+    progress.step("Checking the materials", 10, total)
     _materials(study, r, known)
+    progress.step("Checking the remaining references", 11, total)
     _links_not_bodies(study, bodies + objects.cell_bodies(study), r)
+    progress.step("Done", total, total)
     return r.problems
 
 
@@ -480,6 +496,7 @@ def _swept_bodies(study, included, bodies, r):
                     [(b, "")],
                 )
                 continue
+            progress.step(f"Recognising {name} as a sweep (Swept Body {w.Label})")
             shape = geometry.global_shape(b)
             # a stale start face is reported in _links; recognise_body only gets faces the body has
             starts = [s for sb, sub_list in w.StartFace if sb.Name == b.Name for s in sub_list if _has(b, s)]
@@ -511,6 +528,7 @@ def _swept_bodies(study, included, bodies, r):
     order = {b.Name: i for i, (_, b, _) in enumerate(found)}
     for i, (w, b, shape) in enumerate(found):
         name = objects.display_name(b)
+        progress.step(f"Checking what Swept Body {w.Label}: {name} touches")
         tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
         box = shape.BoundBox
         box.enlarge(tol)

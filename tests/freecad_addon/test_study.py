@@ -794,7 +794,7 @@ class StudyTest(unittest.TestCase):
         r = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(folder, "pre_geom.msh")))
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
 
     def test_body_in_app_part_is_exported_in_global_coordinates(self):
         part = self.doc.addObject("App::Part", "Part")
@@ -1330,6 +1330,7 @@ class StudyTest(unittest.TestCase):
 
     def test_swept_job_recognises_and_rebuilds_once(self):
         # validation's check and the job it then writes share one recognition and one rebuild of the body
+        sweeps._recent.clear()  # another test may have recognised the same strand
         self.swept_job(helix_pipe(10, 15, 1.2, ("circle", 0.45), frenet=False))
         with (
             mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise,
@@ -1340,7 +1341,11 @@ class StudyTest(unittest.TestCase):
         self.assertIsNone(sweeps.memo)  # kept only while write_job writes the job
         with mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise:
             self.read_job()
-        self.assertEqual(recognise.call_count, 1)  # a new job recognises it anew
+        self.assertEqual(recognise.call_count, 0)  # a new job of the unchanged body reuses its recognition
+        sweeps._recent.clear()
+        with mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise:
+            self.read_job()
+        self.assertEqual(recognise.call_count, 1)  # without it, recognised anew
 
     def rebuilt_strand_with_excitation(self):
         """A Standard-mode strand (its seam twists: rebuilt) with an excitation on the original body's far end face.
@@ -1582,7 +1587,7 @@ class StudyTest(unittest.TestCase):
         r = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "pre_geom.msh")))
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
         self.assertTrue(os.path.isfile(self.scratch("job.json")))
 
     # --- Study setup --------------------------------------------------------
@@ -1894,7 +1899,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(self.study.SmatIds, {"Excitation|B": "1001"})
         result = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
         with open(os.path.join(self.tmp.name, "pre_geom.msh"), encoding="utf-8") as fh:
             physical_names = fh.read().split("$PhysicalNames\n", 1)[1].split("$EndPhysicalNames", 1)[0]
         self.assertIn('3 1 "B"', physical_names)
@@ -3421,7 +3426,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("CHECK OK", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "pre_geom.msh")))
-        self.assertFalse(os.path.exists(self.scratch("mesh.unv")))
+        self.assertFalse(os.path.exists(self.scratch("mesh.vtk")))
 
     def test_mesher_check_only_finds_a_piece_that_cannot_be_structured(self):
         for two_d, script, shape in (
