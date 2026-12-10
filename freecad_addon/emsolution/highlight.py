@@ -5,6 +5,7 @@ Drawn on top of the model, without touching the selection or the document."""
 from collections import OrderedDict
 
 import FreeCADGui as Gui
+import MeshPart
 from pivy import coin
 
 from . import changes
@@ -52,13 +53,16 @@ def _drawn(body, sub):
     elif sub.startswith("Vertex"):
         out = ("vertex", tuple(el.Point))
     else:
-        coords, tris = [], []
-        for f in el.Faces:
-            pts, faces = f.tessellate(max(f.BoundBox.DiagonalLength / 200, 1e-3))
-            base = len(coords)
-            coords += [tuple(p) for p in pts]
-            tris += [(base + a, base + b, base + c) for a, b, c in faces]
-        out = ("faces", coords, tris)
+        # One mesh of all the faces, as coarse as FreeCAD's own display: tessellating face by face took minutes on a
+        # swept body of hundreds of faces.
+        mesh = MeshPart.meshFromShape(
+            Shape=el,
+            LinearDeflection=max(el.BoundBox.DiagonalLength / 200, 1e-3),
+            AngularDeflection=0.5,
+            Relative=False,
+        )
+        pts, tris = mesh.Topology
+        out = ("faces", [tuple(p) for p in pts], tris)
     _kept[key] = out
     while len(_kept) > KEEP:
         _kept.popitem(last=False)
