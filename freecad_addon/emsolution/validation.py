@@ -9,6 +9,7 @@ import FreeCAD as App
 import Part
 
 from . import airshapes, geometry, layerrules, objects, sides, skinring, symmetry, sweeps
+from . import progress
 
 ERROR, WARNING = "error", "warning"
 
@@ -101,7 +102,10 @@ def _validate(study):
         else:
             r.error(f"This document has {len(labels)} Studies, {listed}: delete all but one.")
         return r.problems
+    total = 13
+    progress.step("Updating the air regions", 0, total)
     refresh_padding(study)
+    progress.step("Collecting the bodies", 1, total)
     bodies, geometry_errors = geometry.study_geometry(study)  # with groups, the free objects
     for text in geometry_errors:
         r.error(text)
@@ -115,26 +119,39 @@ def _validate(study):
         with_air |= {g.Name for g in objects.symmetric_groups(study)}
         included |= {g.Name for g in objects.symmetric_groups(study)}
     _old_items(study, r)
+    progress.step("Checking that bodies do not overlap", 2, total)
     _body_overlaps(bodies, study.Dimension, r)
     known = {"bodies": bodies}  # what geometry.not_meshed needs, worked out once
+    progress.step("Recognising the Swept Bodies", 3, total)
     meshed_names = {b.Name for b in bodies + objects.cell_bodies(study)}
     # recognised once, for every item
     sections = swept_sections(study, meshed=meshed_names) if study.Dimension == "3D" else {}
+    progress.step("Checking the items' references", 4, total)
     _links(study, with_air, r, known, sections)
     _section_subs(study, with_air, sections, r)
     _idle_in_structured(study, with_air, sections, r)
+    progress.step("Checking the mesh settings and Swept Bodies", 5, total)
     _settings(study, with_air, r, bodies + objects.cell_bodies(study), sections)
     if grouped:
+        progress.step("Checking the Symmetric Groups", 6, total)
         _groups(study, bodies, r)
     else:
+        progress.step("Checking the air region", 6, total)
         _air(study, bodies, r)
+        progress.step("Checking the sliding interfaces", 7, total)
         _slides(study, bodies, r)
     meshed_bodies = bodies + objects.cell_bodies(study)  # with groups, the cells come besides the free objects
+    progress.step("Checking mesh sizes against body thickness", 8, total)
     _coarse(study, meshed_bodies, r)
+    progress.step("Checking the transfinite items", 9, total)
     _transfinite(study, meshed_bodies, r, sections)
+    progress.step("Checking names", 10, total)
     _names(study, bodies, included, r)
+    progress.step("Checking the materials", 11, total)
     _materials(study, r, known)
+    progress.step("Checking the remaining references", 12, total)
     _links_not_bodies(study, bodies + objects.cell_bodies(study), r)
+    progress.step("Done", total, total)
     return r.problems
 
 
@@ -769,6 +786,7 @@ def swept_sections(study, found=None, meshed=None):
             seen.add(body.Name)
             shape = geometry.global_shape(body)
             if found is None:
+                progress.step(f"Recognising {objects.display_name(body)} as a sweep (Swept Body {item.Label})")
                 starts = [s for b, subs in item.StartFace if b.Name == body.Name for s in subs if _has(body, s)]
                 result = sweeps.recognise_body(shape, starts)
             else:
@@ -978,13 +996,16 @@ def _swept_bodies(study, included, bodies, r, sections=None):
                     [(b, "")],
                 )
                 continue
+            progress.step(f"Recognising {name} as a sweep (Swept Body {w.Label})")
             shape = geometry.global_shape(b)
             # a stale start face is reported in _links; recognise_body only gets faces the body has
             starts = [s for sb, sub_list in w.StartFace if sb.Name == b.Name for s in sub_list if _has(b, s)]
             result = sweeps.recognise_body(shape, starts)
             if isinstance(result, str) and starts:
-                alone = sweeps.recognise_body(shape)  # a start face a closed ring cannot have
-                held = _held_solids(shape, starts)
+                # a start face a closed ring cannot have? Recognising again takes long: only a body that may be a ring
+                solids = shape.Solids
+                held = {k for k in _held_solids(shape, starts) if sweeps.holed(solids[k])}
+                alone = sweeps.recognise_body(shape) if held else result
                 if not isinstance(alone, str) and any(alone[k].closed for k in held):
                     r.error(
                         f"Swept Body {w.Label}: {name} is a closed ring; it has no section face to select. Remove the"
@@ -1025,12 +1046,13 @@ def _swept_bodies(study, included, bodies, r, sections=None):
     order = {b.Name: i for i, (_, b, _) in enumerate(found)}
     for i, (w, b, shape) in enumerate(found):
         name = objects.display_name(b)
+        progress.step(f"Checking what Swept Body {w.Label}: {name} touches")
         tol = 1e-6 * max(1.0, shape.BoundBox.DiagonalLength)
         box = shape.BoundBox
         box.enlarge(tol)
         solids = shape.Solids
         for k, solid in enumerate(solids):  # the solids of one reference touching each other
-            if any(_shared_area(f, other) > tol * tol for f in solid.Faces for other in solids[k + 1 :]):
+            if any(a > tol * tol for other in solids[k + 1 :] for a in _shared_areas(solid.Faces, other)):
                 r.error(_touch_text(w, name, name, "swept"), w, [(b, "")])
                 break
         said = set()  # a neighbour met in several frames (copies) is reported once
@@ -1040,7 +1062,7 @@ def _swept_bodies(study, included, bodies, r, sections=None):
                 continue
             if o.Name in swept and order[o.Name] < i:
                 continue  # the earlier of two swept bodies reports the contact
-            areas = [_shared_area(f, o_shape) for f in shape.Faces]
+            areas = _shared_areas(shape.Faces, o_shape)
             what = "swept" if o.Name in swept else "structured" if o.Name in structured else None
             what = what or ("recombined" if o.Name in recombined else None)
             touching = any(a > 1e-6 * f.Area for a, f in zip(areas, shape.Faces))
@@ -1125,6 +1147,17 @@ def _shared_area(face, shape):
         return face.common(shape).Area
     except Part.OCCError:
         return 0.0
+
+
+def _shared_areas(faces, shape):
+    """_shared_area of each of faces with shape. Most neighbours whose boxes meet share nothing, and one boolean of all
+    the faces tells that; only where they share a face is each asked."""
+    try:
+        if not Part.Compound(faces).common(shape).Faces:
+            return [0.0] * len(faces)
+    except Part.OCCError:  # then face by face, as OCC may manage the others
+        pass
+    return [_shared_area(f, shape) for f in faces]
 
 
 def _swept_win(study, included, swept, r, sections=None):
@@ -2769,6 +2802,15 @@ def _elements(group):
     return out, tol
 
 
+def _copies(group, count):
+    """[(transform, n)] of the count solids of a group's drawing: each is solid n of a copy, moved by the copy's
+    transform (SymmetricGroup.execute's order). None when the drawing does not hold the copies its rules make."""
+    moves = objects.group_transforms(group)
+    if not moves or count % len(moves):
+        return None
+    return [(m, n) for m in moves for n in range(count // len(moves))]
+
+
 def _touch_groups(a, b, three, r):
     """Copies of two groups on one side may neither overlap nor touch over an area (a length, in 2D). A pair OCC cannot
     compute is reported as a warning, not taken as clear."""
@@ -2779,10 +2821,21 @@ def _touch_groups(a, b, three, r):
     others, _ = _elements(b)
     unit = "mm³" if three else "mm²"
     failed = None  # where the first pair OCC failed on lies
-    for sa, box_a in mine:
-        for sb, box_b in others:
+    # Copies i and j lie to each other as copy 1 does to the other group's by T_i^-1 T_j, so of the pairs that lie alike
+    # only the first is measured: a distance or a boolean of two solids with many faces takes a tenth of a second.
+    copies_a, copies_b = _copies(a, len(mine)), _copies(b, len(others))
+    backs = [symmetry.inverse(t) for t, _ in copies_a] if copies_a and copies_b else None
+    seen = set()
+    for i, (sa, box_a) in enumerate(mine):
+        for j, (sb, box_b) in enumerate(others):
             if not box_a.intersect(box_b):
                 continue
+            if backs:
+                move = symmetry.compose(backs[i], copies_b[j][0])
+                key = (copies_a[i][1], copies_b[j][1], tuple(round(v, 9) + 0.0 for v in move))
+                if key in seen:
+                    continue
+                seen.add(key)
             try:
                 hit = _overlap(sa, sb, three, tol)
                 if hit is None:

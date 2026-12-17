@@ -429,11 +429,11 @@ def group_drawings(study, leaves=None):
     return found
 
 
-def study_geometry(study):
+def study_geometry(study, nodes=None):
     """(bodies, errors): the Study's free bodies in tree order (every body of its dimension in the document, less the
     excluded ones, the Custom air shapes, the cell objects of Symmetric Groups and their drawings) and the errors
-    collect() finds in them."""
-    leaves = _leaves(tree(study.Document, study.Dimension))
+    collect() finds in them. nodes: tree(study.Document, study.Dimension) when the caller already has it."""
+    leaves = _leaves(nodes if nodes is not None else tree(study.Document, study.Dimension))
     left_out = set(air_sources(study)) | {b.Name for b in objects.cell_bodies(study)}
     left_out |= set(group_drawings(study, leaves))
     return collect([b for b in leaves if b.Name not in left_out and not is_excluded(study, b)], study.Dimension)

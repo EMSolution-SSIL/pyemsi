@@ -553,6 +553,62 @@ class HelixAndChainTest(unittest.TestCase):
             face.translate(V(*piece.axis) * piece.advance)
         self.assertLess(face.CenterOfMass.distanceToPoint(sweep.face.CenterOfMass), 1e-6)
 
+    def test_holed_tells_a_body_with_a_hole_through_it(self):
+        tube = Part.makeCylinder(5, 20).cut(Part.makeCylinder(3, 20))
+        hollow = Part.makeTorus(20, 3).cut(Part.makeTorus(20, 2))  # a closed ring of a pipe section: two shells
+        for solid in (tube, Part.makeTorus(20, 3), hollow, racetrack()):
+            self.assertTrue(sweeps.holed(solid))
+        for solid in (Part.makeBox(10, 4, 40), Part.makeCylinder(3, 20), helix_pipe(5, 20, 10, ("circle", 1))):
+            self.assertFalse(sweeps.holed(solid))
+
+    def test_crossings_finds_an_orbit_that_only_just_passes_the_plane(self):
+        """A point turning about Z at radius 10 passes the plane x = 10 cos(0.01) twice, 0.02 radians apart."""
+        piece = sweeps.Piece((0, 0, 0), (0, 0, 1), 90.0, 0.0)
+        c, n = V(10 * math.cos(0.01), 0, 0), V(1, 0, 0)
+        at = 0.4  # radians: p is turned this far past x = 10
+        p = V(10 * math.cos(at), 10 * math.sin(at), 0)
+        found = [s * math.pi / 2 for s in sweeps._crossings(p, piece, c, n, 5)]
+        self.assertEqual(len(found), 2)
+        self.assertAlmostEqual(found[0], at - 0.01)
+        self.assertAlmostEqual(found[1], at + 0.01)
+
+    def test_crossings_put_the_point_back_on_the_plane(self):
+        o, d = V(3, -2, 1), V(1, 2, 2).normalize()
+        c, n = V(9, 4, 2), V(2, -1, 3).normalize()
+        p = V(-1, 5, 8)
+        for angle, advance, count in ((350.0, 0.0, 2), (360.0, 0.0, 2), (350.0, 4.0, 2)):  # turns and a helix
+            piece = sweeps.Piece(tuple(o), tuple(d), angle, advance)
+            found = sweeps._crossings(p, piece, c, n, 1000)
+            self.assertEqual(len(found), count)
+            self.assertEqual(found, sorted(found))
+            for s in found:
+                self.assertAlmostEqual(n.dot(sweeps._move(p, piece, -s) - c), 0, places=9)
+            self.assertEqual(sweeps._crossings(p, piece, c + V(0, 0, 50), n, 1000), [])  # the plane is out of reach
+            self.assertEqual(sweeps._crossings(p, piece, c, n, 0.01), [])  # it passes far from c
+
+    def test_a_face_box_is_measured_once_for_every_tolerance(self):
+        face, calls = Part.makeBox(1, 2, 3).Faces[0], []
+
+        class Counted:
+            def hashCode(self):
+                return face.hashCode()
+
+            def isSame(self, other):
+                return self is other
+
+            def optimalBoundingBox(self, *args):
+                calls.append(args)
+                return face.optimalBoundingBox(*args)
+
+        sweeps._forget()
+        self.addCleanup(sweeps._forget)
+        counted = Counted()
+        wide, narrow = sweeps._box(counted, 0.5), sweeps._box(counted, 0.1)
+        self.assertEqual(len(calls), 1)
+        self.assertAlmostEqual(wide.ZLength, 4)
+        self.assertAlmostEqual(narrow.ZLength, 3.2)
+        self.assertIs(sweeps._box(counted, 0.5), wide)
+
     def test_stage_1_and_2_sweeps_do_not_rebuild(self):
         for solid in (Part.makeBox(10, 4, 40), Part.makeCylinder(0.45, 20), Part.makeTorus(20, 3)):
             self.assertFalse(sweeps.recognise(solid).rebuild)

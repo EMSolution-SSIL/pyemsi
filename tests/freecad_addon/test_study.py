@@ -853,7 +853,7 @@ class StudyTest(unittest.TestCase):
         r = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(folder, "pre_geom.msh")))
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
 
     def test_body_in_app_part_is_exported_in_global_coordinates(self):
         part = self.doc.addObject("App::Part", "Part")
@@ -1871,6 +1871,7 @@ class StudyTest(unittest.TestCase):
         self.swept_job()
         other = self.shape_body("Other", Part.makeBox(10, 4, 40, App.Vector(50, 0, 0)))
         cases.swept(self.study, [(other, "")])
+        sweeps._recent.clear()  # adding the items may have recognised the bodies already
         calls = []
         original = sweeps._recognise_body
 
@@ -2254,6 +2255,7 @@ class StudyTest(unittest.TestCase):
 
     def test_swept_job_recognises_and_rebuilds_once(self):
         # validation's check and the job it then writes share one recognition and one rebuild of the body
+        sweeps._recent.clear()  # another test may have recognised the same strand
         self.swept_job(helix_pipe(10, 15, 1.2, ("circle", 0.45), frenet=False))
         with (
             mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise,
@@ -2264,7 +2266,11 @@ class StudyTest(unittest.TestCase):
         self.assertIsNone(sweeps.memo)  # kept only while write_job writes the job
         with mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise:
             self.read_job()
-        self.assertEqual(recognise.call_count, 1)  # a new job recognises it anew
+        self.assertEqual(recognise.call_count, 0)  # a new job of the unchanged body reuses its recognition
+        sweeps._recent.clear()
+        with mock.patch.object(sweeps, "_recognise", wraps=sweeps._recognise) as recognise:
+            self.read_job()
+        self.assertEqual(recognise.call_count, 1)  # without it, recognised anew
 
     def rebuilt_strand_with_excitation(self):
         """A Standard-mode strand (its seam twists: rebuilt) with an excitation on the original body's far end face.
@@ -2506,7 +2512,7 @@ class StudyTest(unittest.TestCase):
         r = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "pre_geom.msh")))
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
         self.assertTrue(os.path.isfile(self.scratch("job.json")))
 
     # --- Study setup --------------------------------------------------------
@@ -2818,7 +2824,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(self.study.SmatIds, {"Excitation|B": "1001"})
         result = subprocess.run([sys.executable, MESHER, path], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(os.path.isfile(self.scratch("mesh.unv")))
+        self.assertTrue(os.path.isfile(self.scratch("mesh.vtk")))
         with open(os.path.join(self.tmp.name, "pre_geom.msh"), encoding="utf-8") as fh:
             physical_names = fh.read().split("$PhysicalNames\n", 1)[1].split("$EndPhysicalNames", 1)[0]
         self.assertIn('3 1 "B"', physical_names)
@@ -4355,6 +4361,27 @@ class StudyTest(unittest.TestCase):
         (section,) = validation.swept_sections(self.study)[bar.Name]
         self.assertEqual(item.StartFace, [(bar, (section.start,))])  # the ring and the ball get none
 
+    def test_swept_body_with_a_wrong_start_face_is_recognised_once(self):
+        """A body with no hole through it is no closed ring, so it is not recognised again without its start face."""
+        a = self.box("A")
+        objects.make_air_region(self.study)
+        item = objects.make_swept_body(self.study, [(a, "")])
+        a.Shape = Part.makeCone(5, 3, 10)  # no sweep from any face
+        item.StartFace = [(a, ("Face1",))]
+        with mock.patch.object(sweeps, "recognise_body", wraps=sweeps.recognise_body) as spy:
+            texts = self.problems("error")
+        self.assertTrue([t for t in texts if t.startswith(f"Swept Body {item.Label}: A is not a sweep")], texts)
+        self.assertTrue(spy.call_args_list)
+        self.assertTrue(all(c.args[1:] == (["Face1"],) for c in spy.call_args_list), spy.call_args_list)
+
+    def test_shared_areas_of_faces_clear_of_a_shape_take_one_boolean(self):
+        box = Part.makeBox(10, 10, 10)
+        apart, above = Part.makeBox(1, 1, 1, App.Vector(20, 0, 0)), Part.makeBox(4, 5, 3, App.Vector(2, 2, 10))
+        with mock.patch.object(validation, "_shared_area", side_effect=AssertionError("asked face by face")):
+            self.assertEqual(validation._shared_areas(box.Faces, apart), [0.0] * 6)
+        areas = validation._shared_areas(box.Faces, above)
+        self.assertEqual([round(a, 6) for a in areas], [0, 0, 0, 0, 0, 20])
+
     def test_swept_ring_is_valid(self):
         ring = self.shape_body("Ring", self.tube())
         objects.make_air_region(self.study)
@@ -5173,7 +5200,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("CHECK OK", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "pre_geom.msh")))
-        self.assertFalse(os.path.exists(self.scratch("mesh.unv")))
+        self.assertFalse(os.path.exists(self.scratch("mesh.vtk")))
 
     def test_mesher_check_only_finds_a_piece_that_cannot_be_structured(self):
         for two_d, script, shape in (

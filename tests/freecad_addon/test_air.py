@@ -1723,3 +1723,97 @@ class AirTest(unittest.TestCase):
         self.assertEqual(objects.materials(self.study), [])
         self.assertEqual(objects.library_materials(self.study), [])
         self.assertIn(air, objects.bodies_without_material(self.study))
+
+
+class ClearlyInsideTest(unittest.TestCase):
+    """clearly_inside: a quick yes for a body well inside the air, so that outside need not cut it."""
+
+    V = App.Vector
+
+    def inside(self, body, air):
+        found = airshapes.clearly_inside(body, air)
+        if found:  # a yes must be right
+            self.assertLess(body.cut(air).Volume, 1e-9)
+        return found
+
+    def test_bodies_in_a_box_and_a_cylinder(self):
+        box, cylinder = Part.makeBox(20, 20, 20), Part.makeCylinder(10, 20)
+        self.assertTrue(self.inside(Part.makeBox(5, 5, 5, self.V(1, 1, 1)), box))
+        self.assertTrue(self.inside(Part.makeBox(20, 5, 5), box))  # flush with the air
+        self.assertTrue(self.inside(Part.makeTorus(6, 2, self.V(0, 0, 10)), cylinder))
+        self.assertTrue(self.inside(Part.makeCylinder(9, 20), cylinder))  # its box's corners reach r = 12.7
+
+    def test_round_bodies_close_to_a_round_air(self):
+        """The corners of their faces' boxes lie past the air, their edges do not."""
+        cylinder = Part.makeCylinder(10, 20)
+        sector = Part.makeCylinder(9.9, 20, self.V(), self.V(0, 0, 1), 75)
+        self.assertTrue(self.inside(sector.cut(Part.makeCylinder(5, 20)), cylinder))
+        self.assertTrue(self.inside(Part.makeCone(9, 2, 10), cylinder))
+        quarter = Part.makeCylinder(10, 20, self.V(), self.V(0, 0, 1), 90)
+        self.assertTrue(self.inside(sector, quarter))  # flush with one of its two cuts
+        self.assertFalse(self.inside(Part.makeCylinder(9.9, 20, self.V(), self.V(0, 0, 1), 95), quarter))
+
+    def test_spline_faces_and_bulging_faces(self):
+        cylinder = Part.makeCylinder(10, 20)
+        pipe = Part.Wire(Part.makeHelix(4, 12, 6)).makePipeShell(
+            [Part.Wire(Part.makeCircle(1, self.V(6, 0, 0), self.V(0, 1, 0)))], True, True
+        )
+        pipe.translate(self.V(0, 0, 4))
+        self.assertTrue(self.inside(pipe, cylinder))
+        self.assertTrue(
+            self.inside(Part.makeSphere(9, self.V(0, 0, 10)), Part.makeBox(20, 20, 20, self.V(-10, -10, 0)))
+        )
+        # its one edge, the seam, is inside the air; its round side is not
+        self.assertFalse(self.inside(Part.makeSphere(6, self.V(-5, 0, 10)), cylinder))
+        pipe.translate(self.V(4, 0, 0))
+        self.assertFalse(self.inside(pipe, cylinder))
+
+    def test_a_body_that_sticks_out_is_never_inside(self):
+        box, cylinder = Part.makeBox(20, 20, 20), Part.makeCylinder(10, 20)
+        self.assertFalse(self.inside(Part.makeBox(5, 5, 5, self.V(16, 1, 1)), box))
+        self.assertFalse(self.inside(Part.makeBox(50, 50, 50, self.V(-10, -10, -10)), box))  # round the air
+        self.assertFalse(self.inside(Part.makeCylinder(10.01, 5), cylinder))
+        self.assertFalse(self.inside(Part.makeCylinder(5, 21), cylinder))
+
+    def test_a_hole_or_a_notch_in_the_air_is_seen(self):
+        ring = Part.makeCylinder(10, 20).cut(Part.makeCylinder(5, 20))
+        self.assertFalse(self.inside(Part.makeCylinder(2, 5, self.V(0, 0, 5)), ring))  # in the bore
+        ell = Part.makeBox(20, 20, 20).cut(Part.makeBox(10, 10, 20, self.V(10, 10, 0)))
+        self.assertFalse(self.inside(Part.makeBox(5, 5, 5, self.V(14, 14, 5)), ell))  # in the notch
+        self.assertTrue(self.inside(Part.makeBox(5, 5, 5, self.V(1, 1, 1)), ell))
+        sphere = Part.makeSphere(10)
+        self.assertFalse(self.inside(Part.makeBox(1, 1, 1), sphere))  # no flat or round air: left to the cut
+
+    def test_a_curve_freecad_has_no_type_for_is_held_by_its_box(self):
+        import types
+
+        class Unknown:
+            """An edge whose Curve raises, as FreeCAD's does for a curve type it does not know."""
+
+            Degenerated = False
+
+            def __init__(self, edge):
+                self.edge = edge
+                self.optimalBoundingBox = edge.optimalBoundingBox
+
+            @property
+            def Curve(self):
+                raise TypeError("undefined curve type")
+
+        air = Part.makeBox(20, 20, 20)
+        for size, held in ((5, True), (25, False)):
+            body = Part.makeBox(size, 5, 5)
+            spy = types.SimpleNamespace(Faces=body.Faces, Edges=[Unknown(e) for e in body.Edges])
+            self.assertEqual(airshapes.clearly_inside(spy, air), held)
+
+    def test_outside_does_not_cut_a_body_well_inside(self):
+        import types
+
+        def cut(*args):
+            raise AssertionError("cut")
+
+        body = Part.makeBox(5, 5, 5, self.V(1, 1, 1))
+        spy = types.SimpleNamespace(Faces=body.Faces, Edges=body.Edges, cut=cut)
+        self.assertEqual(airshapes.outside(spy, Part.makeBox(20, 20, 20), "3D"), 0.0)
+        with self.assertRaises(AssertionError):
+            airshapes.outside(spy, Part.makeBox(3, 3, 3), "3D")

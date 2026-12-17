@@ -9,6 +9,7 @@ from BOPTools import SplitAPI
 from . import geometry, objects
 
 TOL = 1e-6
+FLUSH = 1e-7  # mm: OCC's own tolerance, within which a cut takes two faces as one
 
 
 def plane_of_bodies(bodies):
@@ -258,8 +259,84 @@ def filled_air(air, plane):
     return shape if air.AirShape == "Box" else filled(shape, plane)
 
 
+def _geometry(shape, name):
+    """The Curve of an edge or Surface of a face (name), None for a type FreeCAD has no class for."""
+    try:
+        return getattr(shape, name)
+    except TypeError:
+        return None
+
+
+def _ball(geometry):
+    """(centre, radius) of a ball that holds a circle, sphere or torus (a curve or surface); None for another one."""
+    if isinstance(geometry, (Part.Circle, Part.Sphere)):
+        return geometry.Center, geometry.Radius
+    if isinstance(geometry, Part.Toroid):
+        return geometry.Center, geometry.MajorRadius + geometry.MinorRadius
+    return None
+
+
+def _hull(shape, geometry):
+    """Points whose convex hull holds an edge or face with that curve or surface: a line's ends, a spline's poles, else
+    the corners of the exact box (slow for a spline surface)."""
+    if isinstance(geometry, Part.Line):
+        return [v.Point for v in shape.Vertexes]
+    if isinstance(geometry, (Part.BSplineCurve, Part.BezierCurve)):
+        return geometry.getPoles()
+    if isinstance(geometry, (Part.BSplineSurface, Part.BezierSurface)):
+        return [p for row in geometry.getPoles() for p in row]
+    b = shape.optimalBoundingBox(False, False)
+    return [App.Vector(x, y, z) for x in (b.XMin, b.XMax) for y in (b.YMin, b.YMax) for z in (b.ZMin, b.ZMax)]
+
+
+def _walls(air_shape):
+    """A function per face of the solid air_shape: how far a point lies past it (negative inside). None when a face is
+    not flat or a cylinder bulging outwards. A point past none of them is in the air, also where the air is not convex
+    (the nearest point of the air to one outside it is on a face that the point lies past)."""
+    walls = []
+    for face in air_shape.Faces:
+        u0, u1, v0, v1 = face.ParameterRange
+        u, v = (u0 + u1) / 2, (v0 + v1) / 2
+        at, n, surface = face.valueAt(u, v), face.normalAt(u, v), _geometry(face, "Surface")
+        if isinstance(surface, Part.Plane):
+            walls.append(lambda p, at=at, n=n: n.dot(p - at))
+        elif isinstance(surface, Part.Cylinder) and n.dot(at - surface.Center) > 0:
+            centre, axis, radius = surface.Center, surface.Axis, surface.Radius
+            walls.append(lambda p, c=centre, d=axis, r=radius: (p - c).cross(d).Length - r)
+        else:
+            return None
+    return walls
+
+
+def clearly_inside(body_shape, air_shape):
+    """True when the solid air_shape surely holds body_shape. False says nothing: outside then cuts. Quick where a
+    boolean of a drawing of many copies is not. How far a point lies past a wall of the air is a convex function: it is
+    largest on the edges of a flat, cylindrical or conical face (straight lines through it end on them), and no larger
+    on a curve or surface than on points whose hull holds it, or than at a ball's centre plus its radius."""
+    walls = _walls(air_shape)
+    if not walls:
+        return False
+
+    def within(shape, geometry):
+        ball, hull = _ball(geometry), None
+        for wall in walls:
+            if ball is not None and wall(ball[0]) + ball[1] <= FLUSH:
+                continue
+            hull = hull or _hull(shape, geometry)
+            if any(wall(p) > FLUSH for p in hull):
+                return False
+        return True
+
+    if not all(within(e, _geometry(e, "Curve")) for e in body_shape.Edges if not e.Degenerated):
+        return False
+    surfaces = ((f, _geometry(f, "Surface")) for f in body_shape.Faces)
+    return all(within(f, s) for f, s in surfaces if not isinstance(s, (Part.Plane, Part.Cylinder, Part.Cone)))
+
+
 def outside(body_shape, air_shape, plane):
     """Volume ("3D") or area (2D) of the part of body_shape that lies outside air_shape."""
+    if plane == "3D" and clearly_inside(body_shape, air_shape):
+        return 0.0
     rest = body_shape.cut(air_shape)
     return rest.Volume if plane == "3D" else rest.Area
 

@@ -1331,11 +1331,63 @@ def test_groups_apart_in_overlapping_boxes_skip_the_contact_search(monkeypatch):
     monkeypatch.setattr(validation, "_contact", searched)
     ell = Part.makeBox(3, 1, 1).fuse(Part.makeBox(1, 3, 1)).removeSplitter()  # an L round the corner (1, 1)
     near = Part.makeBox(1.9, 1.9, 1, App.Vector(1.1, 1.1, 0))  # in the L's box, 0.1 from it
-    a = types.SimpleNamespace(Shape=Part.makeCompound([ell]), Label="A")
-    b = types.SimpleNamespace(Shape=Part.makeCompound([near]), Label="B")
+    a = types.SimpleNamespace(Shape=Part.makeCompound([ell]), Label="A", Rules="[]")
+    b = types.SimpleNamespace(Shape=Part.makeCompound([near]), Label="B", Rules="[]")
     r = validation._Report()
     validation._touch_groups(a, b, True, r)
     assert r.problems == []
+
+
+def drawn_group(label, pieces, rules):
+    """What _touch_groups reads of a Symmetric Group: its drawing, copy by copy, and its rules."""
+    import types
+
+    shapes = [s.transformed(App.Matrix(*m)) for m in symmetry.transforms(rules) for s in pieces]
+    return types.SimpleNamespace(Shape=Part.makeCompound(shapes), Label=label, Rules=json.dumps(rules))
+
+
+def spied_overlaps(monkeypatch, a, b):
+    """The problems _touch_groups reports for a and b, and how many pairs of solids it measures."""
+    calls, real = [], validation._overlap
+    monkeypatch.setattr(validation, "_overlap", lambda *args: (calls.append(args), real(*args))[1])
+    r = validation._Report()
+    validation._touch_groups(a, b, True, r)
+    return [p.text for p in r.problems], len(calls)
+
+
+RING_12 = {"kind": "rotate", "point": [0, 0, 0], "axis": [0, 0, 1], "step": 30, "count": 12}
+
+
+def test_pairs_of_copies_that_lie_alike_are_measured_once(monkeypatch):
+    """Two rings of 12 copies, apart along Z: each pair of copies lies as copy 1 does with some copy of the other."""
+    mine, other = Part.makeBox(8, 4, 2, V(10, -2, 0)), Part.makeBox(8, 4, 2, V(10, -2, 0))
+    for s in (mine, other):
+        s.rotate(V(), V(1, 0, 0), 30)  # tilted alike: their boxes meet, the solids do not
+    other.translate(V(0, 0, 2.5))
+    found, calls = spied_overlaps(
+        monkeypatch, drawn_group("A", [mine], [RING_12]), drawn_group("B", [other], [RING_12])
+    )
+    assert found == []
+    assert 1 <= calls <= 12
+
+
+def test_one_copy_that_overlaps_the_other_group_is_found(monkeypatch):
+    """Only copy 8 of the ring meets the other group's single solid."""
+    ring = drawn_group("A", [Part.makeBox(8, 4, 2, V(10, -2, 0))], [RING_12])
+    lone = Part.makeBox(1, 1, 1, V(13, 0, 1.5))
+    lone.rotate(V(), V(0, 0, 1), 210)
+    found, _ = spied_overlaps(monkeypatch, ring, drawn_group("B", [lone], []))
+    assert len(found) == 1 and "overlap by 0.5 mm³" in found[0], found
+
+
+def test_a_drawing_that_does_not_match_its_rules_has_every_pair_measured(monkeypatch):
+    """The rules were changed and the drawing not recomputed: its solids are not copies by these rules."""
+    ring = drawn_group("A", [Part.makeBox(8, 4, 2, V(10, -2, 0))], [RING_12])
+    ring.Rules = json.dumps([{**RING_12, "count": 5}])
+    lone = Part.makeBox(1, 1, 1, V(13, 0, 1.5))
+    lone.rotate(V(), V(0, 0, 1), 210)
+    found, _ = spied_overlaps(monkeypatch, ring, drawn_group("B", [lone], []))
+    assert len(found) == 1, found
 
 
 def test_mesh_size_on_the_drawing_of_a_group_is_refused(study, stator):
@@ -1913,6 +1965,7 @@ def test_a_finished_mesh_run_shows_the_mesher_notes(monkeypatch):
     class Run:
         cancelled, error = False, ""
         _close = load_result = lambda self: None
+        dialog = type("Dialog", (), {"loading": lambda self, text: None})()  # the log window's "Loading…" line
 
     run = Run()
     for notes in ([], ["Poor elements  North  3 of 120 have a minimum SICN below 0.1"]):
