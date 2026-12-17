@@ -118,6 +118,8 @@ def _moved(face, piece):
 def _crossings(p, piece, c, n, reach):
     """The fractions s in about [0, 1] at which p, moved back by s of a turning piece's motion, crosses the plane (c,
     n) within reach of c."""
+    if not piece.advance:
+        return _turn_crossings(p, piece, c, n, reach)
     o, d = _array(App.Vector(*piece.origin)), _array(App.Vector(*piece.axis))
     theta, advance = math.radians(piece.angle), piece.advance
     q0 = _array(p) - o
@@ -148,6 +150,30 @@ def _crossings(p, piece, c, n, reach):
     return out
 
 
+def _turn_crossings(p, piece, c, n, reach):
+    """_crossings of a revolved piece, in closed form: p turned back by the angle a lies on the plane where
+    A cos a + B sin a = C, so at two angles in a turn."""
+    o, d = App.Vector(*piece.origin), App.Vector(*piece.axis)
+    theta = math.radians(piece.angle)
+    q = p - o
+    along = d * d.dot(q)
+    radial, cross = q - along, d.cross(q)
+    base = along - (c - o)
+    size, middle = math.hypot(n.dot(radial), n.dot(cross)), math.atan2(-n.dot(cross), n.dot(radial))
+    level = -n.dot(base)
+    if size <= 1e-12 or abs(level) > size:  # p on the axis, or its circle does not reach the plane
+        return []
+    half = math.acos(level / size)
+    out = []
+    for first in {middle + half, middle - half}:
+        a = first + 2 * math.pi * math.ceil((-0.01 * theta - first) / (2 * math.pi))
+        while a <= 1.01 * theta:
+            if (base + radial * math.cos(a) - cross * math.sin(a)).Length <= reach:
+                out.append(a / theta)
+            a += 2 * math.pi
+    return sorted(out)
+
+
 def _phase(p, piece, start, tol):
     """The fraction s in [0, 1] of piece's motion that moves a point of start (its planar start face) onto p: the
     nearest one, within tol. None when no point of start gets there."""
@@ -172,6 +198,7 @@ _planes = {}  # face hashCode -> [(face, (centre, normal, diagonal))], cleared w
 def _forget():
     """Drop the boxes, planes and outlines kept for one recognition."""
     _boxes.clear()
+    _exact.clear()
     _planes.clear()
     _outlines.clear()
 
@@ -284,6 +311,7 @@ def _boxed(faces, tol, first=None):
 
 
 _boxes = {}  # (face hashCode, tol) -> [(face, box)], while one body is recognised (_forget clears it)
+_exact = {}  # face hashCode -> [(face, its exact box)], cleared with _boxes: one recognition uses several tolerances
 
 
 def _box(face, tol):
@@ -293,7 +321,12 @@ def _box(face, tol):
     for f, box in found:
         if f.isSame(face):
             return box
-    box = face.optimalBoundingBox(False, False)
+    exact = _exact.setdefault(face.hashCode(), [])
+    box = next((b for f, b in exact if f.isSame(face)), None)
+    if box is None:
+        box = face.optimalBoundingBox(False, False)
+        exact.append((face, box))
+    box = App.BoundBox(box)
     box.enlarge(tol)
     found.append((face, box))
     return box
@@ -625,6 +658,13 @@ def _topology(solid):
     face_edges = [{n for g in f.Edges for n in index.get(g.hashCode(), ()) if edges[n].isSame(g)} for f in faces]
     owners = [{k for k, held in enumerate(face_edges) if n in held} for n in range(len(edges))]
     return owners, face_edges, faces, edges
+
+
+def holed(solid):
+    """True if solid's surface has a hole through it, as a closed sweep's has (a torus, or one in another): its Euler
+    number V - E + F, each face counted 2 less its wires (1 without holes in it), is not above 0. A body in one piece
+    without a hole has 2, so it cannot be a closed ring, which spares recognising it to find that out."""
+    return len(solid.Vertexes) - len(solid.Edges) + sum(2 - len(f.Wires) for f in solid.Faces) <= 0
 
 
 def _section(edges):

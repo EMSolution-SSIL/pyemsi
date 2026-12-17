@@ -2652,6 +2652,26 @@ class StudyTest(unittest.TestCase):
         self.assertFalse([t for t in texts if "closed ring" in t])
         self.assertTrue([t for t in texts if t.startswith(f"Swept Body {item.Label}: Ring is not a sweep: solid 2:")])
 
+    def test_swept_body_with_a_wrong_start_face_is_recognised_once(self):
+        """A body with no hole through it is no closed ring, so it is not recognised again without its start face."""
+        a = self.box("A")
+        objects.make_air_region(self.study)
+        item = objects.make_swept_body(self.study, [(a, "")])
+        a.Shape = Part.makeCone(5, 3, 10)  # no sweep from any face
+        item.StartFace = [(a, ("Face1",))]
+        with mock.patch.object(sweeps, "recognise_body", wraps=sweeps.recognise_body) as spy:
+            texts = self.problems("error")
+        self.assertTrue([t for t in texts if t.startswith(f"Swept Body {item.Label}: A is not a sweep")], texts)
+        self.assertEqual(spy.call_count, 1)
+
+    def test_shared_areas_of_faces_clear_of_a_shape_take_one_boolean(self):
+        box = Part.makeBox(10, 10, 10)
+        apart, above = Part.makeBox(1, 1, 1, App.Vector(20, 0, 0)), Part.makeBox(4, 5, 3, App.Vector(2, 2, 10))
+        with mock.patch.object(validation, "_shared_area", side_effect=AssertionError("asked face by face")):
+            self.assertEqual(validation._shared_areas(box.Faces, apart), [0.0] * 6)
+        areas = validation._shared_areas(box.Faces, above)
+        self.assertEqual([round(a, 6) for a in areas], [0, 0, 0, 0, 0, 20])
+
     def test_swept_ring_is_valid(self):
         ring = self.shape_body("Ring", self.tube())
         objects.make_air_region(self.study)

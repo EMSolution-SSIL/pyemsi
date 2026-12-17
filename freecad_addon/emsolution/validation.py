@@ -502,11 +502,14 @@ def _swept_bodies(study, included, bodies, r):
             starts = [s for sb, sub_list in w.StartFace if sb.Name == b.Name for s in sub_list if _has(b, s)]
             result = sweeps.recognise_body(shape, starts)
             if isinstance(result, str) and starts:
-                alone = sweeps.recognise_body(shape)  # a start face a closed ring cannot have
-                faces = [shape.getElement(s) for s in starts]
+                # a start face a closed ring cannot have? Recognising again takes long: only a body that may be a ring
+                faces, solids = [shape.getElement(s) for s in starts], shape.Solids
                 held = {
-                    k for k, solid in enumerate(shape.Solids) if any(f.isSame(g) for f in solid.Faces for g in faces)
+                    k
+                    for k, solid in enumerate(solids)
+                    if sweeps.holed(solid) and any(f.isSame(g) for f in solid.Faces for g in faces)
                 }
+                alone = sweeps.recognise_body(shape) if held else result
                 if not isinstance(alone, str) and any(alone[k].closed for k in held):
                     r.error(
                         f"Swept Body {w.Label}: {name} is a closed ring; it has no start face. Remove the start face.",
@@ -534,7 +537,7 @@ def _swept_bodies(study, included, bodies, r):
         box.enlarge(tol)
         solids = shape.Solids
         for k, solid in enumerate(solids):  # the solids of one reference touching each other
-            if any(_shared_area(f, other) > tol * tol for f in solid.Faces for other in solids[k + 1 :]):
+            if any(a > tol * tol for other in solids[k + 1 :] for a in _shared_areas(solid.Faces, other)):
                 r.error(_touch_text(w, name, name, "swept"), w, [(b, "")])
                 break
         said = set()  # a neighbour met in several frames (copies) is reported once
@@ -544,7 +547,7 @@ def _swept_bodies(study, included, bodies, r):
                 continue
             if o.Name in swept and order[o.Name] < i:
                 continue  # the earlier of two swept bodies reports the contact
-            areas = [_shared_area(f, o_shape) for f in shape.Faces]
+            areas = _shared_areas(shape.Faces, o_shape)
             what = "swept" if o.Name in swept else "structured" if o.Name in structured else None
             what = what or ("recombined" if o.Name in recombined else None)
             touching = any(a > 1e-6 * f.Area for a, f in zip(areas, shape.Faces))
@@ -629,6 +632,17 @@ def _shared_area(face, shape):
         return face.common(shape).Area
     except Part.OCCError:
         return 0.0
+
+
+def _shared_areas(faces, shape):
+    """_shared_area of each of faces with shape. Most neighbours whose boxes meet share nothing, and one boolean of all
+    the faces tells that; only where they share a face is each asked."""
+    try:
+        if not Part.Compound(faces).common(shape).Faces:
+            return [0.0] * len(faces)
+    except Part.OCCError:  # then face by face, as OCC may manage the others
+        pass
+    return [_shared_area(f, shape) for f in faces]
 
 
 def _swept_win(study, included, swept, r):
@@ -1789,6 +1803,15 @@ def _elements(group):
     return out, tol
 
 
+def _copies(group, count):
+    """[(transform, n)] of the count solids of a group's drawing: each is solid n of a copy, moved by the copy's
+    transform (SymmetricGroup.execute's order). None when the drawing does not hold the copies its rules make."""
+    moves = objects.group_transforms(group)
+    if not moves or count % len(moves):
+        return None
+    return [(m, n) for m in moves for n in range(count // len(moves))]
+
+
 def _touch_groups(a, b, three, r):
     """Copies of two groups on one side may neither overlap nor touch over an area (a length, in 2D). A pair OCC cannot
     compute is reported as a warning, not taken as clear."""
@@ -1799,10 +1822,21 @@ def _touch_groups(a, b, three, r):
     others, _ = _elements(b)
     unit = "mm³" if three else "mm²"
     failed = None  # where the first pair OCC failed on lies
-    for sa, box_a in mine:
-        for sb, box_b in others:
+    # Copies i and j lie to each other as copy 1 does to the other group's by T_i^-1 T_j, so of the pairs that lie alike
+    # only the first is measured: a distance or a boolean of two solids with many faces takes a tenth of a second.
+    copies_a, copies_b = _copies(a, len(mine)), _copies(b, len(others))
+    backs = [symmetry.inverse(t) for t, _ in copies_a] if copies_a and copies_b else None
+    seen = set()
+    for i, (sa, box_a) in enumerate(mine):
+        for j, (sb, box_b) in enumerate(others):
             if not box_a.intersect(box_b):
                 continue
+            if backs:
+                move = symmetry.compose(backs[i], copies_b[j][0])
+                key = (copies_a[i][1], copies_b[j][1], tuple(round(v, 9) + 0.0 for v in move))
+                if key in seen:
+                    continue
+                seen.add(key)
             try:
                 hit = _overlap(sa, sb, three, tol)
                 if hit is None:
