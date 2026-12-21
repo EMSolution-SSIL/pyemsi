@@ -19,7 +19,7 @@ from emsolution import geometry, jobwriter, layerrules, objects, sweeps, validat
 
 from . import cases
 from .materialdata import STEEL, record
-from .test_sweeps import helix_pipe, racetrack
+from .test_sweeps import helix_pipe, racetrack, strip_pipe_body
 from .test_mesher import inner_free_faces
 
 MESHER = os.path.join(os.path.dirname(__file__), "..", "..", "freecad_addon", "emsolution", "mesher.py")
@@ -4156,6 +4156,33 @@ class StudyTest(unittest.TestCase):
         sphere = self.shape_body("Ball", Part.makeSphere(5))
         item = cases.swept(self.study, [(sphere, "")])
         self.assertIn(f"Swept Body {item.Label}: Ball is not a sweep: {sweeps.NO_END}.", self.problems("error"))
+
+    def test_swept_refined_pipe_gets_a_warning(self):
+        """A Pipe with Refine on is swept through its merged top and bottom, with a warning that names the Pipe; the
+        same Pipe with Refine off gets none."""
+        merged = strip_pipe_body(self.doc, 2, True, "Merged")
+        apart = strip_pipe_body(self.doc, 2, False, "Apart")
+        apart.Placement.Base = App.Vector(0, 0, 5)
+        self.doc.recompute()
+        first, second = cases.swept(self.study, [(merged, "")]), cases.swept(self.study, [(apart, "")])
+        self.assertFalse(self.swept_texts(first, "error") + self.swept_texts(second))
+        self.assertEqual(
+            self.swept_texts(first, "warning"),
+            [
+                f"Swept Body {first.Label}: Merged has faces that run across several pieces of its path, merged by"
+                " Refine. With Refine off on MergedPipe its path is found faster and more reliably."
+            ],
+        )
+
+    def test_swept_refined_pipe_without_a_path_gets_a_hint(self):
+        merged = strip_pipe_body(self.doc, 2, True, "Merged")
+        item = cases.swept(self.study, [(merged, "")])
+        with mock.patch.object(sweeps, "recognise_body", return_value=sweeps.PATH):
+            self.assertIn(
+                f"Swept Body {item.Label}: Merged is not a sweep: {sweeps.PATH}. MergedPipe has Refine on; try it with"
+                " Refine off.",
+                self.problems("error"),
+            )
 
     def test_swept_body_rebuilt_unlike_the_original_is_refused(self):
         strand = self.shape_body("Strand", helix_pipe(10, 15, 1.2, ("circle", 0.45), frenet=False))

@@ -33,8 +33,9 @@ Piece = namedtuple("Piece", "origin axis angle advance")
 # where the last ended (a closed chain's last ending on its first's start); face: the profile as a Part.Face in the
 # solid's coordinates (the start face, a closed ring's cut, or the joint a closed chain is cut at); rebuild: True when
 # the side surfaces follow the pieces but an edge along them does not (a round pipe made without Frenet mode: its seam
-# twists), so the solid is exported rebuilt.
-Sweep = namedtuple("Sweep", "profile end pieces closed face rebuild", defaults=(False,))
+# twists), so the solid is exported rebuilt; spanning: True when the chain was walked through faces that run across
+# several pieces (a refined pipe's flat top and bottom), which takes longer than a chain with a face per piece.
+Sweep = namedtuple("Sweep", "profile end pieces closed face rebuild spanning", defaults=(False, False))
 
 NO_END = "it has no flat end face that matches another end face moved"
 NOT_AN_END = "the section face {face} is not a flat end face of it"
@@ -205,6 +206,7 @@ def _forget():
     _exact.clear()
     _planes.clear()
     _outlines.clear()
+    _spread.clear()
 
 
 _outlines = {}  # (face hashCode, tol) -> [(face, outline)], cleared with _boxes
@@ -726,11 +728,31 @@ def _volume_ok(solid, volume, pieces, tol):
     return abs(solid.Volume - volume) <= tol * solid.Volume
 
 
+_spread = {}  # face hashCode -> [(face, samples)], cleared with _boxes
+
+
+def _spread_samples(face, m):
+    """_samples of face on a grid made finer (3 m, 9 m) until half of m x m points lie on it: a face that runs along
+    a whole strip fills little of its parameter rectangle, and the few grid points on it can lie on one line, about
+    which the strip may then seem to tilt. Once per face while one body is recognised (a point on a face of a long
+    outline takes about a millisecond to place)."""
+    found = _spread.setdefault(face.hashCode(), [])
+    for f, values in found:
+        if f.isSame(face):
+            return values
+    values, n = _samples(face, m), m
+    while 2 * len(values) < m * m and n < 50:
+        n *= 3
+        values = _samples(face, n)
+    found.append((face, values))
+    return values
+
+
 def _motion_fit(faces, size):
     """The one screw motion (up to its extent) that keeps every face of faces invariant, as (origin, unit axis, rise
     per radian) with origin None for a translation (axis its direction) and rise 0 for a turn; fitted as _screw_fit
     does, None when no motion or more than one fits (a round straight wire turns and translates)."""
-    at = [s for f in faces for s in _samples(f, 6)]
+    at = [s for f in faces for s in _spread_samples(f, 6)]
     if len(at) < 6:
         return None
     points, normals = np.array([_array(p) for p, _ in at]), np.array([_array(n) for _, n in at])
@@ -776,6 +798,10 @@ def _span_step(solid, cur, consumed, length_tol, size):
     reaches, used = [], []
     for k in group:
         phases = [_phase(v.Point, whole, cur, length_tol) for v in faces[k].Vertexes]
+        if whole.angle == 360 and not whole.advance:
+            # a whole turn brings a vertex of cur back onto it: its fraction 1 is the fraction 0, and which of the two
+            # _phase finds nearer is rounding noise
+            phases = [0.0 if s is not None and s > 1 - 1e-9 else s for s in phases]
         far = max((s for s in phases if s is not None), default=0.0)
         if far > 1e-9:
             reaches.append(far)
@@ -849,7 +875,9 @@ def _walk(solid, i, topology, tol, length_tol, size):
         return PATH
     if not _volume_ok(solid, volume, pieces, tol):
         return VOLUME
-    return length, Sweep(f"Face{i + 1}", f"Face{end + 1}", _merged(pieces, tol, length_tol), False, faces[i], rebuild)
+    return length, Sweep(
+        f"Face{i + 1}", f"Face{end + 1}", _merged(pieces, tol, length_tol), False, faces[i], rebuild, spanning
+    )
 
 
 def _edge_step(solid, cur, used, boundary, topology, tol, length_tol, size, closing=None, behind=()):
