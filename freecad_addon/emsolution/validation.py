@@ -1019,9 +1019,19 @@ def _swept_bodies(study, included, bodies, r, sections=None):
                     f"Swept Body {w.Label}: {name} has more than one section face on one solid. Keep one.", w, [(b, "")]
                 )
                 continue
+            pipe = _refined_pipe(b)
             if isinstance(result, str):
-                r.error(f"Swept Body {w.Label}: {name} is not a sweep: {result}.", w, [(b, "")])
+                tell = pipe is not None and sweeps.PATH in result
+                hint = f" {pipe.Label} has Refine on; try it with Refine off." if tell else ""
+                r.error(f"Swept Body {w.Label}: {name} is not a sweep: {result}.{hint}", w, [(b, "")])
                 continue
+            if pipe is not None and any(s.spanning for s in result):
+                r.warning(
+                    f"Swept Body {w.Label}: {name} has faces that run across several pieces of its path, merged by"
+                    f" Refine. With Refine off on {pipe.Label} its path is found faster and more reliably.",
+                    w,
+                    [(b, "")],
+                )
             held = _held_solids(shape, starts)
             ends = [k for k, s in enumerate(result) if not s.closed]  # a closed ring has no section face to select
             missing = sum(1 for k in ends if k not in held)
@@ -1094,6 +1104,14 @@ def _swept_bodies(study, included, bodies, r, sections=None):
                     said.add(text)
                     r.error(text, w, refs)
     _swept_clear_of_sliding(study, found, r)
+
+
+def _refined_pipe(body):
+    """The first Pipe feature of body (a PartDesign Body, or a link to one) that has Refine on, or None. Refine merges
+    the faces of a pipe's pieces that lie on one surface: the flat top and bottom of a strip along a flat path."""
+    body = geometry.link_target(body) or body
+    features = getattr(body, "Group", None) or [body]
+    return next((f for f in features if f.TypeId.endswith("Pipe") and getattr(f, "Refine", False) is True), None)
 
 
 def _swept_neighbours(study, body, box, others):

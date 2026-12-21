@@ -307,6 +307,63 @@ def padded_busbar():
     return Part.Face(outline).extrude(V(0, 0, 4))
 
 
+def strip_path(corners, half=10.0, pitch=2.0, r=1.5, lead=4.0):
+    """The centre line of a strip: from (-half, half + lead) down the -x side, then anticlockwise inward round a
+    square spiral, corners of them rounded with tangent arcs of radius r (1: an L, 2: a U, 4: one turn)."""
+    points, k = [V(-half, half + lead)], 0
+    while len(points) < corners + 2:
+        a = half - k * pitch
+        points += [V(-a, -a), V(a, -a), V(a, a), V(-a + pitch, a)]
+        k += 1
+    points = points[: corners + 2]
+    edges, at = [], points[0]
+    for i in range(1, len(points) - 1):
+        c = points[i]
+        u, w = (points[i - 1] - c).normalize(), (points[i + 1] - c).normalize()
+        start, end, centre = c + u * r, c + w * r, c + (u + w) * r
+        edges.append(Part.makeLine(at, start))
+        edges.append(Part.Arc(start, centre - (u + w).normalize() * r, end).toShape())
+        at = end
+    edges.append(Part.makeLine(at, points[-1]))
+    return edges
+
+
+def thin_strip(corners, refine=True, width=1.75, thick=0.035):
+    """A PCB trace: a width x thick rectangle piped along strip_path. refine: as PartDesign's Refine leaves it, its
+    flat top and bottom one face each across all the pieces (the side walls stay one face per piece)."""
+    p0, w, t = V(-10, 14, 0), width / 2, thick / 2
+    rect = Part.makePolygon([p0 + V(x, 0, z) for x, z in ((-w, -t), (w, -t), (w, t), (-w, t), (-w, -t))])
+    solid = Part.Wire(strip_path(corners)).makePipeShell([rect], True, True)
+    return solid.removeSplitter().Solids[0] if refine else solid
+
+
+def strip_pipe_body(doc, corners, refine, name="Trace"):
+    """thin_strip as a PartDesign Body named name in doc: a Pipe of a section sketch along a path sketch."""
+    import Sketcher  # noqa: F401 - registers Sketcher::SketchObject
+    import PartDesign  # noqa: F401 - registers PartDesign::AdditivePipe
+
+    body = doc.addObject("PartDesign::Body", name)
+    path = body.newObject("Sketcher::SketchObject", name + "Path")
+    edges = strip_path(corners)
+    for edge in edges:
+        if isinstance(edge.Curve, Part.Line):
+            path.addGeometry(Part.LineSegment(edge.valueAt(edge.FirstParameter), edge.valueAt(edge.LastParameter)))
+        else:
+            path.addGeometry(Part.ArcOfCircle(edge.Curve, edge.FirstParameter, edge.LastParameter))
+    section = body.newObject("Sketcher::SketchObject", name + "Section")
+    section.Placement = App.Placement(V(-10, 14, 0), App.Rotation(V(1, 0, 0), 90))
+    corners_2d = [V(-0.875, -0.0175, 0), V(0.875, -0.0175, 0), V(0.875, 0.0175, 0), V(-0.875, 0.0175, 0)]
+    for p, q in zip(corners_2d, corners_2d[1:] + corners_2d[:1]):
+        section.addGeometry(Part.LineSegment(p, q))
+    pipe = body.newObject("PartDesign::AdditivePipe", name + "Pipe")
+    pipe.Profile = section
+    pipe.Spine = (path, [f"Edge{k}" for k in range(1, len(edges) + 1)])
+    pipe.Mode = "Frenet"
+    pipe.Refine = refine
+    doc.recompute()
+    return body
+
+
 def plain_pipe_coil(turns):
     """A 2 x 4 rectangle piped (makePipeShell, Frenet) along Part.makeHelix of pitch 6, r 20."""
     helix = Part.Wire(Part.makeHelix(6, 6 * turns, 20))
@@ -525,6 +582,41 @@ class HelixAndChainTest(unittest.TestCase):
         sweep = sweeps.recognise(bar, start_face=start)
         self.assertEqual(sweep.end, face_name(bar, lambda c: abs(c.y - 50) < 1e-9))
         self.assertScrewsOnto(sweep, bar)
+
+    def test_refined_thin_strip_is_a_chain(self):
+        """A PCB trace with Refine on: its top and bottom are one face each along the whole path. An L, a U and two
+        turns are walked through them, from the end face of the lead."""
+        for corners in (1, 2, 8):
+            with self.subTest(corners=corners):
+                strip = thin_strip(corners)
+                self.assertEqual(len(strip.Faces), 4 * corners + 6)  # 2 walls per piece, top, bottom and 2 ends
+                sweep = sweeps.recognise(strip, start_face=face_name(strip, lambda c: abs(c.y - 14) < 1e-9))
+                self.assertIsInstance(sweep, sweeps.Sweep)
+                self.assertTrue(sweep.spanning)
+                self.assertEqual(len(sweep.pieces), 2 * corners + 1)
+                self.assertEqual([round(p.angle, 6) for p in sweep.pieces], [0, *[90, 0] * corners])
+                self.assertScrewsOnto(sweep, strip)
+
+    def test_thin_strip_with_a_face_per_piece_is_not_spanning(self):
+        strip = thin_strip(2, refine=False)
+        sweep = sweeps.recognise(strip, start_face=face_name(strip, lambda c: abs(c.y - 14) < 1e-9))
+        self.assertEqual(len(sweep.pieces), 5)
+        self.assertFalse(sweep.spanning)
+
+    def test_whole_turn_back_onto_the_section_counts_as_no_turn(self):
+        """An arc is tried as a whole turn, which brings a vertex of the current section back onto it: the fraction 1
+        of the turn, or 0. Whichever _phase returns (here always 1), the arc's walls are held whole."""
+        phase = sweeps._phase
+
+        def back_round(p, piece, start, tol):
+            s = phase(p, piece, start, tol)
+            return 1.0 if s is not None and s < 1e-9 and piece.angle == 360 else s
+
+        strip = thin_strip(2)
+        with mock.patch.object(sweeps, "_phase", back_round):
+            sweep = sweeps.recognise(strip, start_face=face_name(strip, lambda c: abs(c.y - 14) < 1e-9))
+        self.assertIsInstance(sweep, sweeps.Sweep)
+        self.assertEqual(len(sweep.pieces), 5)
 
     def test_padded_bent_busbar_start_face_top_is_straight(self):
         bar = padded_busbar()
