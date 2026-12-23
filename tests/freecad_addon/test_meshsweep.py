@@ -289,6 +289,31 @@ def test_nearest_outside_every_box_is_the_nearest(monkeypatch):
         gmsh.finalize()
 
 
+def test_nearest_keeps_the_face_a_point_is_on_against_a_box_that_holds_it(monkeypatch):
+    # a 62-turn toroid coil: gmsh's box of a torus face missed a node of the face by 0.02, and the box of the next
+    # turn's face, 0.3 away, held it
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        face = gmsh.model.occ.addRectangle(10, 0, 0, 1, 1)  # the point is on it
+        other = gmsh.model.occ.addRectangle(10, 0, 0, 1, 1)
+        gmsh.model.occ.rotate([(2, other)], 11, 0, 0, 0, 1, 0, 0.5)  # tilted about the edge x = 11: its box is thick
+        gmsh.model.occ.translate([(2, other)], 0.5, 0, 0)
+        gmsh.model.occ.synchronize()
+        real = gmsh.model.getBoundingBox
+
+        def tight(d, t):  # only the face's own box is too tight
+            box = real(d, t)
+            return [x + 0.01 * s for x, s in zip(box, (1,) * 3 + (-1,) * 3)] if t == face else box
+
+        monkeypatch.setattr(gmsh.model, "getBoundingBox", tight)
+        for order in ([face, other], [other, face]):
+            tag, dist, xyz, par = meshsweep._nearest(2, order, [[10.999, 0.5, 0]], 1e-6)
+            assert tag.tolist() == [face] and dist[0] < 1e-9
+    finally:
+        gmsh.finalize()
+
+
 def spline_face():
     """A B-spline face over the unit square, bulged up to 0.3 (in the current gmsh model)."""
     occ = gmsh.model.occ
@@ -367,6 +392,53 @@ def test_nearest_across_the_seam_of_a_turned_spline(monkeypatch):
         gmsh.finalize()
 
 
+def test_nearest_asks_a_spline_face_only_for_the_points_near_it(monkeypatch):
+    # a coil of 62 turns has 495 such faces: every node was tried on every face, which took more than an hour
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        first = spline_face()
+        second = gmsh.model.occ.copy([(2, first)])[0][1]
+        gmsh.model.occ.translate([(2, second)], 5, 0, 0)
+        gmsh.model.occ.synchronize()
+        uv = np.random.default_rng(4).uniform(0.02, 0.98, (20, 2)).ravel().tolist()
+        points = np.vstack([np.reshape(gmsh.model.getValue(2, t, uv), (-1, 3)) for t in (second, first)])
+        tried, closest = asked_of(monkeypatch, "getDerivative"), asked_of(monkeypatch)
+        tag, dist, xyz, par = meshsweep._nearest(2, [first, second], points, 1e-6)
+        assert tag.tolist() == [second] * 20 + [first] * 20 and dist.max() < 1e-9
+        assert np.allclose(np.reshape(gmsh.model.getValue(2, first, par[20:].ravel().tolist()), (-1, 3)), points[20:])
+        # no face tried the other's points (asked_of counts three numbers a point, a point's parameters are two)
+        assert max(n for _, _, n in tried) <= 20 * 2 // 3 and closest == []
+    finally:
+        gmsh.finalize()
+
+
+def test_nearest_on_only_asks_a_curve_only_for_the_points_near_it(monkeypatch):
+    # a coil of 62 turns has 1500 edges: every boundary node was asked of every edge, five minutes a pass
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        arc, line = (
+            occ.addCircle(0, 0, 0, 1, angle1=0, angle2=math.pi),
+            occ.addLine(occ.addPoint(5, 0, 0), occ.addPoint(5, 3, 1)),
+        )
+        occ.synchronize()
+        s = np.linspace(0.05, 0.95, 10)
+        on_arc = np.stack([np.cos(math.pi * s), np.sin(math.pi * s), 0 * s], axis=1)
+        on_line = np.stack([5 + 0 * s, 3 * s, s], axis=1)
+        points = np.vstack([on_line, on_arc, [[2.5, 9, 9], [0, 0.5, 0]]])  # the last two are on neither
+        whole = meshsweep._nearest(1, [arc, line], points, 1e-6)
+        asked = asked_of(monkeypatch)
+        tag, dist, xyz, par = meshsweep._nearest(1, [arc, line], points, 1e-6, on_only=True)
+        assert tag[:20].tolist() == [line] * 10 + [arc] * 10 and dist[:20].max() < 1e-9 and (dist[20:] > 1e-6).all()
+        for got, was in zip((tag, dist, xyz, par), whole):
+            assert np.array_equal(got[:20], was[:20])
+        assert asked == [(1, arc, 11), (1, line, 10)]  # the arc's box holds the point at its middle
+    finally:
+        gmsh.finalize()
+
+
 def test_join_does_not_ask_gmsh_for_the_nodes_on_a_spline_side(monkeypatch):
     # a bar of a spline outline, 10 long: its side is no plane, cylinder, cone, sphere or torus
     gmsh.initialize()
@@ -401,6 +473,39 @@ def test_join_does_not_ask_gmsh_for_the_nodes_on_a_spline_side(monkeypatch):
         assert len(gmsh.model.mesh.getElementsByType(6)[0]) == 20 * len(tri)
     finally:
         gmsh.finalize()
+
+
+def test_join_is_kept_for_the_next_pass_of_the_job(monkeypatch):
+    """meshcommon.run meshes a job again from the start in a fresh gmsh: the same swept mesh on the same body is not
+    classified again."""
+    asked = []
+    nearest = meshsweep._nearest
+    monkeypatch.setattr(meshsweep, "_nearest", lambda *args, **more: asked.append(args[0]) or nearest(*args, **more))
+    square = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    section = meshsweep.Section(square, np.zeros((0, 3), int), np.array([[0, 1, 2, 3]]), {})
+    piece = {"origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 0.0, "advance": 2.0}
+    V, cells = meshsweep.sweep(section, meshsweep.stations(piece, np.linspace(0, 2, 3)))
+    counts = []
+    for height in (2, 2, 2.5):  # the last body is another: classified, and the mesh does not fit it
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            vol = gmsh.model.occ.addBox(0, 0, 0, 1, 1, height)
+            gmsh.model.occ.synchronize()
+            before = len(asked)
+            if height == 2.5:
+                with pytest.raises(meshcommon.JobError, match="no node on the corner"):
+                    meshsweep._join(vol, V, cells, "Bar")
+            else:
+                add = meshsweep._join(vol, V, cells, "Bar")
+                for d in range(4):
+                    add(d)
+                assert len(gmsh.model.mesh.getElementsByType(5)[0]) == 2
+                assert len(gmsh.model.mesh.getNodes()[0]) == 12
+            counts.append(len(asked) - before)
+        finally:
+            gmsh.finalize()
+    assert counts[0] > 0 and counts[1] == 0 and counts[2] > 0
 
 
 def jacobians(V, cells, a, b, c):
@@ -1022,6 +1127,41 @@ def test_mesh_size_on_a_section_edge(tmp_path):
     s = section("bar.brep", [0, 1, 2, 3], tmp_path, e=with_section(entry("bar.brep", skin=None), sizes=sizes))
     assert len(s.tri) > 0
     assert len(on(s, 1, -2)) >= 20 and len(on(s, 1, 2)) <= 8
+
+
+def test_section_model_leaves_the_main_model_its_sizes(tmp_path):
+    """gmsh caps every mesh size at the size of the model it last measured: the small section's must not stay."""
+    write_rect(str(tmp_path / "wire.brep"), 0, 0, 0, 1, 1)
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("main")
+        gmsh.model.occ.addBox(0, 0, 0, 100, 100, 100)
+        gmsh.model.occ.synchronize()
+        meshcommon.apply_size_fields({50.0: {3: [1]}})
+        meshsweep.section_mesh(entry("wire.brep", skin=None), 0, [0, 1, 2, 3], str(tmp_path), None, ())
+        gmsh.model.mesh.generate(1)
+        assert len(gmsh.model.mesh.getElementsByType(1)[0]) == 24  # two on each edge of the box
+    finally:
+        gmsh.finalize()
+
+
+def test_section_is_kept_for_the_next_pass_of_the_job(tmp_path):
+    """gmsh does not mesh a section with a skin the same way twice, and _join keeps its work only for the same swept
+    mesh: the next pass gets the first pass's section, unless what it is made from changed."""
+    made = []
+    for side in (1, 1, 2):
+        if not made or side == 2:
+            write_rect(str(tmp_path / "wire.brep"), 0, 0, 0, side, side)
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.model.add("main")
+            made.append(meshsweep._section(entry("wire.brep", skin=None), 0, [0, 1, 2, 3], str(tmp_path), None, ()))
+        finally:
+            gmsh.finalize()
+    assert made[0] is made[1] and made[2] is not made[1]
+    assert made[1].xyz[:, 0].max() == pytest.approx(1) and made[2].xyz[:, 0].max() == pytest.approx(2)
 
 
 def test_refine_near_a_section_vertex(tmp_path):
