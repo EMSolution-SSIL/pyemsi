@@ -22,6 +22,16 @@ import skinring
 RATIO = 1.2  # the growth of a skin's steps away from the surface
 SIZE_OPTIONS = ("Mesh.MeshSizeExtendFromBoundary", "Mesh.MeshSizeFromPoints", "Mesh.MeshSizeFromCurvature")
 SECTION_OPTIONS = ("Mesh.Algorithm", "Mesh.Smoothing", "Mesh.RecombinationAlgorithm")  # the user's, for the section
+
+
+def _back_to(main):
+    """Make model main current again after a model of this module's own (a section, a profile) is removed. gmsh caps
+    every mesh size at the size of the model it measured last, and measures in synchronize, not in setCurrent: left
+    alone, the small model's size would cap main's sizes (a wire's section would give its diagonal to the whole air)."""
+    gmsh.model.setCurrent(main)
+    gmsh.model.geo.synchronize()  # main's own size back; it has no geo entities, so nothing else changes
+
+
 JACOBIAN = {5: (1, 3, 4), 6: (1, 2, 3)}  # the nodes whose edges from node 0 make a positive triple product
 MIN_TURN = 30.0  # degrees: the largest turn of one step of a turned piece
 
@@ -814,7 +824,7 @@ def section_mesh(entry, solid_index, real_curves, folder, options=None, points=(
         refused = exc.reason
     finally:
         gmsh.model.remove()
-        gmsh.model.setCurrent(main)
+        _back_to(main)
     _ring_note(entry, refused)
     return section_mesh(entry, solid_index, real_curves, folder, options, points, ring=False)
 
@@ -946,7 +956,7 @@ def _profile(path, name, points=(), tol=0.0):
         normal = np.array(gmsh.model.getNormal(face, gmsh.model.getParametrization(2, face, centre.tolist())), float)
     finally:
         gmsh.model.remove()
-        gmsh.model.setCurrent(main)
+        _back_to(main)
     return box, np.array(mids, float).reshape(-1, 3), centre, normal / np.linalg.norm(normal), kept
 
 
@@ -998,15 +1008,18 @@ def _crossings(vol, centre, normal, tol):
     return np.array(out, float).reshape(-1, 3)
 
 
-def _local(t, points, grid=64, steps=10):
+def _local(t, points, within=None, grid=64, steps=10):
     """points projected onto face t without gmsh's own projection, which takes about a millisecond a point on a face
     outside QUICK: from the nearest of grid x grid points of the face, Gauss-Newton steps on the face's parameters,
     kept within its bounds. Returns the points reached on the face, their parameters, and which of them the steps
     settled on. A point on the face can be missed (a start on the wrong side of a seam): _nearest asks gmsh for
-    those."""
-    pts = np.asarray(points, float).reshape(-1, 3)
-    if not len(pts):
-        return pts, np.zeros((0, 2)), np.zeros(0, bool)
+    those. With within, only the points that can be that near the face are tried (the others come back as they are,
+    not settled): those in the box of the grid's points, widened by within and by the grid's largest steps (the face
+    lies between its grid points; gmsh's own box of such a face can be tighter than the face)."""
+    every = np.asarray(points, float).reshape(-1, 3)
+    out = every.copy(), np.zeros((len(every), 2)), np.zeros(len(every), bool)
+    if not len(every):
+        return out
     lo, hi = (np.asarray(b, float) for b in gmsh.model.getParametrizationBounds(2, t))
 
     def at(u):
@@ -1015,6 +1028,14 @@ def _local(t, points, grid=64, steps=10):
     g = np.linspace(0.0, 1.0, grid)
     uv = lo + np.stack(np.meshgrid(g, g, indexing="ij"), axis=-1).reshape(-1, 2) * (hi - lo)
     S = at(uv)
+    tried = np.arange(len(every))
+    if within is not None:
+        G = S.reshape(grid, grid, 3)
+        pad = within + sum(float(np.linalg.norm(np.diff(G, axis=k), axis=2).max()) for k in (0, 1))
+        tried = np.where(np.all((every >= S.min(axis=0) - pad) & (every <= S.max(axis=0) + pad), axis=1))[0]
+        if not len(tried):
+            return out
+    pts = every[tried]
     far = (S**2).sum(axis=1)  # |S - p|^2 without |p|^2, in slices of 1000 points
     u = np.vstack([uv[(far - 2 * pts[a : a + 1000] @ S.T).argmin(axis=1)] for a in range(0, len(pts), 1000)])
     still = 1e-9 * float(np.linalg.norm(S.max(axis=0) - S.min(axis=0)))  # a step this short has settled
@@ -1034,16 +1055,31 @@ def _local(t, points, grid=64, steps=10):
         moved = np.linalg.norm((new - u[rows])[:, :, None] * D, axis=(1, 2))  # about the distance along the face
         u[rows] = new
         settled[rows[moved < still]] = True
-    return at(u), u, settled
+    out[0][tried], out[1][tried], out[2][tried] = at(u), u, settled
+    return out
 
 
-def _nearest(dim, tags, points, tol):
+def _around(c, points, within, samples=64):
+    """Which of points can be within `within` of curve c: those in the box of samples points of the curve, widened by
+    within and by the largest step between them (the curve lies between its samples; gmsh's own box is not relied
+    on)."""
+    lo, hi = gmsh.model.getParametrizationBounds(1, c)
+    S = np.reshape(gmsh.model.getValue(1, c, np.linspace(lo[0], hi[0], samples).tolist()), (-1, 3))
+    pad = within + float(np.linalg.norm(np.diff(S, axis=0), axis=1).max())
+    return np.all((points >= S.min(axis=0) - pad) & (points <= S.max(axis=0) + pad), axis=1)
+
+
+def _nearest(dim, tags, points, tol, on_only=False):
     """For each point: the nearest of the dim-entities tags, the distance, the point on it and, for the points that lie
     on it within tol, its parameters (0 for the others). An entity whose bounding box holds the point comes first (of
     coplanar faces or collinear curves, about as near, the one the point is on), then the nearest; gmsh's box of an
-    OCC B-spline face can be tighter than the face, so a point outside every box gets the nearest entity. A face
-    outside QUICK is asked through _local, for the points no entity holds on it yet; gmsh's own projection onto such
-    a face is only for the points left on no entity after that."""
+    OCC B-spline or torus face can be tighter than the face, so a point outside every box gets the nearest entity, and
+    an entity the point is on (within tol) is never given up for one it is not on, whatever their boxes. A face
+    outside QUICK is asked through _local, for the points near it that no entity holds on it yet; gmsh's own
+    projection onto such a face is only for the points left on no entity after that. on_only: the caller wants only
+    the points that lie on an entity (within tol); the others then come back with any distance of tol or more (inf
+    for none), as a curve is asked only for the points near it (_around). The points on an entity get what they get
+    without on_only."""
     pts = np.asarray(points, float).reshape(-1, 3)
     best, rank, out = np.full(len(pts), np.inf), np.full(len(pts), np.inf), np.ones(len(pts), bool)
     tag, xyz, par = np.zeros(len(pts), int), pts.copy(), np.zeros((len(pts), 2))
@@ -1055,7 +1091,11 @@ def _nearest(dim, tags, points, tol):
         box = np.reshape(gmsh.model.getBoundingBox(dim, t), (2, 3))
         inside = np.all((pts[rows] >= box[0] - tol) & (pts[rows] <= box[1] + tol), axis=1)
         r = np.maximum(d, tol)
-        better = (inside & out[rows]) | ((inside != out[rows]) & (r < rank[rows]))  # inside before outside, then nearer
+        old = (inside & out[rows]) | ((inside != out[rows]) & (r < rank[rows]))  # inside before outside, then nearer
+        # an entity the point is on is kept against one it is not on: gmsh's box of a torus face can miss a point of
+        # the face that the box of another face (the next turn of a coil) holds
+        on, held = d < tol, best[rows] < tol
+        better = (on & ~held) | ((on == held) & old)
         k = rows[better]
         rank[k], best[k], tag[k], xyz[k], out[k], known[k] = r[better], d[better], t, x[better], ~inside[better], False
         if u is not None:
@@ -1068,11 +1108,15 @@ def _nearest(dim, tags, points, tol):
     for t in tags:
         if t in slow:
             rows = loose()
-            x, u, settled = _local(t, pts[rows])
+            x, u, settled = _local(t, pts[rows], tol)
             hit = settled & (np.linalg.norm(x - pts[rows], axis=1) < tol)
             offer(t, rows[hit], x[hit], u[hit])
         elif dim == 0:
             offer(t, everything, np.tile(gmsh.model.getValue(0, t, []), (len(pts), 1)))
+        elif dim == 1 and on_only:
+            rows = np.where(_around(t, pts, tol))[0]
+            if len(rows):
+                offer(t, rows, np.reshape(gmsh.model.getClosestPoint(1, t, pts[rows].ravel().tolist())[0], (-1, 3)))
         else:
             offer(t, everything, np.reshape(gmsh.model.getClosestPoint(dim, t, pts.ravel().tolist())[0], (-1, 3)))
     rows = loose() if slow else everything[:0]
@@ -1092,13 +1136,51 @@ def _once(faces):
     return faces[count[inverse.ravel()] == 1]
 
 
+_KEPT = {}  # what the first pass of a job found, for the next (_kept)
+
+
+def _kept(key, entities, make):
+    """make()'s result, made once for key and entities ((dim, tag) pairs). meshcommon.run meshes a job again from the
+    start in a fresh gmsh (after PyramidsFailed, AirFailed), which builds the same model: what took long to find on
+    its entities is kept for that pass. The entities' kinds and boxes are part of the key, so another model, or the
+    same tags on other shapes, makes it anew."""
+    shapes = tuple((d, t, gmsh.model.getType(d, t), *np.round(gmsh.model.getBoundingBox(d, t), 9)) for d, t in entities)
+    key = (key, shapes)
+    if key not in _KEPT:
+        _KEPT[key] = make()
+    return _KEPT[key]
+
+
+def _section(entry, solid_index, real_curves, folder, options, points):
+    """section_mesh's section, kept for the next pass of the job (_kept): gmsh does not mesh a section with a skin
+    the same way twice, and _join keeps its work only for the same swept mesh. Made anew when anything the section
+    is made from differs: the entry, the options, the split points, or a .brep file of the job's folder."""
+    breps = sorted(f for f in os.listdir(folder) if f.endswith(".brep"))
+    files = tuple((f, s.st_size, s.st_mtime_ns) for f in breps for s in [os.stat(os.path.join(folder, f))])
+    sizes = tuple(gmsh.option.getNumber(o) for o in SIZE_OPTIONS)  # section_mesh meshes with the current ones
+    made = (repr(entry), solid_index, tuple(real_curves), os.path.abspath(folder), files, repr(options), sizes)
+    return _kept(
+        ("section", made, np.asarray(points, float).tobytes()),
+        [],
+        lambda: section_mesh(entry, solid_index, real_curves, folder, options, points),
+    )
+
+
 def _join(vol, V, cells, name):
     """Classify the swept mesh (V, cells from sweep) on vol and its faces, curves and points: each boundary node on
     the entity it lies on (projected onto it), each boundary face on a face, each boundary edge on a curve.
-    Returns add(dim), which puts the nodes and elements of dimension dim into the model."""
+    Returns add(dim), which puts the nodes and elements of dimension dim into the model. Kept for the next pass of
+    the job (_kept): add works on the same entities of a rebuilt model."""
     faces = [abs(t) for _, t in gmsh.model.getBoundary([(3, vol)], oriented=False)]
     curves = list(dict.fromkeys(abs(t) for _, t in gmsh.model.getBoundary([(2, f) for f in faces], False, False)))
     points = list(dict.fromkeys(abs(t) for _, t in gmsh.model.getBoundary([(1, c) for c in curves], False, False)))
+    entities = [(3, vol)] + [(d, t) for d, ents in ((2, faces), (1, curves), (0, points)) for t in ents]
+    mesh = (V.tobytes(), tuple((k, np.asarray(c).tobytes()) for k, c in sorted(cells.items())))
+    return _kept(("join", name, mesh), entities, lambda: _classified(vol, faces, curves, points, V, cells, name))
+
+
+def _classified(vol, faces, curves, points, V, cells, name):
+    """_join's work: add(dim) for the swept mesh on vol, whose faces, curves and points are given."""
     tol = TOL * float(np.linalg.norm(V.max(axis=0) - V.min(axis=0)))
     hexes, prisms = cells[5], cells[6]
     quads = _once(np.vstack([hexes[:, f] for f in HEX_QUADS] + [prisms[:, f] for f in PRISM_QUADS]))
@@ -1107,7 +1189,7 @@ def _join(vol, V, cells, name):
     X, U = V.copy(), np.zeros((len(V), 2))
     rest = np.unique(np.concatenate([quads.ravel(), tris.ravel()]))
     for d, ents in ((0, points), (1, curves), (2, faces)):
-        t, dist, x, u = _nearest(d, ents, V[rest], tol)
+        t, dist, x, u = _nearest(d, ents, V[rest], tol, on_only=d == 1)  # only the nodes on a curve are used
         on = dist < tol
         if d == 2 and not on.all():
             off = float(dist.max())
@@ -1300,7 +1382,7 @@ def _on_files(entry, folder, key, faces, size):
                     found.add(f)
     finally:
         gmsh.model.remove()
-        gmsh.model.setCurrent(main)
+        _back_to(main)
     return found
 
 
@@ -1450,19 +1532,21 @@ def apply_swept(job, folder, body_vols):
             if len(points):  # split the profile where the body's edges cross it: the mids of the split curves
                 _, mids, _, _, points = _profile(path, entry["name"], points, tol)
             # a profile curve is real when its side face (half way along a piece) is real in any piece
-            sides = np.array(
-                [
-                    [f in real for f in _nearest(2, faces, _moved(mids, stations(p, [0.5 * n], rc)[0] @ s), tol)[0]]
-                    for p, rc, n, s in chain
-                ]
+            halfway = [_moved(mids, stations(p, [0.5 * n], rc)[0] @ s) for p, rc, n, s in chain]
+            beside = _kept(  # the side face of each profile curve in each piece
+                ("sides", np.asarray(halfway).tobytes(), tol),
+                [(2, f) for f in faces],
+                # in one question: each _nearest takes samples of every spline face (pieces x faces of them)
+                lambda: _nearest(2, faces, np.concatenate(halfway), tol)[0].reshape(len(halfway), -1),
             )
+            sides = np.array([[f in real for f in found] for found in beside])
             is_real = sides.any(axis=0)
             if ((solid.get("section") or NO_ITEMS).get("skin") or entry["skin"]) and (sides != is_real).any():
                 _note(
                     f"Swept Body {entry['name']}: a side of MAT_ID {entry['mat_id']} is a cut in one piece and real in"
                     " another; it gets the skin everywhere"
                 )
-            section = section_mesh(entry, k, [int(i) for i in np.flatnonzero(is_real)], folder, options, points)
+            section = _section(entry, k, [int(i) for i in np.flatnonzero(is_real)], folder, options, points)
             transforms = _transforms(entry, section, chain, closed, vol, tol)
             V, cells = sweep(section, transforms, closed)
             flat = _flat(V, cells)
