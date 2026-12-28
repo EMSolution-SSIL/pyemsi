@@ -137,3 +137,30 @@ def test_visual_3d_beam_deformation_layering():
     sf_z_min = sf_bounds[4]
     assert fe_z_min > -1e-6, "feature edges should stay straight (original, undeformed shape)"
     assert sf_z_min < -0.5, "scalar-colored surface should droop down (deformed shape)"
+
+
+def test_outline_between_flat_parts_is_drawn_on_top_of_the_field(tmp_path) -> None:
+    """The outline shared by two coplanar parts must not be covered by their fields.
+
+    A second export replaces every actor, as a time step change does, and has to keep the same order.
+    """
+    parts = pv.MultiBlock()
+    for name, x in (("left", -0.5), ("right", 0.5)):
+        part = pv.Plane(center=(x, 0, 0), i_resolution=4, j_resolution=4)
+        part.point_data[SCALAR_FIELD] = part.points[:, 1]
+        parts[name] = part
+    plotter = _make_offscreen_plotter(parts)
+    plotter.set_scalar(SCALAR_FIELD, mode="node", show_edges=True, edge_color="blue", show_scalar_bar=False)
+    plotter.plotter.view_xy()
+
+    for name in ("first.png", "second.png"):
+        output_path = tmp_path / name
+        plotter.export(str(output_path))
+        image = pv.read(output_path)
+        width, height, _ = image.dimensions
+        pixels = image.active_scalars.reshape(height, width, -1)[..., :3]
+        middle = pixels[height // 2 - 50 : height // 2 + 50, width // 2 - 4 : width // 2 + 4]
+        white_rows = (middle > 200).all(axis=2).any(axis=1)
+        assert white_rows.all(), f"{name}: the outline between the parts is covered by the field"
+
+    plotter.plotter.close()

@@ -767,25 +767,21 @@ class Plotter:
         }
         return self
 
-    def _plot_feature_edges(self) -> None:
+    def _extract_feature_edges(self) -> list:
         """
-        Extract and plot feature edges from the stored mesh.
+        Extract the feature edges of the stored mesh in its current shape.
 
-        For MultiBlock datasets, creates separate actors for each block's feature edges.
-        For single datasets, creates a single feature edges actor.
-            Preserves the current camera when refreshing the scene.
-        Applies visibility settings from _block_visibility to each actor.
+        Returns
+        -------
+        list of tuple
+            One ``(block_name, edges)`` pair per block that has feature edges.
         """
         if self._feature_edges_props is None:
-            return
+            return []
+        extracted = []
         remove_small_loops = bool(self._feature_edges_props.get("remove_small_loops", False))
         max_loop_edges = int(self._feature_edges_props.get("max_loop_edges", 10))
         feature_angle = float(self._feature_edges_props.get("feature_angle", 30.0))
-        mesh_kwargs = {
-            key: value
-            for key, value in self._feature_edges_props.items()
-            if key not in {"feature_angle", "remove_small_loops", "max_loop_edges"}
-        }
         for idx, block, block_name in self._iter_blocks():
             edges = block.extract_feature_edges(
                 feature_angle=feature_angle,
@@ -801,6 +797,31 @@ class Plotter:
                     edges, _ = _remove_small_closed_loops(edges, max_loop_edges=max_loop_edges)
                 except ValueError as exc:
                     warnings.warn(f"Feature-edge small-loop removal skipped: {exc}", stacklevel=2)
+            extracted.append((block_name, edges))
+        return extracted
+
+    def _plot_feature_edges(self, extracted_edges: list | None = None) -> None:
+        """
+        Plot feature edges, one actor per block.
+
+        Preserves the current camera when refreshing the scene.
+        Applies visibility settings from _block_visibility to each actor.
+
+        Parameters
+        ----------
+        extracted_edges : list of tuple, optional
+            Result of _extract_feature_edges(). If None, the edges are extracted from the stored mesh.
+        """
+        if self._feature_edges_props is None:
+            return
+        if extracted_edges is None:
+            extracted_edges = self._extract_feature_edges()
+        mesh_kwargs = {
+            key: value
+            for key, value in self._feature_edges_props.items()
+            if key not in {"feature_angle", "remove_small_loops", "max_loop_edges"}
+        }
+        for block_name, edges in extracted_edges:
             actor_name = f"feature_edges_block_{block_name}" if block_name else "feature_edges"
             actor = self.plotter.add_mesh(
                 edges,
@@ -1224,18 +1245,35 @@ class Plotter:
             association: Literal["point", "cell"] = "point" if name in block.point_data else "cell"
             self._register_scalar_bar_source(str(name), str(name), association)
 
+    def _plot_layers(self) -> None:
+        """
+        Load a fresh mesh and plot all layers.
+
+        Feature edges are extracted before the deformation, so they keep the original shape, but drawn last:
+        on a flat model the scalar field lies in the same plane and would cover them.
+        """
+        self._mesh = None  # Reset mesh to ensure fresh load
+        self._scalar_bar_sources = {}
+        feature_edges = self._extract_feature_edges()
+        self._apply_deformation()
+        self._plot_scalar_field()
+        self._plot_contours()
+        self._plot_vector_field()
+        self._plot_feature_edges(feature_edges)
+
     def show(self):
         """
         Display the plotter.
 
         If a mesh was loaded via set_file() or the filepath parameter, this method:
-        1. Extracts and plots feature edges (automatically), capturing the
-           mesh's original (undeformed) outline
+        1. Extracts feature edges (automatically), capturing the mesh's
+           original (undeformed) outline
         2. Applies nodal deformation (if set_deformation() was called)
         3. Plots scalar fields (if set_scalar() was called), on the deformed mesh
         4. Plots contours (if set_contour() was called), on the deformed mesh
         5. Plots vector fields (if set_vector() was called), on the deformed mesh
-        6. Resets the camera to frame the mesh
+        6. Plots the feature edges on top of the other layers
+        7. Resets the camera to frame the mesh
 
         Feature edges are extracted before deformation is applied, so they stay
         fixed on the original shape even when the mesh is warped -- a visual
@@ -1256,13 +1294,7 @@ class Plotter:
             self._init_qt_mode()
 
         if self.reader is not None:
-            self._mesh = None  # Reset mesh to ensure fresh load
-            self._scalar_bar_sources = {}
-            self._plot_feature_edges()
-            self._apply_deformation()
-            self._plot_scalar_field()
-            self._plot_contours()
-            self._plot_vector_field()
+            self._plot_layers()
 
         if self._notebook:
             # Notebook mode: return the widget for Jupyter display
@@ -1309,13 +1341,7 @@ class Plotter:
             self._init_qt_mode()
 
         if self.reader is not None:
-            self._mesh = None  # Reset mesh to ensure fresh load
-            self._scalar_bar_sources = {}
-            self._plot_feature_edges()
-            self._apply_deformation()
-            self._plot_scalar_field()
-            self._plot_contours()
-            self._plot_vector_field()
+            self._plot_layers()
             self.plotter.reset_camera()
 
         self.plotter.screenshot(
@@ -1340,13 +1366,7 @@ class Plotter:
         """
         if self.reader is not None:
             self.plotter.suppress_rendering = True
-            self._mesh = None  # Reset mesh to ensure fresh load
-            self._scalar_bar_sources = {}
-            self._plot_feature_edges()
-            self._apply_deformation()
-            self._plot_scalar_field()
-            self._plot_contours()
-            self._plot_vector_field()
+            self._plot_layers()
             self.plotter.suppress_rendering = False
             self.plotter.render()
 
