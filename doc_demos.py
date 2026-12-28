@@ -1,6 +1,21 @@
 from pyemsi import examples, Plotter
 from matplotlib import pyplot
 import numpy as np
+from trame_vtk.modules.vtk.serializers import initialize as vtk_serializers
+
+# trame-vtk (up to 2.11.17) does not export the edge opacity, so the HTML figures get solid mesh edges.
+# Add the missing value; remove this once trame-vtk writes "edgeOpacity" itself.
+_property_serializer = vtk_serializers.property_serializer
+
+
+def _property_serializer_with_edge_opacity(parent, prop_obj, *args):
+    result = _property_serializer(parent, prop_obj, *args)
+    if hasattr(prop_obj, "GetEdgeOpacity"):
+        result["properties"]["edgeOpacity"] = prop_obj.GetEdgeOpacity()
+    return result
+
+
+vtk_serializers.property_serializer = _property_serializer_with_edge_opacity
 
 
 # # --------- INSTALLATION DEMO ---------
@@ -40,6 +55,7 @@ plt.set_deformation("displacement", scale=5e4)
 plt.plotter.view_xy()
 # plt.show()
 plt.render()
+plt.plotter.reset_camera(bounds=(0, 0.03, 0, 0.03, 0, 0))
 plt.plotter.export_html("docs/static/demos/set_deformation.html")
 
 # --------- SET SCALAR DEMO ---------

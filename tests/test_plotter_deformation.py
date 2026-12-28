@@ -107,7 +107,8 @@ def test_feature_edges_freeze_on_original_shape_other_layers_use_deformed_shape(
     The scalar field, contours, and vector glyphs are drawn after deformation,
     so they reflect the new (deformed) shape. This is intentional: it lets a
     user compare "where the mesh used to be" against "where it is now" in a
-    single frame.
+    single frame. The edges are drawn last, so the field of a flat model does
+    not cover them.
     """
     source = _triangle()
     vectors = np.full((source.n_points, 3), [0.25, 0.0, 0.0])
@@ -146,9 +147,15 @@ def test_feature_edges_freeze_on_original_shape_other_layers_use_deformed_shape(
     feature_edges_points = []
     other_layer_points = []
 
-    def _record_feature_edges():
-        call_order.append("feature_edges")
+    extracted_edges = object()
+
+    def _record_extraction():
         feature_edges_points.append(plotter.mesh.points.copy())
+        return extracted_edges
+
+    def _record_feature_edges(edges):
+        assert edges is extracted_edges
+        call_order.append("feature_edges")
 
     def _record_other_layer(layer_name):
         def _record():
@@ -157,6 +164,7 @@ def test_feature_edges_freeze_on_original_shape_other_layers_use_deformed_shape(
 
         return _record
 
+    plotter._extract_feature_edges = _record_extraction
     plotter._plot_feature_edges = _record_feature_edges
     plotter._plot_scalar_field = _record_other_layer("scalar_field")
     plotter._plot_contours = _record_other_layer("contours")
@@ -167,9 +175,7 @@ def test_feature_edges_freeze_on_original_shape_other_layers_use_deformed_shape(
     else:
         getattr(plotter, pipeline_method)()
 
-    assert call_order.index("feature_edges") < call_order.index("scalar_field")
-    assert call_order.index("feature_edges") < call_order.index("contours")
-    assert call_order.index("feature_edges") < call_order.index("vector_field")
+    assert call_order == ["scalar_field", "contours", "vector_field", "feature_edges"]
 
     assert len(feature_edges_points) == 1
     np.testing.assert_allclose(feature_edges_points[0], original)
